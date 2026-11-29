@@ -15,14 +15,11 @@ mod image_cache_tests;
 mod leave_tests;
 mod panel_tests;
 mod pictures_tests;
-<<<<<<< HEAD
 mod project_files_tests;
-=======
 mod projects_tests;
 mod saved_prompt_tests;
 mod sftp_picker_tests;
 mod sftp_session_tests;
->>>>>>> main
 mod sidebar_tests;
 mod sleep_stream_tests;
 mod sleep_tests;
