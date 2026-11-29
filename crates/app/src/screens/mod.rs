@@ -527,6 +527,8 @@ pub fn open(kind: ScreenKind) -> ScreenRef {
         ScreenKind::Pairing => pairing::new(),
         ScreenKind::Projects => projects::new(),
         ScreenKind::Dashboard => dashboard::new(),
+        ScreenKind::Findings => findings::new(),
+        ScreenKind::Status => status::new(),
         other => placeholder(other, None),
     }
 }
