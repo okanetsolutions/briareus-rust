@@ -528,6 +528,7 @@ pub fn open(kind: ScreenKind) -> ScreenRef {
         ScreenKind::Projects => projects::new(),
         ScreenKind::HomeAssistant => home_assistant::new(),
         ScreenKind::ProviderSettings => provider_settings::new(None, None),
+        ScreenKind::Security => security::new(),
         ScreenKind::ServerResources => server_resources::new(),
         ScreenKind::WebApp => web_app::new(web_app::WebApp::WhatsApp),
         other => placeholder(other, None),
