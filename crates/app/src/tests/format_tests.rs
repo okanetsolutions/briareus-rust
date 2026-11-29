@@ -258,13 +258,13 @@ fn refresh_reports_a_change_only_once() {
 }
 
 #[test]
-fn status_colours_match_the_dashboard_dots() {
+fn status_colours_are_green_running_amber_waiting_grey_idle() {
     ensure_theme();
     let t = theme();
     for s in ["running", "queued", "preparing", "starting"] {
-        assert_eq!(theme_status_color(s), t.accent, "{s}");
+        assert_eq!(theme_status_color(s), t.ok, "{s}");
     }
-    assert_eq!(theme_status_color("idle"), t.ok);
+    assert_eq!(theme_status_color("idle"), t.dot);
     for s in ["waiting", "interrupted", "cancelled"] {
         assert_eq!(theme_status_color(s), t.warn, "{s}");
     }
@@ -280,8 +280,8 @@ fn status_colours_follow_a_swapped_palette() {
     ensure_theme();
     let saved = theme();
     set_theme(Palette { accent: rgb(1, 0, 0), ok: rgb(2, 0, 0), warn: rgb(3, 0, 0), danger: rgb(4, 0, 0), dot: rgb(5, 0, 0), ..saved });
-    assert_eq!(theme_status_color("running"), rgb(1, 0, 0));
-    assert_eq!(theme_status_color("idle"), rgb(2, 0, 0));
+    assert_eq!(theme_status_color("running"), rgb(2, 0, 0));
+    assert_eq!(theme_status_color("idle"), rgb(5, 0, 0));
     assert_eq!(theme_status_color("cancelled"), rgb(3, 0, 0));
     assert_eq!(theme_status_color("error"), rgb(4, 0, 0));
     assert_eq!(theme_status_color("archived"), rgb(5, 0, 0));

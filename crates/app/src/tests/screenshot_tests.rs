@@ -69,10 +69,17 @@ pub enum Mode {
 /// Opens the main window over the fake server in `mode`, runs `setup`, settles, and writes `<name>.png` into
 /// [`shots_dir`]; asserts the picture is not blank. Returns its path.
 pub fn shoot(name: &str, mode: Mode, setup: impl FnOnce(&Shot)) -> PathBuf {
+    shoot_with(name, mode, setup, |_| {})
+}
+
+/// [`shoot`], running `last` after the window settles and right before the capture, with no messages pumped in
+/// between: for a pointer hover, which the hidden desktop's next WM_MOUSELEAVE would clear.
+pub fn shoot_with(name: &str, mode: Mode, setup: impl FnOnce(&Shot), last: impl FnOnce(&Shot)) -> PathBuf {
     let shot = Shot::open(mode);
     shot.settle();
     setup(&shot);
     shot.settle();
+    last(&shot);
     let path = shots_dir().join(format!("{name}.png"));
     let (pixels, w, h) = capture(shot.hwnd);
     let colours = distinct_colours(&pixels);
@@ -175,6 +182,23 @@ impl Shot {
     /// Inside a project, opens its `index`th conversation in the content pane.
     pub fn open_session(&self, index: usize) {
         self.sidebar_action(ACT_OPEN_SESSION, index as isize);
+    }
+
+    /// Moves the pointer over the content pane's first item that fires `action`, so it paints hovered; call it from
+    /// [`shoot_with`]'s `last`, since pumping messages afterwards lets the pane's WM_MOUSELEAVE clear the hover.
+    pub fn hover_detail(&self, action: i32) {
+        use windows::Win32::Foundation::{LPARAM, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_MOUSEMOVE};
+        let pane = app::detail_pane().expect("the content pane");
+        let item = pane.with_doc(|d| d.items.iter().find(|i| i.action == action).map(|i| i.rc)).expect("an item with the action");
+        let content = pane.content_rect();
+        let padding = (content.right - content.left - pane.content_width()) / 2;
+        let (x, y) = (padding + item.left + crate::theme::px(200), content.top + (item.top + item.bottom) / 2 - pane.scroll_y());
+        let lp = ((y as u32 & 0xFFFF) << 16) | (x as u32 & 0xFFFF);
+        // SAFETY: a mouse message to our own pane window.
+        unsafe {
+            SendMessageW(pane.hwnd(), WM_MOUSEMOVE, Some(WPARAM(0)), Some(LPARAM(lp as isize)));
+        }
     }
 
     /// Inside a project, goes back to "All projects".
@@ -307,6 +331,8 @@ fn routes() -> Vec<Route> {
             .map(|p| route("GET", p))
             .collect();
     routes.push(route("POST", "/sessions/{sessionId}/messages"));
+    // The errand a pull request's "Code review" pill starts (never called by a shot).
+    routes.push(route("POST", "/actions"));
     routes
 }
 
@@ -414,7 +440,12 @@ impl FakeServer {
                 )
             })
             .collect();
-        format!(r#"{{"pulls":[{}],"issues":[],"syncedAt":"{}"}}"#, rows.join(","), iso_ago(MIN))
+        let issues = [
+            format!(r#"{{"number":5087,"title":"Checkout epic","author":"bella","assignees":["bella"],"labels":[{{"name":"epic","color":"5319e7"}}],"comments":4,"subIssues":{{"total":4,"completed":1}},"updatedAt":"{}"}}"#, iso_ago(HOUR)),
+            format!(r#"{{"number":5090,"title":"Rounding drifts on discounted orders","author":"nadia","assignees":[],"labels":[{{"name":"bug","color":"d73a4a"}}],"comments":2,"updatedAt":"{}"}}"#, iso_ago(5 * HOUR)),
+            format!(r#"{{"number":5094,"title":"Document the pricing rules","author":"marco","assignees":["marco"],"labels":[],"comments":0,"updatedAt":"{}"}}"#, iso_ago(2 * DAY)),
+        ];
+        format!(r#"{{"pulls":[{}],"issues":[{}],"syncedAt":"{}"}}"#, rows.join(","), issues.join(","), iso_ago(MIN))
     }
 
     /// A conversation with a couple of messages.
@@ -443,7 +474,7 @@ impl FakeServer {
             "projects" => Self::projects_json(),
             "sessions" => Self::sessions_json(),
             "pulls" => Self::pulls_json(),
-            "actions" => r#"{"actions":[]}"#.to_string(),
+            "actions" => r#"{"actions":[{"id":"review","label":"Code review"}]}"#.to_string(),
             "pulls/482" => format!(
                 r#"{{"pr":{{"number":482,"title":"Fix checkout total rounding","state":"open","url":"https://github.com/okanet/okacore/pull/482","branch":"feat/checkout","baseBranch":"main","author":"bella","checks":"success","reviewDecision":"APPROVED","mergeable":"mergeable","additions":48,"deletions":12,"changedFiles":3,"body":"Rounds once, on the order total.","updatedAt":"{}"}}}}"#,
                 iso_ago(35 * MIN)
@@ -464,6 +495,37 @@ fn screenshot_project_pulls() {
         shoot(name, mode, |shot| {
             shot.open_project("okanet/okacore");
             shot.open_board();
+        });
+    }
+}
+
+#[test]
+#[ignore = "screenshot: run with --ignored"]
+fn screenshot_project_pulls_hover() {
+    // The first pull request hovered: its accent fill and the "Code review" pill.
+    for (name, mode) in [("project-pulls-hover-dark", Mode::Dark), ("project-pulls-hover-light", Mode::Light)] {
+        shoot_with(
+            name,
+            mode,
+            |shot| {
+                shot.open_project("okanet/okacore");
+                shot.open_board();
+            },
+            |shot| shot.hover_detail(crate::screens::pulls::internal::ACT_OPEN_PULL),
+        );
+    }
+}
+
+#[test]
+#[ignore = "screenshot: run with --ignored"]
+fn screenshot_project_issues_and_review() {
+    for (name, tab) in [("project-issues-dark", crate::screens::pulls::internal::TAB_ISSUES), ("project-review-dark", crate::screens::pulls::internal::TAB_REVIEW)] {
+        shoot(name, Mode::Dark, |shot| {
+            shot.open_project("okanet/okacore");
+            shot.open_board();
+            let pane = app::detail_pane().expect("the content pane");
+            testing::action(&pane.top().expect("the board"), crate::screens::pulls::internal::ACT_TAB, tab as isize);
+            shot.settle();
         });
     }
 }

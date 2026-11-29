@@ -8,7 +8,7 @@ use super::list_issues::{issue_pages_load, issue_pages_reset, listed_issues};
 use super::list_loading::{
     board_merge, board_pulls_read, board_start, list_retry_arm, list_retry_fired, list_retry_stop, pulls_load, pulls_refresh_list,
 };
-use super::list_view::pulls_layout;
+use super::list_view::{pull_menu, pulls_layout};
 use super::pull::{board_open_run, pull_detail_new};
 use crate::app;
 use crate::doc::Doc;
@@ -18,6 +18,10 @@ use briareus_core::board::{BoardFilter, FilterKind, issue_folds_toggle, stack_po
 use briareus_core::json::Json;
 use briareus_core::models::Project;
 use windows::Win32::Foundation::{HWND, POINT, RECT};
+use windows::Win32::UI::WindowsAndMessaging::{
+    AppendMenuW, CreatePopupMenu, DestroyMenu, MF_GRAYED, MF_SEPARATOR, MF_STRING, TPM_RETURNCMD, TPM_RIGHTALIGN, TPM_TOPALIGN, TrackPopupMenu,
+};
+use windows::core::PCWSTR;
 
 /// Where the issue screen keeps its read of issue `number`, which the board and the pull request screen share.
 pub(crate) fn saved_issue_key(repo: &str, number: i32) -> String {
@@ -30,6 +34,29 @@ pub(crate) fn issue_project_status(issue: &Json) -> Option<&str> {
 }
 
 impl PullsScreen {
+    /// Row `i`'s "…" menu at `pt` (screen coordinates), as [`pull_menu`] lists it; the chosen item's action and arg.
+    fn pull_more(&self, cx: &Cx, i: usize, pt: POINT) -> Option<(i32, isize)> {
+        let items = pull_menu(self, i);
+        let labels: Vec<Vec<u16>> = items.iter().map(|(l, ..)| l.encode_utf16().chain(std::iter::once(0)).collect()).collect();
+        let hwnd = cx.hwnd().unwrap_or_default();
+        // SAFETY: a popup menu made, tracked and destroyed here; the strings outlive the calls that read them.
+        let chosen = unsafe {
+            let Ok(menu) = CreatePopupMenu() else { return None };
+            for (k, ((_, _, _, enabled), label)) in items.iter().zip(&labels).enumerate() {
+                if k == 1 {
+                    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+                }
+                let flags = if *enabled { MF_STRING } else { MF_STRING | MF_GRAYED };
+                let _ = AppendMenuW(menu, flags, k + 1, PCWSTR(label.as_ptr()));
+            }
+            let chosen = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTALIGN | TPM_TOPALIGN, pt.x, pt.y, None, hwnd, None);
+            let _ = DestroyMenu(menu);
+            chosen.0
+        };
+        let (_, action, arg, enabled) = items.get(usize::try_from(chosen).ok()?.checked_sub(1)?)?;
+        enabled.then_some((*action, *arg))
+    }
+
     /// A picker or toggle changed: the opening filter is given up, the picks saved, the page and header redrawn.
     fn filters_changed(&mut self, cx: &Cx) {
         self.has_opening = false;
@@ -204,6 +231,11 @@ impl Screen for PullsScreen {
             }
             ACT_MORE_ISSUES => issue_pages_load(self, cx),
             ACT_PULL_ACTION => self.pull_action(cx, arg),
+            ACT_PULL_MORE => {
+                if let Some((action, arg)) = usize::try_from(arg).ok().filter(|&i| i < self.pulls.len()).and_then(|i| self.pull_more(cx, i, pt)) {
+                    self.action(cx, action, arg, pt);
+                }
+            }
             _ => {}
         }
     }

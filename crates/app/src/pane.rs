@@ -1072,7 +1072,10 @@ impl Pane {
             let has_header = s.is_some() && (!info.title.is_empty() || !info.buttons.is_empty() || (back && !self.0.sidebar));
             // `px-[18px] py-2.5` around a 15px title (22px line) and a 13px subtitle (18px line), or 30px buttons,
             // plus the border.
-            let content = if !info.subtitle.is_empty() {
+            // A large title is 20px (28px line) over the subtitle.
+            let content = if info.large && !info.subtitle.is_empty() {
+                px(46)
+            } else if !info.subtitle.is_empty() {
                 px(40)
             } else if !info.buttons.is_empty() || back {
                 px(32)
@@ -1215,7 +1218,8 @@ impl Pane {
             let b = st.header.buttons[i].clone();
             let pill = !b.label.is_empty() && labels;
             let bw = Self::header_button_width(&b, labels);
-            let bh = if pill { px(30) } else { size };
+            // Labelled and icon buttons share one height and the 8px radius.
+            let bh = size;
             let br = RECT { left: right - bw, top: cy - bh / 2, right, bottom: cy + bh / 2 };
             st.button_rects[i] = br;
             let hovered = st.hover_button == Hit::Button(i) && b.enabled;
@@ -1234,7 +1238,7 @@ impl Pane {
                 text = t.on_accent;
             }
             if pill {
-                cv.fill_round_rect(&br, px(7), fill, border);
+                cv.fill_round_rect(&br, px(8), fill, border);
                 let mut tr = RECT { left: br.left + px(10), top: br.top, right: br.right - px(10) + 2, bottom: br.bottom };
                 cv.draw_text(&b.label, &mut tr, FontId::Footnote, text, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
             } else {
@@ -1243,19 +1247,26 @@ impl Pane {
             }
             right -= bw + px(8);
         }
+        // A project's header: its folder icon, then the name at 20px.
+        let (title_font, th) = if st.header.large { (FontId::Title2, px(28)) } else { (FontId::Headline, px(22)) };
+        if st.header.icon != '\0' {
+            let g = RECT { left: x, top: hr.top, right: x + px(22), bottom: hr.bottom - 1 };
+            cv.draw_glyph(st.header.icon, &g, FontId::IconLarge, t.muted);
+            x += px(22) + px(12);
+        }
         let tr = RECT { left: x, top: hr.top, right: right - px(8), bottom: hr.bottom - 1 };
         st.title_action_rect = RECT::default();
         // `#btn-edit-title`: a ✎ right after the title, 13px muted, ink on hover.
         let pencil_w = if st.header.title_action != 0 { px(8) + text_width("\u{270E}", FontId::Footnote) + px(8) } else { 0 };
         let title = st.header.title.clone();
         if !st.header.subtitle.is_empty() {
-            let (th, sh) = (px(22), px(18));
+            let sh = px(18);
             let top = cy - (th + sh) / 2;
             let mut t1 = RECT { left: tr.left, top, right: tr.right - pencil_w, bottom: top + th };
             let t1_full = t1;
-            cv.draw_text(&title, &mut t1, FontId::Headline, t.ink, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            cv.draw_text(&title, &mut t1, title_font, t.ink, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
             if pencil_w != 0 {
-                let tw = text_width(&title, FontId::Headline);
+                let tw = text_width(&title, title_font);
                 let px_ = t1_full.left + tw.min(t1_full.right - t1_full.left);
                 let mut pr = RECT { left: px_ + px(2), top, right: px_ + pencil_w, bottom: top + th };
                 st.title_action_rect = pr;
@@ -1271,7 +1282,7 @@ impl Pane {
             cv.draw_text(&subtitle, &mut t2, FontId::Footnote, t.muted, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         } else {
             let mut tr = tr;
-            cv.draw_text(&title, &mut tr, FontId::Headline, t.ink, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            cv.draw_text(&title, &mut tr, title_font, t.ink, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         }
     }
 

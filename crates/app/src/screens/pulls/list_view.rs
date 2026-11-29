@@ -7,38 +7,44 @@ use super::list_header::{current_filter_ref, number_key, row_filter_passes, rows
 use super::list_issues::{issues_layout, listed_issues};
 use super::list_loading::{run_active_on, runs_on};
 use crate::canvas::text_width;
-use crate::common::doc_pull_row;
+use crate::common::{PullRowControls, card_rows, doc_card_begin, doc_card_end, doc_pull_row, doc_row_separator};
 use crate::doc::{ButtonSpec, ButtonStyle, Doc, Paint};
 use crate::project::{ProjectTab, board, db, files, forge, run, sftp, ssh};
 use crate::screens::Cx;
 use crate::store;
-use crate::theme::{DT_CENTER, DT_LEFT, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, FontId, px, theme};
+use crate::theme::{DT_END_ELLIPSIS, DT_LEFT, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, FontId, Icon, px, tab_width, theme};
 use briareus_core::board::{board_filter_is_on, board_link_is_foreign, pulls_review_list, stack_position_parse};
 use windows::Win32::Foundation::RECT;
 
-/// `#proj-tabs`: 13px, `px-2 py-2`, the open one underlined in the accent. The tabs `labels`, each opening the tab
-/// named by the same entry of `ids`.
-fn doc_tabs(doc: &mut Doc, w: i32, labels: &[String], ids: &[i32], active: i32) {
-    let (mut x, h) = (0, px(34));
-    for (label, &id) in labels.iter().zip(ids) {
-        let tw = px(8) * 2 + text_width(label, FontId::Footnote) + px(2);
+/// One tab of the project's bar: its outline icon, its label and, where it has one, its count.
+struct TabSpec {
+    id: i32,
+    icon: Icon,
+    label: &'static str,
+    count: Option<String>,
+    tip: &'static str,
+}
+
+/// `#proj-tabs`: each tab an outline icon and a 14px label ([`Canvas::tab`]), the open one ink and semibold over the
+/// accent underline, a hairline under the whole bar. Each opens the tab its `id` names.
+///
+/// [`Canvas::tab`]: crate::canvas::Canvas::tab
+fn doc_tabs(doc: &mut Doc, w: i32, tabs: Vec<TabSpec>, active: i32) {
+    let (mut x, h) = (0, px(44));
+    for tab in tabs {
+        let tw = tab_width(Some(tab.icon), tab.label, tab.count.as_deref());
         let rc = RECT { left: x, top: doc.y, right: x + tw, bottom: doc.y + h };
-        let (owned, on) = (label.clone(), id == active);
+        let on = tab.id == active;
+        let (icon, label, count) = (tab.icon, tab.label, tab.count);
         let paint = move |doc: &Doc, item: &crate::doc::Item, cv: &mut crate::canvas::Canvas, rc: &RECT| {
-            let t = theme();
-            let hovered = doc.item_hovered(item);
-            let mut tr = *rc;
-            cv.draw_text(&owned, &mut tr, FontId::Footnote, if on || hovered { t.ink } else { t.muted }, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-            if on {
-                let u = RECT { left: rc.left, top: rc.bottom - px(2), right: rc.right, bottom: rc.bottom };
-                cv.fill_rect(&u, t.accent);
-            }
+            cv.tab(rc, Some(icon), label, count.as_deref(), on, doc.item_hovered(item));
         };
         let it = doc.add(&rc, Paint::Custom(Box::new(paint)));
         if let Some(item) = doc.item_mut(it) {
             item.action = ACT_TAB;
-            item.arg = id as isize;
+            item.arg = tab.id as isize;
             item.hand = true;
+            item.tip = (!tab.tip.is_empty()).then(|| tab.tip.to_string());
         }
         x += tw + px(4);
     }
@@ -46,40 +52,39 @@ fn doc_tabs(doc: &mut Doc, w: i32, labels: &[String], ids: &[i32], active: i32) 
     doc.rule(-px(18), w + px(36));
 }
 
-/// Pull request `i`'s row: the dashboard's buttons, the errands its state offers with the suggested one filled, then
-/// Merge and its runs. Clicking the row opens the PR.
-fn layout_pull(s: &PullsScreen, doc: &mut Doc, w: i32, i: usize) {
+/// The errand the row's accent pill starts: the code review, when the pull request is offered one.
+const PILL_ACTION: &str = "review";
+
+/// Pull request `i`'s row in the card: the "Code review" pill starts the review errand where one is offered, "…"
+/// opens the rest (the errands, Merge, the runs; [`ACT_PULL_MORE`]), "N runs ›" opens the pull request on its runs,
+/// and a start or merge under way is told before the facts. Clicking the row opens the PR.
+fn layout_pull(s: &PullsScreen, doc: &mut Doc, x: i32, w: i32, i: usize) {
     let pull = &s.pulls[i];
     let stack = stack_position_parse(pull.raw.get("stack"), s.board.get("stacks"));
     let actions = if pull.branch.is_empty() { Vec::new() } else { row_actions(&s.catalog, Some(pull), 0) };
-    let mut buttons = Vec::new();
+    let mut controls = PullRowControls { more: Some((ACT_PULL_MORE, i as isize)), ..Default::default() };
     for (k, a) in actions.iter().enumerate().take(ACTION_STRIDE as usize) {
         let starting = s.busy && s.starting_number == pull.number && s.starting_id.as_deref() == Some(a.id.as_str());
-        let suggested = pull.recommended.as_deref() == Some(a.id.as_str());
-        let text = if starting { "Starting\u{2026}".to_string() } else { format!("{} {}", action_icon(&a.id), a.label) };
-        buttons.push(ButtonSpec {
-            glyph: '\0',
-            text,
-            style: if suggested { ButtonStyle::Prominent } else { ButtonStyle::Bordered },
-            action: ACT_PULL_ACTION,
-            arg: i as isize * ACTION_STRIDE + k as isize,
-            enabled: !s.busy && !s.uncertain,
-        });
+        if starting {
+            controls.note = Some(format!("Starting {}\u{2026}", a.label));
+        }
+        if a.id == PILL_ACTION {
+            controls.review = Some(ButtonSpec {
+                glyph: '\0',
+                text: "Code review".to_string(),
+                style: ButtonStyle::Prominent,
+                action: ACT_PULL_ACTION,
+                arg: i as isize * ACTION_STRIDE + k as isize,
+                enabled: !s.busy && !s.uncertain,
+            });
+        }
     }
-    if !pull.draft && store::can_manage() && store::supports("pull") && store::supports("merge_pull") {
-        let merging = s.merging_number == pull.number;
-        buttons.push(ButtonSpec {
-            glyph: '\0',
-            text: if merging { "Merging\u{2026}" } else { "\u{21B3} Merge" }.to_string(),
-            style: ButtonStyle::Bordered,
-            action: ACT_MERGE_PULL,
-            arg: i as isize,
-            enabled: s.merging_number == 0 && !s.busy,
-        });
+    if s.merging_number == pull.number {
+        controls.note = Some("Merging\u{2026}".to_string());
     }
     let runs = runs_on(s, pull.number);
     if runs > 0 {
-        buttons.push(ButtonSpec {
+        controls.runs = Some(ButtonSpec {
             glyph: '\0',
             text: format!("{runs} run{} \u{203A}", if runs == 1 { "" } else { "s" }),
             style: ButtonStyle::Plain,
@@ -94,8 +99,37 @@ fn layout_pull(s: &PullsScreen, doc: &mut Doc, w: i32, i: usize) {
         .map(|l| if board_link_is_foreign(l, &s.project.repo) { None } else { s.issue_status.get(&number_key(l.number)).str() })
         .collect();
     let running = run_active_on(s, pull.number);
-    doc_pull_row(doc, 0, w, pull, stack.as_ref(), &s.project.repo, Some(&statuses), ACT_OPEN_PULL, i as isize, &buttons, running);
-    doc.space(px(8));
+    doc_pull_row(doc, x, w, pull, stack.as_ref(), &s.project.repo, Some(&statuses), ACT_OPEN_PULL, i as isize, &controls, running);
+}
+
+/// What "…" on pull request `i`'s row offers, in order: (label, action, arg, enabled). Opening it, the errands with
+/// the suggested one marked, Merge, and its runs: what the row's buttons offered before they moved into the menu.
+pub(crate) fn pull_menu(s: &PullsScreen, i: usize) -> Vec<(String, i32, isize, bool)> {
+    let pull = &s.pulls[i];
+    let mut items = vec![("Open pull request".to_string(), ACT_OPEN_PULL, i as isize, true)];
+    let actions = if pull.branch.is_empty() { Vec::new() } else { row_actions(&s.catalog, Some(pull), 0) };
+    for (k, a) in actions.iter().enumerate().take(ACTION_STRIDE as usize) {
+        let suggested = pull.recommended.as_deref() == Some(a.id.as_str());
+        let label = format!("{} {}{}", action_icon(&a.id), a.label, if suggested { " (suggested)" } else { "" });
+        items.push((label.trim_start().to_string(), ACT_PULL_ACTION, i as isize * ACTION_STRIDE + k as isize, !s.busy && !s.uncertain));
+    }
+    if !pull.draft && store::can_manage() && store::supports("pull") && store::supports("merge_pull") {
+        let merging = s.merging_number == pull.number;
+        let label = if merging { "Merging\u{2026}" } else { "Merge" };
+        items.push((label.to_string(), ACT_MERGE_PULL, i as isize, s.merging_number == 0 && !s.busy));
+    }
+    let runs = runs_on(s, pull.number);
+    if runs > 0 {
+        items.push((format!("{runs} run{}", if runs == 1 { "" } else { "s" }), ACT_RUNS, i as isize, true));
+    }
+    items
+}
+
+/// A card's empty or loading line, 20px in from its edges.
+fn card_note(doc: &mut Doc, x: i32, w: i32, text: &str) {
+    doc.space(px(10));
+    doc.text(x + px(14), w - px(28), text, FontId::Footnote, theme().muted, DT_LEFT);
+    doc.space(px(10));
 }
 
 /// Whose review the Review List waits on: the saved GitHub login, else the project's author (C `screen_pulls_reviewer`).
@@ -114,49 +148,41 @@ pub(crate) fn pulls_layout(s: &mut PullsScreen, cx: &Cx, doc: &mut Doc) {
     let w = doc.width;
     // SSH sessions only for a token that may read the servers; its count is the sessions open on them.
     let (open, files) = (ssh::session_count(&s.project.repo), sftp::session_count(&s.project.repo));
-    let ssh_label = if open > 0 { format!("\u{276F} SSH sessions {open}") } else { "\u{276F} SSH sessions".to_string() };
-    let sftp_label = if files > 0 { format!("\u{21F5} SFTP sessions {files}") } else { "\u{21F5} SFTP sessions".to_string() };
-    // Run, on the default branch, for a token that may serve one.
-    let mut tabs: Vec<String> = vec!["\u{21C5} Pull requests".into(), "\u{2299} Issues".into()];
-    let mut ids = vec![TAB_PULLS, TAB_ISSUES];
+    let count = |n: usize| (n > 0).then(|| n.to_string());
+    let tab = |id: i32, icon: Icon, label: &'static str, count: Option<String>, tip: &'static str| TabSpec { id, icon, label, count, tip };
+    let mut tabs = vec![tab(TAB_PULLS, Icon::PullRequest, "Pull requests", None, ""), tab(TAB_ISSUES, Icon::Issue, "Issues", None, "")];
     // Board, after Issues, for a project that names a GitHub Projects board.
     if board::offered(&s.project) {
-        tabs.push("\u{25A6} Board".into());
-        ids.push(TAB_BOARD);
+        tabs.push(tab(TAB_BOARD, Icon::Glyph('\u{E8A9}'), "Board", None, ""));
     } else if s.tab == TAB_BOARD {
         s.tab = TAB_PULLS;
     }
     // Review List, the pull requests waiting on the user's review, after the board.
     let review_count = review_rows(s).len();
-    tabs.push(if s.loaded { format!("\u{2713} Review List {review_count}") } else { "\u{2713} Review List".into() });
-    ids.push(TAB_REVIEW);
+    let review = s.loaded.then(|| review_count.to_string());
+    tabs.push(tab(TAB_REVIEW, Icon::Glyph('\u{E9D5}'), "Review List", review, "The pull requests waiting on your review"));
     // Files, the repository's tree, for a server that reads it.
     if files::offered() {
-        tabs.push("\u{1F5C2} Files".into());
-        ids.push(TAB_FILES);
+        tabs.push(tab(TAB_FILES, Icon::Glyph('\u{E8B7}'), "Files", None, ""));
     } else if s.tab == TAB_FILES {
         s.tab = TAB_PULLS;
     }
+    // Run, on the default branch, for a token that may serve one.
     if run::offered() {
-        tabs.push("\u{25B6} Run".into());
-        ids.push(TAB_RUN);
+        tabs.push(tab(TAB_RUN, Icon::Glyph('\u{E768}'), "Run", None, ""));
     }
     if ssh::offered() {
-        tabs.push(ssh_label);
-        ids.push(TAB_SSH);
-        tabs.push(sftp_label);
-        ids.push(TAB_SFTP);
+        tabs.push(tab(TAB_SSH, Icon::Glyph('\u{E756}'), "SSH", count(open), "SSH sessions"));
+        tabs.push(tab(TAB_SFTP, Icon::Glyph('\u{E8CB}'), "SFTP", count(files), "SFTP sessions"));
     }
     if db::offered() {
-        tabs.push("\u{26C1} Database".into());
-        ids.push(TAB_DB);
+        tabs.push(tab(TAB_DB, Icon::Glyph('\u{EE94}'), "Database", None, ""));
     }
     if forge::offered() {
-        tabs.push("\u{2601} Forge".into());
-        ids.push(TAB_FORGE);
+        tabs.push(tab(TAB_FORGE, Icon::Glyph('\u{E7B8}'), "Forge", None, ""));
     }
-    doc_tabs(doc, w, &tabs, &ids, s.tab);
-    doc.space(px(14));
+    doc_tabs(doc, w, tabs, s.tab);
+    doc.space(px(16));
     match s.tab {
         TAB_BOARD => {
             if let Some(b) = s.board_tab.as_mut() {
@@ -216,9 +242,15 @@ pub(crate) fn pulls_layout(s: &mut PullsScreen, cx: &Cx, doc: &mut Doc) {
         doc.space(px(10));
     }
     if s.tab == TAB_REVIEW {
+        // One card: "Review List (n)" over the pull requests waiting on the review.
         let rows = review_rows(s);
-        for &k in &rows {
-            layout_pull(s, doc, w, k);
+        let (card, _) = doc_card_begin(doc, 0, w, &format!("Review List ({})", rows.len()));
+        let (rx, rw) = card_rows(0, w);
+        for (n, &k) in rows.iter().enumerate() {
+            if n > 0 {
+                doc_row_separator(doc, rx, rw);
+            }
+            layout_pull(s, doc, rx, rw, k);
         }
         if s.loaded && rows.is_empty() && s.error.is_none() {
             let text = if reviewer(s).is_some() {
@@ -226,11 +258,12 @@ pub(crate) fn pulls_layout(s: &mut PullsScreen, cx: &Cx, doc: &mut Doc) {
             } else {
                 "Set your GitHub login to see the pull requests waiting on your review."
             };
-            doc.text(0, w, text, FontId::Footnote, t.muted, DT_LEFT);
+            card_note(doc, rx, rw, text);
         }
         if !s.loaded {
-            doc.loading(0, w, Some("Loading pull requests\u{2026}"));
+            doc.loading(rx, rw, Some("Loading pull requests\u{2026}"));
         }
+        doc_card_end(doc, card);
         doc.space(px(16));
         return;
     }
@@ -239,33 +272,52 @@ pub(crate) fn pulls_layout(s: &mut PullsScreen, cx: &Cx, doc: &mut Doc) {
     let total = rows.len();
     let passes: Vec<bool> = rows.iter().enumerate().map(|(i, r)| row_filter_passes(s, r, i)).collect();
     let shown = passes.iter().filter(|&&p| p).count();
-    if board_filter_is_on(current_filter_ref(s)) || (s.tab == TAB_PULLS && s.hide_later_stacked) {
-        let text = format!("Showing {shown} of {total}");
-        let y = doc.y;
-        let cw = text_width("Clear filters", FontId::Caption) + px(8);
-        let tr = RECT { left: 0, top: y, right: w - cw - px(8), bottom: y + px(20) };
-        doc.text_at(&tr, &text, FontId::Caption, t.muted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        let cr = RECT { left: w - cw, top: y, right: w, bottom: tr.bottom };
-        let ci = doc.text_at(&cr, "Clear filters", FontId::Caption, t.accent, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-        if let Some(item) = doc.item_mut(ci) {
-            item.action = ACT_CLEAR;
-            item.hand = true;
-        }
-        doc.y = tr.bottom + px(8);
+    drop(rows);
+    if s.tab != TAB_PULLS {
+        issues_layout(s, doc, w, filter_note(s, shown, total));
+        doc.space(px(16));
+        return;
     }
-    if s.tab == TAB_PULLS {
-        for (i, _) in passes.iter().enumerate().filter(|(_, p)| **p) {
-            layout_pull(s, doc, w, i);
+    // One card: "Pull requests (n)", with the filters' "Showing n of m · Clear filters" in its header.
+    let (card, header) = doc_card_begin(doc, 0, w, &format!("Pull requests ({shown})"));
+    doc_filter_note(doc, &header, filter_note(s, shown, total));
+    let (rx, rw) = card_rows(0, w);
+    for (n, (i, _)) in passes.iter().enumerate().filter(|(_, p)| **p).enumerate() {
+        if n > 0 {
+            doc_row_separator(doc, rx, rw);
         }
-        if s.loaded && shown == 0 && s.error.is_none() {
-            let text = if s.pulls.is_empty() { "No open pull requests." } else { "No pull requests match the filters." };
-            doc.text(0, w, text, FontId::Footnote, t.muted, DT_LEFT);
-        }
-    } else {
-        issues_layout(s, doc, w);
+        layout_pull(s, doc, rx, rw, i);
+    }
+    if s.loaded && shown == 0 && s.error.is_none() {
+        let text = if s.pulls.is_empty() { "No open pull requests." } else { "No pull requests match the filters." };
+        card_note(doc, rx, rw, text);
     }
     if !s.loaded {
-        doc.loading(0, w, Some("Loading pull requests\u{2026}"));
+        doc.loading(rx, rw, Some("Loading pull requests\u{2026}"));
     }
+    doc_card_end(doc, card);
     doc.space(px(16));
+}
+
+/// "Showing n of m" while a filter (or, on Pull requests, "Hide later stacked PRs") hides rows; `None` otherwise.
+fn filter_note(s: &PullsScreen, shown: usize, total: usize) -> Option<String> {
+    (board_filter_is_on(current_filter_ref(s)) || (s.tab == TAB_PULLS && s.hide_later_stacked)).then(|| format!("Showing {shown} of {total}"))
+}
+
+/// A card header's right side while filters are on: "Showing n of m" and the accent "Clear filters" link.
+pub(crate) fn doc_filter_note(doc: &mut Doc, header: &RECT, note: Option<String>) {
+    let Some(text) = note else { return };
+    let t = theme();
+    let y = doc.y;
+    let flags = DT_RIGHT | DT_VCENTER | DT_SINGLELINE;
+    let cw = text_width("Clear filters", FontId::Footnote) + px(4);
+    let cr = RECT { left: header.right - cw, ..*header };
+    let ci = doc.text_at(&cr, "Clear filters", FontId::Footnote, t.accent, flags);
+    if let Some(item) = doc.item_mut(ci) {
+        item.action = ACT_CLEAR;
+        item.hand = true;
+    }
+    let tr = RECT { left: header.left, right: cr.left - px(12), ..*header };
+    doc.text_at(&tr, &text, FontId::Footnote, t.muted, flags | DT_END_ELLIPSIS);
+    doc.y = y;
 }
