@@ -1121,6 +1121,37 @@ fn activate_manifest(instance: HMODULE) {
     }
 }
 
+/// With tracing on, how many messages of each kind the loop handled, written every 2 s: a queue that never empties
+/// starves WM_TIMER, which Windows only makes when nothing else is waiting.
+#[derive(Default)]
+struct MessageCensus {
+    since: Option<std::time::Instant>,
+    counts: std::collections::BTreeMap<(u32, usize), u32>,
+}
+
+impl MessageCensus {
+    fn count(&mut self, msg: &MSG) {
+        if !crate::trace::enabled() {
+            return;
+        }
+        let since = *self.since.get_or_insert_with(std::time::Instant::now);
+        // Timers by id, everything else by message alone.
+        let wparam = if msg.message == WM_TIMER { msg.wParam.0 } else { 0 };
+        *self.counts.entry((msg.message, wparam)).or_default() += 1;
+        if since.elapsed() >= std::time::Duration::from_secs(2) {
+            let mut busiest: Vec<_> = std::mem::take(&mut self.counts).into_iter().collect();
+            busiest.sort_by_key(|entry| std::cmp::Reverse(entry.1));
+            let line: Vec<String> = busiest
+                .iter()
+                .take(8)
+                .map(|((m, w), n)| if *m == WM_TIMER { format!("WM_TIMER({w:#x})x{n}") } else { format!("{m:#06x}x{n}") })
+                .collect();
+            crate::trace!("messages in 2 s: {}", line.join(" "));
+            self.since = Some(std::time::Instant::now());
+        }
+    }
+}
+
 /// WinMain: crash handler, DPI awareness, the manifest's activation context, COM, common controls, the theme, the
 /// main window opened maximized, and the message loop. Returns the process exit code.
 pub fn run() -> i32 {
@@ -1199,7 +1230,9 @@ pub fn run() -> i32 {
     }
     let mut msg = MSG::default();
     // SAFETY: the thread's message loop.
+    let mut census = MessageCensus::default();
     while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
+        census.count(&msg);
         if msg.message == WM_KEYDOWN && msg.wParam.0 == 'H' as usize && key_down(VK_CONTROL.0) && key_down(VK_SHIFT.0) {
             // The SSH servers page (screens::ssh_servers), C `app_show_detail(ssh_servers_screen_new())`.
             if crate::project::ssh::offered() {

@@ -2509,7 +2509,15 @@ impl Pane {
                     }
                     return zero;
                 }
-                if let Some(s) = self.top() {
+                let top = self.top();
+                crate::trace!(
+                    "pane {:?} WM_TIMER {} to {:?} (busy={})",
+                    hwnd.0,
+                    wp.0,
+                    top.as_ref().and_then(|t| t.id().map(str::to_string)),
+                    top.as_ref().is_some_and(|t| t.is_busy())
+                );
+                if let Some(s) = top {
                     let id = wp.0;
                     tell(&s, move |s, cx| s.timer(cx, id));
                 }
