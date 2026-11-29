@@ -37,11 +37,8 @@ pub mod store;
 pub mod terminal;
 pub mod theme;
 pub mod tokens;
-<<<<<<< efd058a
 pub mod updater;
-=======
 pub mod voice;
->>>>>>> 7ecbc97280bea1d72955f8e05c0ad78a7df07843
 
 #[cfg(test)]
 pub mod testing;
