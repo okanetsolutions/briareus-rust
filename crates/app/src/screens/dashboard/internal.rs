@@ -105,10 +105,9 @@ pub(crate) struct Ring {
 
 // MARK: - Store shims
 
-// TODO(wire): core::cache. `Store::cache` is the wire shim's `DiskCache` (key first); core's takes the value first.
 pub(crate) fn cache_store(value: &Json, key: &str) {
     if let Some(cache) = with_store(|s| s.cache.clone()) {
-        cache.store(key, value);
+        cache.store(value, key);
     }
 }
 
@@ -117,16 +116,13 @@ pub(crate) fn cache_value(key: &str) -> Option<Json> {
 }
 
 /// The usage range dialog (C `dialog_usage_range`): the new range on Apply.
-// TODO(wire): core::usage. `dialogs::dialog_usage_range` still takes the wire shim's `UsageRange`.
 pub(crate) fn range_dialog(owner: windows::Win32::Foundation::HWND, range: &UsageRange) -> Option<UsageRange> {
-    let shim = crate::wire::usage::UsageRange { from: range.from.clone(), to: range.to.clone() };
-    crate::dialogs::dialog_usage_range(owner, &shim).map(|r| UsageRange { from: r.from, to: r.to })
+    crate::dialogs::dialog_usage_range(owner, range)
 }
 
 /// A test store's response cache in `directory`.
-// TODO(wire): core::cache, as above.
 #[cfg(test)]
 pub(crate) fn test_cache(directory: &std::path::Path) {
-    let cache = crate::wire::cache::DiskCache::new(directory);
+    let cache = std::sync::Arc::new(briareus_core::cache::DiskCache::new(directory));
     with_store(|s| s.cache = Some(cache));
 }

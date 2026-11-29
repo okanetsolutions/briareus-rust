@@ -121,8 +121,7 @@ fn setup(stub: Stub, permission: &str, route_count: usize, me: i64) -> Env {
     f.set_permission(permission);
     let dir = std::env::temp_dir()
         .join(format!("briareus-status-approvals-tests-{}-{}", std::process::id(), DIRS.fetch_add(1, Ordering::SeqCst)));
-    // TODO(wire): core::cache (`briareus_core::cache::DiskCache`).
-    let cache = crate::wire::cache::DiskCache::new(&dir);
+    let cache = Arc::new(briareus_core::cache::DiskCache::new(&dir));
     cache.remove_all();
     with_store(|s| {
         s.device.user_id = me;

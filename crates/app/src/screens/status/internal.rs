@@ -145,22 +145,21 @@ impl StatusScreen {
 }
 
 // MARK: - The saved-response cache
-// TODO(wire): core::cache. These wrap `Store::cache` so the switch to `briareus_core::cache::DiskCache` (whose `store`
-// and `append` take the value first) changes only this block.
+// Wrappers of `Store::cache`, which is absent before pairing.
 
 pub(crate) fn cache_value(key: &str) -> Option<Json> {
     with_store(|s| s.cache.clone())?.value(key)
 }
 pub(crate) fn cache_store(value: &Json, key: &str) {
     if let Some(cache) = with_store(|s| s.cache.clone()) {
-        cache.store(key, value);
+        cache.store(value, key);
     }
 }
 pub(crate) fn cache_lines(key: &str) -> Json {
     with_store(|s| s.cache.clone()).map_or_else(Json::array, |c| c.lines(key))
 }
 pub(crate) fn cache_append(values: &Json, key: &str) -> bool {
-    with_store(|s| s.cache.clone()).is_some_and(|c| c.append(key, values))
+    with_store(|s| s.cache.clone()).is_some_and(|c| c.append(values, key))
 }
 
 // MARK: - Screens of other families

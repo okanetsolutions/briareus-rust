@@ -18,8 +18,9 @@
 //
 // CONTRACT (app-foundation skeleton): the public items below are fixed; the internals are the port's.
 
-use crate::wire::cache::DiskCache;
-use crate::wire::credentials;
+use briareus_core::cache::DiskCache;
+use briareus_core::credentials::{self, credentials_failure_text, credentials_read, credentials_remove, credentials_save};
+use briareus_core::ssh_approval::SshApprovalQueue;
 use briareus_core::api::{ApiClient, ApiError, ApiErrorKind, ApiStreamCancel, ServerAddress, api_error_description, api_route};
 use briareus_core::json::Json;
 use briareus_core::models::{Connection, Device, Discovery, Route, discovery_voice_notes_off, routes_allow};
@@ -59,10 +60,10 @@ pub struct Store {
     pub hwnd: HWND,
     /// The app is in the foreground and not minimized.
     pub active: bool,
-    /// The saved-response cache of this connection. TODO(wire): core::cache (`DiskCache`).
-    pub cache: Option<crate::wire::cache::DiskCache>,
-    /// Memory-only SSH decision interlocks and shared cooldowns: one queue per device/project scope.
-    pub ssh_approvals: Vec<briareus_core::ssh_approval::SshApprovalQueue>,
+    /// The saved-response cache of this connection; shared with workers, which take a clone of the `Arc`.
+    pub cache: Option<Arc<DiskCache>>,
+    /// Memory-only SSH decision interlocks and shared cooldowns, one queue per device/project scope.
+    pub ssh_approvals: Vec<SshApprovalQueue>,
     /// Inbox cooldown (GetTickCount64 ms) surviving navigation.
     pub mail_retry_until: u64,
     pub mail_failures: i32,
@@ -116,7 +117,7 @@ fn set_error_from(e: &ApiError) {
     set_error(Some(&e.description()));
 }
 
-fn cache() -> Option<DiskCache> {
+fn cache() -> Option<Arc<DiskCache>> {
     with_store(|s| s.cache.clone())
 }
 
@@ -163,7 +164,7 @@ fn adopt(device: &Device, routes: &[Route], transcribe: i32) {
 fn save_connection(device: &Device, routes: &[Route], transcribe: i32) {
     let c = Connection { device: device.clone(), routes: routes.to_vec(), transcribe };
     if let Some(cache) = cache() {
-        cache.store("connection", &c.to_json());
+        cache.store(&c.to_json(), "connection");
     }
 }
 
@@ -200,7 +201,7 @@ pub fn store_init(main_window: HWND) {
         s.hwnd = main_window;
         s.transcribes = -1;
         s.active = true;
-        s.cache = Some(DiskCache::new(directory));
+        s.cache = Some(Arc::new(DiskCache::new(directory)));
         s.server = Some(server);
     });
 }
@@ -328,8 +329,8 @@ fn pair_done(job: PairJob, result: Result<(Discovery, Vec<Route>), ApiError>) {
             return;
         }
     };
-    if !credentials::save(&job.token, &job.address.origin) {
-        set_error(Some(credentials::failure_text()));
+    if !credentials_save(&job.token, &job.address.origin) {
+        set_error(Some(credentials_failure_text()));
         notify();
         return;
     }
@@ -360,11 +361,11 @@ pub fn restore() {
         return;
     }
     let Some(address) = ServerAddress::parse(&server) else { return };
-    let mut token = match credentials::read(&address.origin) {
+    let mut token = match credentials_read(&address.origin) {
         Ok(Some(token)) => token,
         Ok(None) => return,
         Err(_) => {
-            set_error(Some(credentials::failure_text()));
+            set_error(Some(credentials_failure_text()));
             notify();
             return;
         }
@@ -423,7 +424,7 @@ pub fn connect(server: &str, token: &str) {
 pub fn forget() {
     let server = with_store(|s| s.server.clone().unwrap_or_default());
     if let Some(address) = ServerAddress::parse(&server) {
-        credentials::remove(&address.origin);
+        credentials_remove(&address.origin);
     }
     drop_client();
     set_error(None);
@@ -472,11 +473,11 @@ pub fn invalidate_credentials(error: &ApiError) {
     cache_remove_all();
     // Keep the origin so a replacement token is easy to enter. A failed deletion is reported.
     let server = with_store(|s| s.server.clone().unwrap_or_default());
-    let removed = ServerAddress::parse(&server).is_none_or(|a| credentials::remove(&a.origin));
+    let removed = ServerAddress::parse(&server).is_none_or(|a| credentials_remove(&a.origin));
     if removed {
         set_error_from(error);
     } else {
-        set_error(Some(credentials::failure_text()));
+        set_error(Some(credentials_failure_text()));
     }
     notify();
 }

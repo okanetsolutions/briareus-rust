@@ -9,6 +9,10 @@
 //! results kept by address. The cache is per UI thread, as the store is.
 
 use crate::picture::picture_decode;
+use briareus_core::json::Json;
+use briareus_core::remote_image::{
+    remote_image_address, remote_image_download, remote_image_from_origin, remote_image_host, remote_image_set_transport,
+};
 use crate::store;
 use crate::theme::{Picture, px};
 use std::cell::RefCell;
@@ -162,21 +166,19 @@ const HOSTS_KEY: &str = "picture-hosts";
 /// The saved host list of this connection's cache, `None` without a cache. Read is use: pruning leaves the list alone
 /// while the app is opened.
 fn saved_hosts() -> Option<Vec<String>> {
-    if !store::with_store(|s| s.cache.is_some()) {
-        return None;
-    }
-    // TODO(wire): core::cache. `cache_value(cache, HOSTS_KEY)` (a JSON array of strings), then
-    // `cache_touch(cache, HOSTS_KEY)` when it was there.
-    let _ = HOSTS_KEY;
-    Some(Vec::new())
+    let cache = store::with_store(|s| s.cache.clone())?;
+    let Some(saved) = cache.value(HOSTS_KEY) else { return Some(Vec::new()) };
+    cache.touch(HOSTS_KEY);
+    Some(saved.items().iter().filter_map(|h| h.str().map(str::to_string)).collect())
 }
 /// Saves the host list with this connection's responses, when it has a cache.
 fn save_hosts(hosts: &[String]) {
-    if !store::with_store(|s| s.cache.is_some()) {
-        return;
+    let Some(cache) = store::with_store(|s| s.cache.clone()) else { return };
+    let mut list = Json::array();
+    for host in hosts {
+        list.push(Json::from(host.as_str()));
     }
-    // TODO(wire): core::cache. `cache_store(cache, json array of hosts, HOSTS_KEY)`.
-    let _ = (hosts, HOSTS_KEY);
+    cache.store(&list, HOSTS_KEY);
 }
 
 fn read_hosts(c: &mut Cache) {
@@ -197,17 +199,17 @@ fn read_hosts(c: &mut Cache) {
 
 fn host_allowed(c: &mut Cache, url: &str) -> bool {
     let origin = store::with_store(|s| s.client.as_ref().map(|client| client.address().origin.clone()));
-    if origin.is_some_and(|o| remote_image::from_origin(url, &o)) {
+    if origin.is_some_and(|o| remote_image_from_origin(url, &o)) {
         return true;
     }
     read_hosts(c);
-    remote_image::host(url).is_some_and(|host| c.hosts.contains(&host))
+    remote_image_host(url).is_some_and(|host| c.hosts.contains(&host))
 }
 fn allow_host(c: &mut Cache, url: &str) {
     if host_allowed(c, url) {
         return;
     }
-    let Some(host) = remote_image::host(url) else { return };
+    let Some(host) = remote_image_host(url) else { return };
     // A full list lets its oldest host go.
     if c.hosts.len() == HOSTS {
         c.hosts.remove(0);
@@ -303,7 +305,7 @@ struct JobResult {
 /// On a worker: the file, then its preview.
 fn job_work(url: &str, max_w: i32, max_h: i32) -> JobResult {
     let mut r = JobResult { file: Vec::new(), preview: Picture::default(), width: 0, height: 0, error: None };
-    match remote_image::download(url) {
+    match remote_image_download(url) {
         Err(e) => r.error = Some(e),
         Ok(bytes) => match picture_decode(&bytes, max_w, max_h) {
             None => r.error = Some("Windows could not read the picture.".into()),
@@ -420,7 +422,7 @@ pub fn get(url: &str) -> ImageInfo {
             c.entries[i].used = now();
             return (info_of(c, Some(i), url), false);
         }
-        if !remote_image::address(url) || !host_allowed(c, url) || !make_room(c, false) {
+        if !remote_image_address(url) || !host_allowed(c, url) || !make_room(c, false) {
             return (info_of(c, None, url), false);
         }
         let i = add(c, url);
@@ -454,7 +456,7 @@ pub fn shown(url: &str) -> Option<Rc<Picture>> {
 
 /// The user asked for this picture: its host is fetched from, from now on, for as long as this connection is kept.
 pub fn allow(url: &str) {
-    if !remote_image::address(url) {
+    if !remote_image_address(url) {
         return;
     }
     with(|c| {
@@ -556,161 +558,7 @@ pub fn reset() {
     }
 }
 
-/// Tests swap the pictures' network for a stub; `None` puts WinHTTP back. TODO(wire): core::remote_image
-/// (`remote_image_set_transport`).
+/// Tests swap the pictures' network for a stub; `None` puts WinHTTP back.
 pub fn set_transport(transport: Option<std::sync::Arc<dyn briareus_core::api::Transport>>) {
-    remote_image::set_transport(transport);
-}
-
-/// TODO(wire): core::remote_image. The address checks and the download from core/remote_image.h, with the least the
-/// cache needs: one GET over HTTPS with no token, no cookies and no redirects, checked to be a picture.
-mod remote_image {
-    use briareus_core::api::{Transport, TransportRequest, WinHttpTransport};
-    use std::sync::{Arc, Mutex};
-
-    /// The largest file taken as a picture.
-    const MAX: usize = 32 * 1024 * 1024;
-    const TIMEOUT_MS: i32 = 30000;
-
-    fn authority_end(s: &str) -> usize {
-        s.find(['/', '?', '#']).unwrap_or(s.len())
-    }
-
-    /// Whether a picture may be fetched from `url`: HTTPS, with a host and no credentials in it.
-    pub(super) fn address(url: &str) -> bool {
-        let b = url.as_bytes();
-        if b.len() < 8 || !b[..8].eq_ignore_ascii_case(b"https://") {
-            return false;
-        }
-        let authority = &url[8..];
-        let end = authority_end(authority);
-        // The host ends at a path or at the end, so nothing after it can be taken for the host by another reader of
-        // the address ("https://a?@b/"), and it is spelled with nothing but what a host name, a port or an IPv6
-        // literal has.
-        let rest = &authority.as_bytes()[end..];
-        if end == 0 || authority.starts_with(':') || (!rest.is_empty() && rest[0] != b'/') {
-            return false;
-        }
-        if !authority.as_bytes()[..end].iter().all(|c| c.is_ascii_alphanumeric() || b"-._:[]".contains(c)) {
-            return false;
-        }
-        !rest.iter().any(|&c| c <= 32 || c == 127 || c == b'\\')
-    }
-
-    /// The address's host, lower-cased, with its port when that is not 443; `None` for an address not fetched.
-    pub(super) fn host(url: &str) -> Option<String> {
-        if !address(url) {
-            return None;
-        }
-        let authority = &url[8..];
-        let mut host = authority[..authority_end(authority)].to_ascii_lowercase();
-        if host.len() > 4 && host.ends_with(":443") {
-            host.truncate(host.len() - 4);
-        }
-        Some(host)
-    }
-
-    /// Whether the picture is served by `origin` itself ("https://host[:port]", as a ServerAddress has it).
-    pub(super) fn from_origin(url: &str, origin: &str) -> bool {
-        origin.strip_prefix("https://").is_some_and(|o| host(url).is_some_and(|h| h == o))
-    }
-
-    /// Whether the bytes start as a PNG, JPEG, GIF, BMP or WebP file does.
-    pub(super) fn recognized(b: &[u8]) -> bool {
-        if b.len() < 12 {
-            return false;
-        }
-        b.starts_with(b"\x89PNG\r\n\x1A\n")
-            || b.starts_with(&[0xFF, 0xD8, 0xFF])
-            || b.starts_with(b"GIF87a")
-            || b.starts_with(b"GIF89a")
-            || (b.starts_with(b"RIFF") && &b[8..12] == b"WEBP")
-            || b.starts_with(b"BM")
-    }
-
-    static TRANSPORT: Mutex<Option<Arc<dyn Transport>>> = Mutex::new(None);
-
-    pub(super) fn set_transport(transport: Option<Arc<dyn Transport>>) {
-        *TRANSPORT.lock().unwrap_or_else(|e| e.into_inner()) = transport;
-    }
-
-    /// Why a picture that was answered is not taken, or `None` when it is.
-    fn refusal(status: i32, body: &[u8]) -> Option<String> {
-        if (300..400).contains(&status) {
-            return Some("The picture's address redirects elsewhere, which is not followed.".into());
-        }
-        if status != 200 {
-            return Some(format!("The server answered {status} for the picture."));
-        }
-        if body.len() > MAX {
-            return Some("The picture is larger than 32 MB.".into());
-        }
-        if !recognized(body) {
-            return Some("The link does not hold a PNG, JPEG, GIF, BMP or WebP picture.".into());
-        }
-        None
-    }
-
-    /// Fetches the picture, without its fragment.
-    pub(super) fn download(url: &str) -> Result<Vec<u8>, String> {
-        if !address(url) {
-            return Err("The picture's address is not an HTTPS link.".into());
-        }
-        // The token never goes with it: the address is whatever the reply named.
-        let headers = [("Accept", "image/png, image/jpeg, image/gif, image/bmp, image/webp, */*;q=0.5")];
-        let address = url.split('#').next().unwrap_or(url);
-        let request = TransportRequest { method: "GET", url: address, headers: &headers, body: &[], timeout_ms: TIMEOUT_MS, cancel: None };
-        let transport = TRANSPORT.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let answer = match transport {
-            Some(t) => t.round_trip(&request),
-            None => WinHttpTransport { session: None }.round_trip(&request),
-        };
-        let response = answer.map_err(|why| why.unwrap_or_else(|| "The picture's server could not be reached.".into()))?;
-        match refusal(response.status, &response.body) {
-            Some(why) => Err(why),
-            None => Ok(response.body),
-        }
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-
-        #[test]
-        fn addresses_are_https_with_a_plain_host() {
-            assert!(address("https://example.com/files/ab/shot.png"));
-            assert!(address("https://cdn.test:8443/a.png?x=1#y"));
-            assert!(address("https://[::1]/a.png"));
-            assert!(!address("http://plain.test/a.png"));
-            assert!(!address("https://"));
-            assert!(!address("https://:443/a.png"));
-            assert!(!address("https://a?@b/"));
-            assert!(!address("https://user@host/a.png"));
-            assert!(!address("https://host/a b.png"));
-            assert!(!address("https://host/a\\b.png"));
-        }
-
-        #[test]
-        fn hosts_are_lower_case_without_the_default_port() {
-            assert_eq!(host("https://CDN.Test/a.png").as_deref(), Some("cdn.test"));
-            assert_eq!(host("https://cdn.test:443/a.png").as_deref(), Some("cdn.test"));
-            assert_eq!(host("https://cdn.test:8443/a.png").as_deref(), Some("cdn.test:8443"));
-            assert_eq!(host("http://cdn.test/a.png"), None);
-            assert!(from_origin("https://example.com/files/ab/shot.png", "https://example.com"));
-            assert!(!from_origin("https://example.com.evil.test/files/ab/shot.png", "https://example.com"));
-            assert!(!from_origin("https://example.com/a.png", "http://example.com"));
-        }
-
-        #[test]
-        fn downloads_take_only_pictures_answered_with_200() {
-            let png: Vec<u8> = b"\x89PNG\r\n\x1A\n\0\0\0\0".to_vec();
-            assert!(recognized(&png));
-            assert!(!recognized(b"<!doctype html><html></html>"));
-            assert!(refusal(200, &png).is_none());
-            assert!(refusal(302, &png).is_some());
-            assert!(refusal(503, &png).is_some());
-            assert!(refusal(200, b"<!doctype html><html></html>").is_some());
-            assert!(download("http://plain.test/a.png").is_err());
-        }
-    }
+    remote_image_set_transport(transport);
 }

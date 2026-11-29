@@ -646,26 +646,9 @@ pub fn format_cost(usd: f64) -> String {
     format!("${usd:.2}")
 }
 
-/// An http or https address with a host and nothing in it another reader could take for a different host.
-/// TODO(wire): core::board (`safe_browser_url`).
-fn safe_browser_url(value: &str) -> bool {
-    let b = value.as_bytes();
-    let host = if b.len() >= 8 && b[..8].eq_ignore_ascii_case(b"https://") {
-        8
-    } else if b.len() >= 7 && b[..7].eq_ignore_ascii_case(b"http://") {
-        7
-    } else {
-        return false;
-    };
-    let end = b[host..].iter().position(|c| b"/?#".contains(c)).map_or(b.len(), |n| host + n);
-    if end == host {
-        return false;
-    }
-    !b[host..].iter().enumerate().any(|(i, &c)| c <= 32 || c == b'\\' || (c == b'@' && host + i < end))
-}
-
 /// Opens an http or https URL in the default browser; anything else is refused.
 pub fn open_web_url(url: &str) {
+    use briareus_core::board::safe_browser_url;
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     if !safe_browser_url(url) {
@@ -727,20 +710,6 @@ pub fn theme_apply_control(hwnd: HWND) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn browser_urls_are_http_or_https_with_a_host() {
-        assert!(safe_browser_url("https://example.com/a?b#c"));
-        assert!(safe_browser_url("HTTP://example.com"));
-        assert!(safe_browser_url("https://example.com/a@b"));
-        assert!(!safe_browser_url("https://"));
-        assert!(!safe_browser_url("https:///path"));
-        assert!(!safe_browser_url("file:///C:/Windows"));
-        assert!(!safe_browser_url("javascript:alert(1)"));
-        assert!(!safe_browser_url("https://user@example.com/"));
-        assert!(!safe_browser_url("https://example.com/a b"));
-        assert!(!safe_browser_url("https://example.com\\evil"));
-    }
 
     #[test]
     fn badges_and_chips_measure_without_a_canvas() {

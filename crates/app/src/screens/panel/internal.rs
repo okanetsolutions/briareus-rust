@@ -41,7 +41,7 @@ pub(crate) fn cache_value(key: &str) -> Option<Json> {
 /// Saves `value` under `key` (C `cache_store(g_store.cache, value, key)`).
 pub(crate) fn cache_store(key: &str, value: &Json) {
     if let Some(cache) = with_store(|s| s.cache.clone()) {
-        cache.store(key, value);
+        cache.store(value, key);
     }
 }
 

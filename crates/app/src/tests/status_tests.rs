@@ -167,9 +167,7 @@ fn advance_clock(ms: u64) {
     CLOCK_NOW.with(|c| c.set(c.get() + ms));
 }
 
-/// TODO(wire): core::cache (`briareus_core::cache::DiskCache`, whose `append` takes the values first).
-type Cache = crate::wire::cache::DiskCache;
-fn cache() -> Cache {
+fn cache() -> Arc<briareus_core::cache::DiskCache> {
     with_store(|s| s.cache.clone()).expect("the test cache")
 }
 
@@ -178,7 +176,7 @@ fn setup_with(stub: Stub, permission: &str, route_count: usize, clock: Option<fn
     f.set_permission(permission);
     let dir = std::env::temp_dir()
         .join(format!("briareus-status-tests-{}-{}", std::process::id(), DIRS.fetch_add(1, Ordering::SeqCst)));
-    let cache = Cache::new(&dir);
+    let cache = Arc::new(briareus_core::cache::DiskCache::new(&dir));
     cache.remove_all();
     with_store(|s| s.cache = Some(cache));
     let stub = Arc::new(stub);
@@ -315,7 +313,7 @@ fn settle() {
     }
 }
 fn cache_path(key: &str) -> PathBuf {
-    cache().directory().join(crate::wire::cache::cache_file_name(key))
+    cache().directory().join(briareus_core::cache::cache_file_name(key))
 }
 /// Keeps the saved file readable while denying its replacement (C `CreateFileW(.., FILE_SHARE_READ, ..)`).
 fn lock(key: &str) -> std::fs::File {
@@ -785,7 +783,7 @@ fn a_delayed_detail_preserves_newer_shared_cached_events() {
     });
     assert!(e.stub.entered.wait(10000));
     let newer = Json::parse_str(r#"[{"seq":2,"kind":"user","text":"Concurrent answer"}]"#).unwrap();
-    assert!(cache().append("transcript:wait", &newer));
+    assert!(cache().append(&newer, "transcript:wait"));
     e.stub.resume.set();
     e.f.pump(1);
     let t = reopened("transcript:wait");
@@ -818,7 +816,7 @@ fn failed_transcript_batches_are_retried_with_later_or_empty_reads() {
         drop(held);
         // Recovery must retain a newer event written by another view as well as the failed batch.
         let newer = Json::parse_str(r#"[{"seq":6,"kind":"user","text":"Concurrent answer"}]"#).unwrap();
-        assert!(cache().append("transcript:wait", &newer));
+        assert!(cache().append(&newer, "transcript:wait"));
         if !empty {
             e.st().answer = Some(r#"{"session":{"id":"wait","repo":"one/repo","status":"idle","awaitingAnswer":true},"events":[{"seq":4,"kind":"user","text":"Later answer"},{"seq":5,"kind":"ask","text":"Later ask"}]}"#.into());
         }

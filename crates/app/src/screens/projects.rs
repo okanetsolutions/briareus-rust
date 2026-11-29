@@ -9,8 +9,7 @@
 //   (TODO(port): app::media), the version's updates menu (TODO(port): app::updater), ☑ Select.
 // - screen_projects_rows.c: the project row's session count and busy dot, the "All projects" back row, the
 //   dashboard's session rows.
-// - screen_projects.c: the saved `projects` list shown before the server answers and saved after it does
-//   (TODO(wire): core::cache), the `sessions` read behind the counts (session_cache), `screen_projects_recount`,
+// - screen_projects.c: the `sessions` read behind the counts (session_cache), `screen_projects_recount`,
 //   `projects_recount_findings`, ACT_NEW (the new session screen) and ACT_OPEN_PROJECT (the sessions screen).
 // - screen_projects_sessions.c, screen_projects_bulk.c, screen_projects_cache.c: a project's conversations, select
 //   mode and bulk close/delete, and the cache of each project's rows.
@@ -27,7 +26,7 @@ use crate::theme::{
     DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, FontId, px, theme,
 };
 use briareus_core::json::Json;
-use briareus_core::models::{Project, projects_parse};
+use briareus_core::models::{Project, projects_json, projects_parse};
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::UI::Controls::DRAWITEMSTRUCT;
 
@@ -207,7 +206,9 @@ impl ProjectsScreen {
                 self.show(result);
             }
             self.error = None;
-            // TODO(wire): core::cache: `cache_store(g_store.cache, projects_json(..), "projects")`.
+            if let Some(cache) = store::with_store(|s| s.cache.clone()) {
+                cache.store(&projects_json(&self.projects), "projects");
+            }
             // TODO(screen): every project's conversations (`sessions`), for the counts and the dots.
         } else {
             store::request_error_into(&mut self.error, &req);
@@ -218,7 +219,13 @@ impl ProjectsScreen {
     }
 
     fn load(&mut self, cx: &Cx) {
-        // TODO(wire): core::cache: until loaded, show the saved `projects` list (`cache_value(g_store.cache, "projects")`).
+        // Until the server answers, the list saved last time.
+        if !self.loaded
+            && let Some(saved) = store::with_store(|s| s.cache.clone()).and_then(|c| c.value("projects"))
+        {
+            self.show(&saved);
+            cx.relayout();
+        }
         if store::is_pending(&self.req) {
             return;
         }
