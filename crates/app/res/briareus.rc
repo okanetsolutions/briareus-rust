@@ -1,0 +1,122 @@
+// Briareus for Windows: icon, manifest, dialogs and version.
+#include <windows.h>
+#include <commctrl.h>
+#include "resource.h"
+
+LANGUAGE LANG_NEUTRAL, SUBLANG_NEUTRAL
+
+IDI_APP ICON "briareus.ico"
+// Id 2 (ISOLATIONAWARE_MANIFEST_RESOURCE_ID) so it does not collide with the default manifest MinGW links; main.c activates it.
+IDR_MANIFEST RT_MANIFEST "briareus.manifest"
+
+STRINGTABLE
+BEGIN
+    IDS_APP_TITLE "Briareus"
+END
+
+IDD_RENAME DIALOGEX 0, 0, 280, 78
+STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Rename conversation"
+FONT 10, "Segoe UI", 400, 0, 0x1
+BEGIN
+    LTEXT           "Title", IDC_TITLE_LABEL, 14, 12, 248, 10
+    EDITTEXT        IDC_TITLE, 16, 26, 248, 16, ES_AUTOHSCROLL | NOT WS_BORDER, 0
+    PUSHBUTTON      "Save", IDOK, 148, 54, 56, 18, BS_OWNERDRAW
+    PUSHBUTTON      "Cancel", IDCANCEL, 210, 54, 56, 18, BS_OWNERDRAW
+END
+
+IDD_ACTION_INPUT DIALOGEX 0, 0, 372, 222
+STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Give feedback"
+FONT 10, "Segoe UI", 400, 0, 0x1
+BEGIN
+    LTEXT           "", IDC_HINT, 14, 12, 344, 10
+    EDITTEXT        IDC_INPUT, 16, 26, 340, 110, ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN | NOT WS_BORDER, 0
+    PUSHBUTTON      "Library", IDC_PROMPT_LIBRARY, 14, 144, 50, 18, BS_OWNERDRAW
+    LTEXT           "", IDC_RECORDING, 70, 148, 172, 10
+    PUSHBUTTON      "Record a voice note", IDC_MIC, 248, 144, 110, 18, BS_OWNERDRAW
+    LTEXT           "", IDC_NOTE, 14, 170, 344, 22
+    PUSHBUTTON      "Start", IDC_START, 240, 198, 56, 18, BS_OWNERDRAW
+    PUSHBUTTON      "Cancel", IDCANCEL, 302, 198, 56, 18, BS_OWNERDRAW
+END
+
+IDD_MAIL_REPLY DIALOGEX 0, 0, 372, 270
+STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Mail reply draft"
+FONT 10, "Segoe UI", 400, 0, 0x1
+BEGIN
+    LTEXT           "", IDC_HINT, 14, 12, 344, 10
+    EDITTEXT        IDC_INPUT, 16, 26, 340, 110, ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN | NOT WS_BORDER, 0
+    LTEXT           "", IDC_RECORDING, 14, 148, 344, 20
+    EDITTEXT        IDC_NOTE, 14, 174, 344, 60, ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL | WS_TABSTOP | NOT WS_BORDER, 0
+    PUSHBUTTON      "Save draft", IDC_START, 240, 246, 56, 18, BS_OWNERDRAW
+    PUSHBUTTON      "Cancel", IDCANCEL, 302, 246, 56, 18, BS_OWNERDRAW
+END
+
+IDD_EDIT_ITEM DIALOGEX 0, 0, 420, 300
+STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Edit"
+FONT 10, "Segoe UI", 400, 0, 0x1
+BEGIN
+    LTEXT           "Title", IDC_EDIT_TITLE_LABEL, 14, 12, 392, 10
+    EDITTEXT        IDC_EDIT_TITLE, 16, 26, 388, 16, ES_AUTOHSCROLL | NOT WS_BORDER, 0
+    LTEXT           "Description (Markdown)", IDC_EDIT_BODY_LABEL, 14, 52, 392, 10
+    EDITTEXT        IDC_EDIT_BODY, 16, 66, 388, 196, ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN | WS_VSCROLL | NOT WS_BORDER, 0
+    PUSHBUTTON      "Save", IDOK, 288, 274, 56, 18, BS_OWNERDRAW
+    PUSHBUTTON      "Cancel", IDCANCEL, 350, 274, 56, 18, BS_OWNERDRAW
+END
+
+IDD_USAGE_RANGE DIALOGEX 0, 0, 310, 158
+STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Custom range"
+FONT 10, "Segoe UI", 400, 0, 0x1
+BEGIN
+    LTEXT           "From (YYYY-MM-DD)", -1, 14, 12, 136, 10
+    EDITTEXT        IDC_USAGE_FROM, 16, 28, 130, 16, ES_AUTOHSCROLL | NOT WS_BORDER, 0
+    LTEXT           "To (YYYY-MM-DD)", -1, 162, 12, 134, 10
+    EDITTEXT        IDC_USAGE_TO, 164, 28, 130, 16, ES_AUTOHSCROLL | NOT WS_BORDER, 0
+    LTEXT           "Both days count, up to 366 days. Earlier day first; dates use the server's calendar.", -1, 14, 56, 282, 28
+    LTEXT           "", IDC_HINT, 14, 90, 282, 22
+    PUSHBUTTON      "Apply", IDOK, 178, 126, 56, 18, BS_OWNERDRAW
+    PUSHBUTTON      "Cancel", IDCANCEL, 240, 126, 56, 18, BS_OWNERDRAW
+END
+
+1 VERSIONINFO
+FILEVERSION APP_VERSION_COMMAS
+PRODUCTVERSION APP_VERSION_COMMAS
+FILEOS 0x40004L
+FILETYPE 0x1L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName", "Okanet Solutions"
+            VALUE "FileDescription", "Briareus for Windows"
+            VALUE "FileVersion", APP_VERSION_STRING
+            VALUE "InternalName", "Briareus"
+            VALUE "LegalCopyright", "Copyright (c) 2026 Okanet Solutions. MIT License."
+            VALUE "OriginalFilename", "Briareus.exe"
+            VALUE "ProductName", "Briareus"
+            VALUE "ProductVersion", APP_VERSION_STRING
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END
+
+IDD_ACTION_RUNTIME DIALOGEX 0, 0, 372, 150
+STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Action runtime"
+FONT 10, "Segoe UI", 400, 0, 0x1
+BEGIN
+    LTEXT "Provider / model", IDC_MODEL_LABEL, 14, 16, 70, 10
+    COMBOBOX IDC_MODEL, 90, 12, 268, 160, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT "Effort", IDC_EFFORT_LABEL, 14, 42, 70, 10
+    COMBOBOX IDC_EFFORT, 90, 38, 268, 100, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT "Loading supported runtimes...", IDC_NOTE, 14, 68, 344, 44
+    DEFPUSHBUTTON "Start", IDC_START, 240, 120, 56, 18
+    PUSHBUTTON "Cancel", IDCANCEL, 302, 120, 56, 18
+END

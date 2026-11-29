@@ -1,0 +1,32 @@
+# Cargo build output
+/target/
+**/*.rs.bk
+
+# Windows build leftovers
+*.exe
+*.pdb
+*.ilk
+*.res
+*.obj
+*.lib
+*.exp
+
+# Editors and IDEs
+.vs/
+.idea/
+.vscode/
+*.swp
+*~
+
+# Claude Code: local settings and worktrees stay on each machine
+.claude/settings.local.json
+.claude/worktrees/
+
+# OS files
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# Logs and temporary files
+*.log
+*.tmp

@@ -1,0 +1,45 @@
+// Resource identifiers shared by the resource script and the app.
+#ifndef BRIAREUS_RESOURCE_H
+#define BRIAREUS_RESOURCE_H
+
+// The version, once: the resource script reads it for the executable's properties, the app draws it in the sidebar.
+#define APP_VERSION_COMMAS      1,194,0,0
+#define APP_VERSION_STRING      "1.194.0"
+
+#define IDI_APP                 101
+#define IDR_MANIFEST            2
+
+#define IDC_MODEL               204
+#define IDC_EFFORT              205
+#define IDC_NOTE                206
+#define IDC_START               208
+#define IDC_MIC                 209
+#define IDC_MODEL_LABEL         210
+#define IDC_EFFORT_LABEL        211
+#define IDC_RECORDING           215
+
+#define IDD_RENAME              300
+#define IDC_TITLE               301
+#define IDC_TITLE_LABEL         302
+
+#define IDD_ACTION_INPUT        500
+#define IDC_INPUT               501
+#define IDC_HINT                502
+#define IDC_PROMPT_LIBRARY      503
+
+#define IDD_EDIT_ITEM           700
+#define IDC_EDIT_TITLE          701
+#define IDC_EDIT_BODY           702
+#define IDC_EDIT_TITLE_LABEL    703
+#define IDC_EDIT_BODY_LABEL     704
+
+#define IDD_USAGE_RANGE         800
+#define IDC_USAGE_FROM          801
+#define IDC_USAGE_TO            802
+
+#define IDD_MAIL_REPLY          900
+#define IDD_ACTION_RUNTIME      1000
+
+#define IDS_APP_TITLE           1000
+
+#endif

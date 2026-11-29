@@ -1,0 +1,16 @@
+[package]
+name = "briareus-core"
+description = "Briareus for Windows: domain logic, JSON, and the client API transport"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+name = "briareus_core"
+path = "src/lib.rs"
+
+[dependencies]
+windows = { workspace = true }
+windows-core = { workspace = true }

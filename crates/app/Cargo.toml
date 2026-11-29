@@ -1,0 +1,18 @@
+[package]
+name = "briareus"
+description = "Briareus for Windows: the native Win32 client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+build = "build.rs"
+
+[[bin]]
+name = "Briareus"
+path = "src/main.rs"
+
+[dependencies]
+briareus-core = { workspace = true }
+windows = { workspace = true }
+windows-core = { workspace = true }
