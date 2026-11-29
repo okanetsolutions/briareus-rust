@@ -129,10 +129,12 @@ impl SessionsScreen {
     }
 
     pub(crate) fn load(&mut self, cx: &Cx) {
+        crate::trace!("sessions {} load (loaded={}, pending={})", self.project.repo, self.loaded, store::is_pending(&self.req));
         if !self.loaded
             && let Some(saved) = cache_value(&self.cache_key())
         {
             self.show(&saved, false);
+            crate::trace!("sessions {} shown from the cache ({} rows)", self.project.repo, self.sessions.len());
             cx.relayout();
         }
         if store::is_pending(&self.req) {
@@ -307,6 +309,7 @@ impl Screen for SessionsScreen {
     }
 
     fn timer(&mut self, cx: &Cx, id: usize) {
+        crate::trace!("sessions {} timer {id}", self.project.repo);
         if self.poller.fired(id) {
             self.load(cx);
         }
@@ -340,6 +343,7 @@ impl Screen for SessionsScreen {
     }
 
     fn visible(&mut self, cx: &Cx, shown: bool) {
+        crate::trace!("sessions {} visible={shown}", self.project.repo);
         if !shown {
             self.footer.hide();
         }

@@ -763,8 +763,11 @@ fn request_start(mut pending: Pending, req: Request, work: Work, worker_required
     let waker = Waker::current();
     let upload = matches!(work, Work::Upload { .. });
     let payload = (req, work, client, waker);
+    crate::trace!("request {id} {} start", payload.0.operation);
     let refused = spawn_with(payload, move |(req, work, client, waker)| {
+        let net = std::time::Instant::now();
         let req = perform(req, work, &client);
+        crate::trace!("request {id} {} network {:.1} ms ok={}", req.operation, net.elapsed().as_secs_f64() * 1000.0, req.ok);
         waker.send(Arrival::Request(id, Box::new(req)), WM_APP_REQUEST_DONE);
     });
     if let Err((req, work, client, waker)) = refused {
@@ -945,6 +948,7 @@ pub fn store_handle_message(msg: u32, wp: WPARAM, lp: LPARAM) {
 fn run_arrival(arrival: Arrival) -> bool {
     match arrival {
         Arrival::Request(id, mut req) => {
+            crate::trace!("request {id} {} delivered", req.operation);
             let Some(mut pending) = RUNTIME.with(|r| r.borrow_mut().requests.remove(&id)) else { return true };
             if let Some(completed) = pending.completed.take() {
                 completed(&req);

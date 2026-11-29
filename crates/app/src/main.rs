@@ -40,6 +40,7 @@ pub mod store;
 pub mod terminal;
 pub mod theme;
 pub mod tokens;
+pub mod trace;
 pub mod updater;
 pub mod voice;
 pub mod webview;
