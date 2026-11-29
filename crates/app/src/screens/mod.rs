@@ -528,11 +528,8 @@ pub fn open(kind: ScreenKind) -> ScreenRef {
         ScreenKind::Projects => projects::new(),
         ScreenKind::HomeAssistant => home_assistant::new(),
         ScreenKind::ProviderSettings => provider_settings::new(None, None),
-<<<<<<< fbba8e10b629b874c82b8e05bb719a6ecbabec0b
         ScreenKind::ServerResources => server_resources::new(),
-=======
         ScreenKind::WebApp => web_app::new(web_app::WebApp::WhatsApp),
->>>>>>> port/admin-4
         other => placeholder(other, None),
     }
 }
