@@ -159,6 +159,8 @@ pub struct PaneInner {
     /// Direct2D, drawing to the window on the GPU; made on the first paint, taken out while a paint runs.
     canvas: RefCell<Option<Canvas>>,
     canvas_made: Cell<bool>,
+    /// The top screen is laying out the pane's own document now (C `doc == pane_doc(pane)` inside `layout`).
+    laying_out: Cell<bool>,
 }
 
 /// A pane (C `Pane *`).
@@ -368,6 +370,7 @@ impl Pane {
             doc: RefCell::new(Doc::new()),
             canvas: RefCell::new(None),
             canvas_made: Cell::new(false),
+            laying_out: Cell::new(false),
         }));
         // Registered first: WM_CREATE finds it, and the registry keeps it alive for its window.
         PANES.with(|p| p.borrow_mut().push(pane.clone()));
@@ -760,6 +763,10 @@ impl Pane {
     pub fn with_doc<R>(&self, f: impl FnOnce(&Doc) -> R) -> R {
         f(&self.0.doc.borrow())
     }
+    /// Whether the doc a screen's `layout` writes now is this pane's own, not a throwaway (C `doc == pane_doc(pane)`).
+    pub fn laying_out(&self) -> bool {
+        self.0.laying_out.get()
+    }
     fn max_scroll(&self) -> i32 {
         let rc = self.content_rect();
         let visible = rc.bottom - rc.top;
@@ -1141,7 +1148,9 @@ impl Pane {
             doc.full_width = full;
         }
         if let Some(s) = s {
+            self.0.laying_out.set(true);
             s.with(|s, cx| s.layout(cx, &mut doc));
+            self.0.laying_out.set(false);
         }
         doc.end();
         let height = doc.height();
