@@ -763,6 +763,15 @@ impl Pane {
     pub fn with_doc<R>(&self, f: impl FnOnce(&Doc) -> R) -> R {
         f(&self.0.doc.borrow())
     }
+    /// Scrolls the region of the laid-out document under content point (x, y) by `dy` and repaints (C
+    /// `doc_region_wheel(pane_doc(pane), ..)` then `InvalidateRect`); false when nothing there moved.
+    pub fn region_wheel(&self, x: i32, y: i32, dy: i32) -> bool {
+        let moved = self.0.doc.try_borrow_mut().is_ok_and(|mut doc| doc.region_wheel(x, y, dy));
+        if moved {
+            invalidate(self.hwnd());
+        }
+        moved
+    }
     /// Whether the doc a screen's `layout` writes now is this pane's own, not a throwaway (C `doc == pane_doc(pane)`).
     pub fn laying_out(&self) -> bool {
         self.0.laying_out.get()

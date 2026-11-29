@@ -25,6 +25,8 @@ pub mod media;
 pub mod pane;
 pub mod picture;
 pub mod project;
+pub mod review_approvals_card;
+pub mod review_outcome_card;
 pub mod saved_prompts;
 pub mod screens;
 pub mod session_cache;
