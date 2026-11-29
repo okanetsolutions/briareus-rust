@@ -1164,7 +1164,8 @@ pub fn api_retry_after(value: Option<&str>, now: i64) -> f64 {
 
 // MARK: - WinHTTP transport
 
-fn win32_code(e: &windows::core::Error) -> u32 {
+/// The Win32 code an error carries (`HRESULT_FROM_WIN32` undone), or the HRESULT itself.
+pub(crate) fn win32_code(e: &windows::core::Error) -> u32 {
     let hr = e.code().0 as u32;
     if hr & 0xFFFF_0000 == 0x8007_0000 { hr & 0xFFFF } else { hr }
 }
@@ -1241,16 +1242,21 @@ pub unsafe fn api_winhttp_header(request: *mut c_void, info: u32) -> Option<Stri
 
 /// The parts of an HTTPS URL WinHTTP needs: host, port and path with query.
 fn crack_https(url: &str) -> Option<(Vec<u16>, u16, Vec<u16>)> {
+    crack_https_within(url, 255, 4095)
+}
+
+/// [`crack_https`] with room for a host of `host_max` and a path of `path_max` UTF-16 units; `None` for a longer one.
+pub(crate) fn crack_https_within(url: &str, host_max: usize, path_max: usize) -> Option<(Vec<u16>, u16, Vec<u16>)> {
     use windows::Win32::Networking::WinHttp::*;
     let wurl = utf8_to_wide(url);
-    let mut host = vec![0u16; 256];
-    let mut path = vec![0u16; 4096];
+    let mut host = vec![0u16; host_max + 1];
+    let mut path = vec![0u16; path_max + 1];
     let mut parts = URL_COMPONENTS {
         dwStructSize: std::mem::size_of::<URL_COMPONENTS>() as u32,
         lpszHostName: windows::core::PWSTR(host.as_mut_ptr()),
-        dwHostNameLength: 255,
+        dwHostNameLength: host_max as u32,
         lpszUrlPath: windows::core::PWSTR(path.as_mut_ptr()),
-        dwUrlPathLength: 4095,
+        dwUrlPathLength: path_max as u32,
         ..Default::default()
     };
     // SAFETY: the buffers outlive the call and their lengths leave room for the NUL.

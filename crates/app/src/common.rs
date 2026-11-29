@@ -13,7 +13,10 @@ use crate::theme::{
     Color, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, FontId, blend, draw_chip, format_relative,
     rgb, theme,
 };
-use crate::wire::board::{BoardLink, IssueSummary, PullLabel, PullSummary, ReviewStatus, StackPosition};
+use briareus_core::board::{
+    BoardLink, IssueSummary, PullLabel, PullSummary, ReviewStatus, StackPosition, board_link_not_planned, board_link_reference,
+    issue_is_epic, pull_has_conflicts, pull_label_rgb, review_status_of_reviewers, review_status_text, stack_position_label,
+};
 use briareus_core::api::{ApiError, ApiErrorKind};
 use briareus_core::json::Json;
 use briareus_core::models::{Session, board_date_parse};
@@ -145,16 +148,18 @@ fn pulls_retry_live(list: &mut Vec<PullsRetry>, key: &str) -> Option<usize> {
     list.iter().position(|e| e.key == key)
 }
 
-/// The saved deadline. TODO(wire): core::cache (`cache_value(g_store.cache, key)`): the shim's `DiskCache` keeps
-/// nothing yet, so only the live deadlines count.
+/// The deadline saved in the response cache, so it outlives the app; 0 for none.
 fn saved_until(key: &str) -> i64 {
-    let _ = key;
-    0
+    let saved = store::with_store(|s| s.cache.clone()).and_then(|c| c.value(key));
+    saved.and_then(|v| v.get("until").num()).map_or(0, |until| until as i64)
 }
 
-/// TODO(wire): core::cache (`cache_store(g_store.cache, {"until": until}, key)`).
 fn save_until(key: &str, until: i64) {
-    let _ = (key, until);
+    let mut saved = Json::object();
+    saved.set_num("until", until as f64);
+    if let Some(cache) = store::with_store(|s| s.cache.clone()) {
+        cache.store(&saved, key);
+    }
 }
 
 /// Until when (Unix seconds) the pull list of `repo` must not be read again on this server and device; 0 for none.
@@ -296,7 +301,7 @@ pub fn doc_session_row(
 
 /// A label's GitHub colour, else the secondary text colour.
 pub fn label_color(label: &PullLabel) -> Color {
-    label.rgb().map_or(theme().secondary, |(r, g, b)| rgb(r, g, b))
+    pull_label_rgb(label).map_or(theme().secondary, |[r, g, b]| rgb(r as u8, g as u8, b as u8))
 }
 
 /// The Segoe Fluent Icons glyph and colour of a review verdict; `'\0'` (in the secondary colour) for none.
@@ -387,7 +392,7 @@ fn linked_row(doc: &mut Doc, x: i32, w: i32, link: &BoardLink, repo: &str, show_
         None
     } else if link.draft {
         Some(("draft", t.warning))
-    } else if link.not_planned() {
+    } else if board_link_not_planned(link) {
         Some(("not planned", t.warning))
     } else {
         match link.state.as_deref() {
@@ -398,7 +403,7 @@ fn linked_row(doc: &mut Doc, x: i32, w: i32, link: &BoardLink, repo: &str, show_
         }
     };
     let d = Linked {
-        reference: link.reference(repo),
+        reference: board_link_reference(link, repo),
         title: link.title.clone(),
         state,
         status: status.filter(|s| !s.is_empty()).map(str::to_string),
@@ -499,7 +504,7 @@ pub fn doc_pull_row(
     if pull.draft {
         d.add("draft", t.muted, false);
     }
-    if pull.has_conflicts() {
+    if pull_has_conflicts(pull) {
         d.add("\u{26A0} conflicts", t.danger, false);
     }
     match pull.checks.as_deref() {
@@ -508,12 +513,12 @@ pub fn doc_pull_row(
         Some(_) => d.add("\u{2026} checks", t.warn, false),
         None => {}
     }
-    let review = ReviewStatus::of_reviewers(pull.review_decision.as_deref(), &pull.reviewers);
+    let review = review_status_of_reviewers(pull.review_decision.as_deref(), &pull.reviewers);
     if review != ReviewStatus::None {
-        d.add(review.text(), review_glyph(review).1, false);
+        d.add(review_status_text(review), review_glyph(review).1, false);
     }
     if let Some(stack) = stack {
-        d.add(&format!("stack {}", stack.label(0)), t.accent, false);
+        d.add(&format!("stack {}", stack_position_label(stack, 0)), t.accent, false);
     }
     if pull.assignees.is_empty() {
         d.add("unassigned", t.tertiary, false);
@@ -606,7 +611,7 @@ pub fn doc_issue_row_foldable(
         }
         doc.y = top;
     }
-    let title = format!("{}{}", if issue.is_epic() { "\u{25CE} " } else { "" }, issue.title);
+    let title = format!("{}{}", if issue_is_epic(issue) { "\u{25CE} " } else { "" }, issue.title);
     doc.text(title_x, title_w, &title, FontId::BodySemibold, t.ink, DT_SINGLELINE | DT_END_ELLIPSIS);
     doc.y = doc.y.max(title_bottom);
     doc.space(px(4));
@@ -631,7 +636,7 @@ pub fn doc_issue_row_foldable(
     }
     d.right = issue.updated_at.map(format_relative);
     doc_meta(doc, ix, iw, d);
-    if issue.is_epic() {
+    if issue_is_epic(issue) {
         doc.space(px(4));
         doc_epic_progress(doc, ix, iw, issue);
     }
@@ -640,7 +645,7 @@ pub fn doc_issue_row_foldable(
         doc_label_chips(doc, ix, iw, &issue.labels, t.raise);
     }
     if !nested && let Some(parent) = &issue.parent {
-        let text = format!("Part of {} {}", parent.reference(repo), parent.title);
+        let text = format!("Part of {} {}", board_link_reference(parent, repo), parent.title);
         doc.space(px(4));
         doc.text(ix, iw, &text, FontId::Caption, t.muted, DT_SINGLELINE | DT_END_ELLIPSIS);
     }
