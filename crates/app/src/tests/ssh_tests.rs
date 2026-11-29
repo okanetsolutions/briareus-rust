@@ -425,8 +425,8 @@ fn ssh_sidebar_reaches_the_last_server_and_retains_scroll_on_resize() {
     assert_eq!(doc.regions[0].scroll, scroll);
 }
 
-// Not ported here: "SSH global page refreshes and resets without a search control" and "SSH global navigation uses
-// admin capability gating" drive screen_ssh_servers.c and the projects sidebar, which agents `settings` and `home` own.
+// "SSH global page refreshes and resets without a search control" and "SSH global navigation uses admin capability
+// gating" are in ssh_servers_tests.rs, with the page they drive.
 
 // MARK: - app_common_tests.c
 

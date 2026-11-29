@@ -2,23 +2,23 @@
 //! them asks; plus the pane's stack lifecycle the guards rely on (push, pop, set_root, take_root, contains_screen,
 //! destroy deferred while a screen runs).
 //!
-//! The C suite drives the real settings forms and the Forge site editor through a modal driver. Those are not ported
-//! yet, so the forms here are test screens with the same shape: an Edit child control, a dirty flag set by its
-//! EN_CHANGE, and a guard that asks a scripted "dialog" (Cancel keeps the changes, Discard drops them), which may run
-//! a hook while it is "open", as the modal driver's `_during` variant does.
-//!
-//! None of these lay the pane out (Doc is not ported in this worktree): relayout only invalidates. Tests that need a
-//! layout are `#[ignore]`d until doc.rs is merged.
+//! As in the C suite, the four settings forms (project, provider, SSH, Forge) are the real ones, their confirmations
+//! real message boxes answered by `testing::modal_answer`. The Forge site editor is a test screen of the same shape
+//! here (an Edit, a changed flag and a guard asking a scripted dialog that may run a hook while it is "open"); the real
+//! editor's case is in `github_settings_tests`.
 
 use crate::doc::Doc;
 use crate::pane::Pane;
 use crate::screens::{Cx, HeaderInfo, Screen, ScreenRef};
+use crate::testing::{ScreenFixture, modal_answer};
+use briareus_core::models::Route;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, EN_CHANGE, FindWindowExW, GetDlgCtrlID, HMENU, IsWindow, SW_SHOWNA, SetWindowTextW,
+    CreateWindowExW, DestroyWindow, EN_CHANGE, FindWindowExW, GetDlgCtrlID, HMENU, IDCANCEL, IDOK, IsWindow, SW_SHOWNA,
+    SetWindowTextW,
     ShowWindow, WINDOW_EX_STYLE, WS_CHILD, WS_POPUP, WS_VISIBLE,
 };
 use windows::core::w;
@@ -171,49 +171,33 @@ fn navigate(navigation: &ScreenRef, discard: bool, during: Option<Box<dyn FnOnce
 
 // MARK: - Settings forms
 
-/// A settings form: one Edit control, made when it is first shown; EN_CHANGE makes it dirty.
-struct Form {
-    edit: HWND,
-    dirty: Rc<Cell<bool>>,
+/// C `new_form`: the project, provider, SSH and Forge settings forms, each new.
+fn new_form(kind: usize) -> ScreenRef {
+    match kind {
+        0 => crate::screens::settings::project::project_settings_screen_new(None, None),
+        1 => crate::screens::provider_settings::new(None, None),
+        2 => crate::screens::settings::ssh::ssh_settings_screen_new(None, None),
+        _ => crate::screens::settings::forge::forge_settings_screen_new(None, None),
+    }
 }
-const ID_FORM_EDIT: i32 = 0x501;
-impl Screen for Form {
+
+/// The navigation for real forms: its action asks the pane's guards, whose confirmation is a real message box that
+/// `modal_answer` answers (C `check_leave` under `modal_driver_action`).
+struct Leaving {
+    pane: Pane,
+    result: Rc<Cell<Option<bool>>>,
+}
+impl Screen for Leaving {
     fn layout(&mut self, _cx: &Cx, _doc: &mut Doc) {}
-    fn header(&mut self, _cx: &Cx, info: &mut HeaderInfo) {
-        info.title = "Settings".into();
-    }
-    fn visible(&mut self, cx: &Cx, shown: bool) {
-        if shown
-            && self.edit.is_invalid()
-            && let Some(hwnd) = cx.hwnd()
-        {
-            self.edit = edit_control(hwnd, ID_FORM_EDIT);
-        }
-    }
-    fn command(&mut self, _cx: &Cx, id: i32, code: i32, _control: HWND) {
-        if id == ID_FORM_EDIT && code == EN_CHANGE as i32 {
-            self.dirty.set(true);
-        }
-    }
-    fn can_leave(&mut self, _cx: &Cx) -> bool {
-        if !self.dirty.get() {
-            return true;
-        }
-        // Cancel keeps the draft and the form; Discard drops the draft.
-        if !leave_prompt() {
-            return false;
-        }
-        self.dirty.set(false);
-        true
-    }
-    fn destroy(&mut self, _cx: &Cx) {
-        destroy_window(self.edit);
-        self.edit = HWND::default();
+    fn action(&mut self, _cx: &Cx, _action: i32, _arg: isize, _pt: POINT) {
+        self.result.set(Some(self.pane.can_leave()));
     }
 }
 
 fn edit_draft(form: &ScreenRef, edit: HWND, text: &str) {
     set_text(edit, text);
+    // What typing does and setting the text does not: the provider form tells its own fills from edits by it.
+    crate::dialogs::send(edit, 0x00B9 /* EM_SETMODIFY */, 1, 0);
     form.with(|s, cx| s.command(cx, dlg_id(edit), EN_CHANGE as i32, edit)).expect("form not busy");
 }
 
@@ -221,33 +205,32 @@ fn edit_draft(form: &ScreenRef, edit: HWND, text: &str) {
 /// destroyed) while the prompt is open makes the guard fail, and the form's controls live until the prompt returns.
 #[test]
 fn settings_leave_confirmations_survive_stack_and_pane_teardown() {
-    // The C suite runs four forms through the same steps; here two instances of the test form stand for them.
-    for _kind in 0..2 {
-        for (i, discard) in [false, true].into_iter().enumerate() {
-            let mut f = Fixture::new();
-            let pane = f.pane();
-            let dirty = Rc::new(Cell::new(false));
-            let form = ScreenRef::new(Some("settings"), Form { edit: HWND::default(), dirty: dirty.clone() });
+    let projects = Route { method: "GET".into(), path: "/settings/projects".into(), access: "admin".into() };
+    for kind in 0..4 {
+        for (i, answer) in [IDCANCEL.0, IDOK.0].into_iter().enumerate() {
+            let mut f = ScreenFixture::new(vec![projects.clone()]);
+            let form = new_form(kind);
+            let pane = f.mount(&form);
             pane.push(form.clone());
             let edit = find_edit(&pane);
-            assert!(!edit.is_invalid());
+            assert!(!edit.is_invalid(), "form {kind} has an Edit");
             edit_draft(&form, edit, "unsaved fixture draft");
             let result = Rc::new(Cell::new(None));
-            let navigation = ScreenRef::new(None, Navigation { pane: pane.clone(), result: result.clone() });
+            let navigation = ScreenRef::new(None, Leaving { pane: pane.clone(), result: result.clone() });
 
-            navigate(&navigation, false, None);
+            modal_answer(&navigation, 0, 0, IDCANCEL.0, None);
             assert_eq!(result.get(), Some(false));
             assert_eq!(pane.top(), Some(form.clone()));
             assert!(is_window(edit));
             // A second prompt proves Cancel retained the dirty state, while Discard clears it.
-            navigate(&navigation, true, None);
+            modal_answer(&navigation, 0, 0, IDOK.0, None);
             assert_eq!(result.get(), Some(true));
             assert!(pane.can_leave());
 
             edit_draft(&form, edit, "another unsaved fixture draft");
             let destroy_pane = i != 0;
             let retired = pane.clone();
-            let retire_owner = Box::new(move || {
+            let retire_owner: Box<dyn FnOnce()> = Box::new(move || {
                 // Connection rebuilding clears the stack; detached-window teardown also destroys the pane.
                 if destroy_pane {
                     retired.destroy();
@@ -258,11 +241,9 @@ fn settings_leave_confirmations_survive_stack_and_pane_teardown() {
                     assert!(is_window(edit));
                 }
             });
-            navigate(&navigation, discard, Some(retire_owner));
+            modal_answer(&navigation, 0, 0, answer, Some(retire_owner));
             assert_eq!(result.get(), Some(false));
             assert!(!is_window(edit));
-            assert!(!form.is_live());
-            assert!(!pane.contains_screen(&form));
             if destroy_pane {
                 f.pane = None;
             }

@@ -1,8 +1,7 @@
 //! Port of tests/app_common_tests.c (common.c): the labels, glyphs and badges the screens share, the poller's backoff
 //! bookkeeping, the shared pull-list cooldowns (from tests/app_pulls_tests.c), and the shared rows laid out headless.
 //!
-//! The C suite's terminal, settings-selection and text-selection cases belong to other modules' suites. The row cases
-//! need doc.rs and are ignored until it lands.
+//! The C suite's terminal, settings-selection and text-selection cases belong to other modules' suites.
 
 use crate::canvas::font_height;
 use crate::common::*;

@@ -129,7 +129,8 @@ fn sidebar_native_footer_buttons_route_settings() {
         assert!(s.with(|s, cx| s.key(cx, 0x09, false, false)).unwrap());
         let gear = GetDlgItem(Some(hwnd), ACT_SETTINGS).unwrap_or_default();
         SendMessageW(gear, 0x00F5 /* BM_CLICK */, None, None);
-        // Settings is a placeholder (TODO(screen)): it reads nothing yet, so there is no completion to pump.
+        // Settings reads the offered SSH catalog; consume it before destroying the fixture dispatcher.
+        f.pump(1);
         assert_eq!(pane.top().and_then(|t| t.id().map(str::to_string)).as_deref(), Some("settings"));
         assert!(!IsWindowVisible(gear).as_bool());
         pane.pop();

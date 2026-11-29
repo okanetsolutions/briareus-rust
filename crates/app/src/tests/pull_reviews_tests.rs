@@ -6,7 +6,9 @@ mod c_header;
 use crate::doc::Doc;
 use crate::screens::pulls::internal::*;
 use crate::screens::pulls::pull_review_usage::review_amount;
+use crate::screens::pulls::list_loading::board_start;
 use crate::screens::pulls::pull_reviews::{reviews_load, reviews_poll};
+use crate::screens::pulls::pull_writes::start_action;
 use crate::screens::{Cx, Screen, ScreenRef};
 use crate::store::with_store;
 use crate::testing::{self, ScreenFixture};
@@ -14,6 +16,7 @@ use crate::theme::{px, theme_set_dpi};
 use briareus_core::code_reviews::{
     CodeReviewAmount, code_review_find, code_review_finding, code_review_head, code_reviews_counts, code_reviews_running,
 };
+use briareus_core::board::BoardAction;
 use briareus_core::json::Json;
 use briareus_core::models::{Project, Route};
 use std::cell::Cell;
@@ -593,10 +596,8 @@ fn terminal_labels_across_tables_and_details() {
 
 #[test]
 fn completed_snapshots_discover_new_reviews() {
-    // PR start, board start, external review, new PR head, and an uncertain PR start. TODO(pulls): the starts (sources
-    // 0, 1 and 4) drive pull_writes' and the board's starts, ported with those modules; this covers the external review
-    // and the new head.
-    for source in [2, 3] {
+    // PR start, board start, external review, new PR head, and an uncertain PR start.
+    for source in 0..5 {
         let t = setup();
         let s = &t.s;
         with_store(|st| {
@@ -610,6 +611,25 @@ fn completed_snapshots_discover_new_reviews() {
         assert!(!with(s, |p, _| code_reviews_running(p.reviews.items.as_ref().unwrap())));
         act(s, ACT_REVIEW_ROW, 22);
         assert_eq!(finding_id(s), 201);
+        let action = BoardAction { id: "review".into(), advertised: true, ..Default::default() };
+        if source == 0 || source == 4 {
+            t.f.state().fail_write = source == 4;
+            with(s, |p, cx| start_action(p, cx, &action, None, None));
+            t.f.pump(1);
+            assert_eq!(t.f.writes(), 1);
+            assert_eq!(with(s, |p, _| (p.busy, p.uncertain)), (false, source == 4));
+        }
+        if source == 1 {
+            let board = crate::screens::pulls::new(&Project { repo: "o/r".into(), ..Default::default() });
+            board.set_pane(t.f.pane.as_ref());
+            let started = |b: &mut PullsScreen, cx: &Cx| board_start(b, cx, 12, "topic", &action, None, None);
+            board.with_as::<PullsScreen, _>(started).expect("the board is not busy");
+            t.f.pump(1);
+            assert_eq!(t.f.writes(), 1);
+            let after = board.with_as::<PullsScreen, _>(|b, _| (b.busy, b.write_error.clone())).expect("the board");
+            assert_eq!(after, (false, None));
+            board.destroy();
+        }
         if source == 3 {
             with(s, |p, _| p.pr.set("headSha", "new-head"));
         }
@@ -672,8 +692,8 @@ fn completed_snapshots_discover_new_reviews() {
         act(s, ACT_PR_TAB, PR_TAB_CODE_REVIEWS as isize);
         t.f.pump(1);
         assert_eq!(t.f.reads(), 5);
-        assert_eq!(t.f.writes(), 0);
-        assert!(!with(s, |p, _| p.uncertain));
+        assert_eq!(t.f.writes(), usize::from(matches!(source, 0 | 1 | 4)));
+        assert_eq!(with(s, |p, _| p.uncertain), source == 4);
         cleanup(t);
     }
 }

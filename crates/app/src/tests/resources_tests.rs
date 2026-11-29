@@ -259,8 +259,8 @@ impl Drop for Fx {
 
 #[test]
 fn header_action_honors_capability_and_read_token() {
-    // The conversation header's Resources item belongs to the conversation screen (another wave-3 family); this checks
-    // the gating Resources applies itself and that it opens and reads in a detached window.
+    // The gating Resources applies itself, and that it opens and reads in a detached window; the conversation's
+    // header item is `conversation_resources_item_is_gated_and_opens_resources`.
     let mut f = Fx::new();
     let s = f.create("s1");
     let routes = with_store(|st| std::mem::take(&mut st.routes));
@@ -279,6 +279,44 @@ fn header_action_honors_capability_and_read_token() {
     let c = ch(&s);
     assert_eq!(c.borrow().session.id(), "s1");
     assert!(c.borrow().loaded);
+    assert_eq!(f.calls(), 1);
+    destroy_window(root_window(&window));
+}
+
+/// C `gating_and_navigation`: the conversation's Resources item, gated again when the catalog or token changes, opens
+/// the session's Resources over it, which reads while the conversation's own poll rests.
+#[test]
+fn conversation_resources_item_is_gated_and_opens_resources() {
+    use crate::screens::conversation::{self, ACT_MENU_ITEM, ConversationScreen, MENU_RESOURCES};
+    let f = Fx::new();
+    let mut raw = Json::object();
+    raw.set_str("id", Some("s1"));
+    raw.set_str("repo", Some("one/repo"));
+    raw.set_str("status", Some("idle"));
+    let conversation = conversation::new(&Session { raw });
+    let window = detached::open(conversation.clone(), None, false).expect("a detached window");
+    let resource = ACT_MENU_ITEM + MENU_RESOURCES;
+    assert!(header(&conversation).buttons.iter().any(|b| b.action == resource));
+    let act = |s: &ScreenRef| s.with(|s, cx| s.action(cx, resource, 0, windows::Win32::Foundation::POINT::default())).expect("not busy");
+    // A stale action is gated again after the catalog or token changes.
+    let routes = with_store(|st| std::mem::take(&mut st.routes));
+    act(&conversation);
+    assert_eq!(window.top().as_ref(), Some(&conversation));
+    assert!(header(&conversation).buttons.iter().all(|b| b.action != resource));
+    with_store(|st| st.routes = routes);
+    f.f.set_permission("unknown");
+    act(&conversation);
+    assert_eq!(window.top().as_ref(), Some(&conversation));
+    f.f.set_permission("read");
+    act(&conversation);
+    let s = window.top().expect("a top screen");
+    assert_ne!(s, conversation);
+    f.complete(0);
+    assert_eq!(ch(&s).borrow().session.id(), "s1");
+    assert!(ch(&s).borrow().loaded);
+    assert!(!conversation.with_as::<ConversationScreen, _>(|c, _| c.poller.running).expect("the conversation"));
+    window.pop();
+    assert_eq!(window.top().as_ref(), Some(&conversation));
     assert_eq!(f.calls(), 1);
     destroy_window(root_window(&window));
 }

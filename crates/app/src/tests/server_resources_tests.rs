@@ -126,8 +126,36 @@ fn actions(s: &ScreenRef) -> (isize, usize) {
 
 #[test]
 fn entry_and_routes_honor_read_token_and_catalog_gating() {
-    // The Status header's Server entry belongs to the Status screen (another wave-3 family); this checks the dashboard's
-    // own gating, that `screens::open` opens it, and that it reads both routes in a detached window.
+    // The Status header's Server entry, gated again when the catalog or token changes, opens the dashboard.
+    let f = Fx::new();
+    let status = crate::screens::status::new();
+    let window = detached::open(status.clone(), None, false).expect("a detached window");
+    // Status's projects route is not in this catalog: that read is refused without a network call.
+    f.f.pump(1);
+    let server = crate::screens::status::internal::STATUS_SERVER;
+    let entry = header(&status);
+    assert_eq!(entry.buttons.len(), 1);
+    assert_eq!(entry.buttons[0].action, server);
+    let act = |s: &ScreenRef| s.with(|s, cx| s.action(cx, server, 0, windows::Win32::Foundation::POINT::default())).expect("not busy");
+    let routes = with_store(|st| std::mem::take(&mut st.routes));
+    act(&status);
+    assert_eq!(window.top().as_ref(), Some(&status));
+    assert!(header(&status).buttons.is_empty());
+    with_store(|st| st.routes = routes);
+    f.f.set_permission("unknown");
+    act(&status);
+    assert_eq!(window.top().as_ref(), Some(&status));
+    f.f.set_permission("read");
+    act(&status);
+    let s = window.top().expect("a top screen");
+    assert_ne!(s, status);
+    f.complete(0, 0);
+    f.complete(1, 0);
+    assert!(ch(&s).borrow().loaded);
+    assert!(list(&s).borrow().loaded);
+    destroy_window(root_window(&window));
+    drop(f);
+    // And on its own: its gating, that `screens::open` opens it, and that it reads both routes in a detached window.
     let f = Fx::new();
     let s = open(ScreenKind::ServerResources);
     let routes = with_store(|st| std::mem::take(&mut st.routes));
