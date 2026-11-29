@@ -46,6 +46,7 @@ mod projects_tests;
 mod provider_settings_tests;
 mod resources_tests;
 mod saved_prompt_tests;
+mod screenshot_tests;
 mod secret_cleanup_tests;
 mod security_tests;
 mod server_resources_tests;

@@ -230,6 +230,18 @@ fn system_prefers_dark() -> bool {
     status.is_err() || light == 0
 }
 
+thread_local! {
+    /// The mode `theme_refresh` uses instead of Windows' app mode on this thread, when set (screenshot tests).
+    static FORCED_DARK: Cell<Option<bool>> = const { Cell::new(None) };
+}
+
+/// Makes this thread's palette dark (`Some(true)`), light (`Some(false)`) or Windows' app mode again (`None`), and
+/// loads it; true when that changed the palette.
+pub fn theme_force_dark(dark: Option<bool>) -> bool {
+    FORCED_DARK.with(|f| f.set(dark));
+    theme_refresh()
+}
+
 /// Loads the palette and the fonts (at the current DPI). Idempotent and per thread; screens and tests call it before
 /// drawing. The fonts are made once per thread (`theme_set_dpi` makes them again).
 pub fn theme_init() {
@@ -241,7 +253,7 @@ pub fn theme_init() {
 }
 /// Picks the dark or light palette from Windows' "Choose your app mode"; true when that changed the palette.
 pub fn theme_refresh() -> bool {
-    let dark = system_prefers_dark();
+    let dark = FORCED_DARK.with(Cell::get).unwrap_or_else(system_prefers_dark);
     let mut t = theme();
     let changed = t.canvas == 0 || dark != t.dark;
     t.dark = dark;

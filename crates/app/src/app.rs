@@ -1091,6 +1091,81 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
     unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
 }
 
+/// The main window without what `WM_CREATE` starts for a real run (the store's saved connection, sleep mode, media,
+/// the updater), for tests that already set this thread's store up: everything else goes to `main_proc`.
+#[cfg(test)]
+unsafe extern "system" fn test_main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_CREATE => {
+            m(|s| s.main = hwnd);
+            theme_apply_window(hwnd);
+            create_panes(hwnd);
+            // The store is connected already: this builds the sidebar and the detail.
+            m(|s| s.connected_layout = false);
+            rebuild_for_connection();
+            LRESULT(0)
+        }
+        WM_CLOSE | WM_ENDSESSION | WM_DESTROY => LRESULT(0),
+        // SAFETY: the main window's own procedure, for the main window.
+        _ => unsafe { main_proc(hwnd, msg, wp, lp) },
+    }
+}
+
+/// Opens the main window, hidden, `width` x `height` in client pixels, over this thread's store (which the caller
+/// connected, as `testing::ScreenFixture` does). Close it with [`close_test_window`].
+#[cfg(test)]
+pub fn open_test_window(width: i32, height: i32) -> HWND {
+    const TEST_CLASS: PCWSTR = w!("BriareusMainTest");
+    // SAFETY: registering (once per process; a second registration fails harmlessly) and creating our own window.
+    unsafe {
+        let instance = GetModuleHandleW(None).unwrap_or_default();
+        let wc = WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(test_main_proc),
+            hInstance: instance.into(),
+            lpszClassName: TEST_CLASS,
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            ..Default::default()
+        };
+        RegisterClassExW(&wc);
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            TEST_CLASS,
+            w!("Briareus"),
+            WS_POPUP | WS_CLIPCHILDREN,
+            0,
+            0,
+            width,
+            height,
+            None,
+            None,
+            Some(instance.into()),
+            None,
+        )
+        .expect("the test main window could not be created")
+    }
+}
+
+/// Destroys the window [`open_test_window`] opened and its panes, leaving the store to its owner.
+#[cfg(test)]
+pub fn close_test_window() {
+    detached::close_all();
+    if let Some(o) = m(|s| s.overlay.take()) {
+        o.destroy();
+    }
+    let panes = m(|s| [s.pairing.take(), s.sidebar.take(), s.detail.take(), s.panel.take(), s.browser.take()]);
+    for p in panes.into_iter().flatten() {
+        p.destroy();
+    }
+    let hwnd = m(std::mem::take).main;
+    if !hwnd.is_invalid() {
+        // SAFETY: our own window, destroyed once.
+        unsafe {
+            let _ = DestroyWindow(hwnd);
+        }
+    }
+}
+
 /// Activates the manifest (common controls v6) here rather than at load, as the C does so it can live beside
 /// MinGW's default one; then looks up TaskDialogIndirect, which only comctl32 v6 has.
 fn activate_manifest(instance: HMODULE) {
