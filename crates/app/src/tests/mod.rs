@@ -10,4 +10,6 @@ mod harness_tests;
 mod leave_tests;
 mod pictures_tests;
 mod sidebar_tests;
+mod sleep_stream_tests;
+mod sleep_tests;
 mod store_tests;
