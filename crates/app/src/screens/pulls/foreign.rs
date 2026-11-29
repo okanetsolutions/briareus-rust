@@ -225,6 +225,15 @@ impl WebView {
     pub fn url(&self) -> Option<String> {
         None
     }
+    /// C `webview_ready`: the page is up.
+    pub fn ready(&self) -> bool {
+        false
+    }
+    /// C `webview_error`: why the browser or its page could not open.
+    pub fn error(&self) -> Option<String> {
+        None
+    }
+    /// C `webview_set_bounds` and `webview_show`: shown over `rc` (pane client coordinates), hidden for `None`.
     pub fn place(&mut self, _rc: Option<&RECT>) {}
 }
 
@@ -238,8 +247,39 @@ pub(crate) struct RunAddress {
 }
 
 /// C `run_browser_bar`: back, forward, reload, the address and open in the browser; advances. TODO(wave3): project.
-pub(crate) fn run_browser_bar(doc: &mut Doc, _w: i32, _web: Option<&WebView>, _url: Option<&str>, _actions: [i32; 4], _address: &mut RunAddress) {
-    doc.space(0);
+/// The stand-in lays the four buttons out with their tips and actions as the C does, and leaves the address field out.
+pub(crate) fn run_browser_bar(doc: &mut Doc, w: i32, web: Option<&WebView>, url: Option<&str>, actions: [i32; 4], address: &mut RunAddress) {
+    use crate::theme::{FontId, px, theme};
+    let ready = web.is_some_and(WebView::ready);
+    let page_url = web.and_then(WebView::url);
+    let url = page_url.as_deref().or(url);
+    let (nh, ib, gap, ny) = (px(32), px(28), px(2), doc.y);
+    let by = ny + (nh - ib) / 2;
+    let icon = |doc: &mut Doc, x: i32, glyph: char, tip: &str, action: i32, enabled: bool| {
+        let keep = doc.y;
+        doc.y = by;
+        let paint: crate::doc::ItemPaint = Box::new(move |doc, item, cv, rc| {
+            let t = theme();
+            let hovered = enabled && doc.item_hovered(item);
+            if hovered {
+                cv.fill_round_rect(rc, px(6), t.raise, t.raise);
+            }
+            cv.draw_glyph(glyph, rc, FontId::IconSmall, if !enabled { t.line_strong } else if hovered { t.ink } else { t.muted });
+        });
+        let i = doc.custom(x, ib, ib, paint, if enabled { action } else { 0 }, 0);
+        doc.items[i].hover_fill = false;
+        doc.items[i].tip = Some(tip.to_string());
+        doc.y = keep;
+    };
+    let can_back = ready && web.is_some_and(WebView::can_back);
+    let can_forward = ready && web.is_some_and(WebView::can_forward);
+    icon(doc, 0, '\u{E72B}', "Back", actions[0], can_back);
+    icon(doc, ib + gap, '\u{E72A}', "Forward", actions[1], can_forward);
+    icon(doc, 2 * (ib + gap), '\u{E72C}', "Reload the page", actions[2], ready);
+    let (fx, fr) = (3 * (ib + gap) + px(6), w - ib - px(6));
+    address.rc = RECT { left: fx + px(34), top: ny + px(6), right: fr - px(10), bottom: ny + nh - px(6) };
+    icon(doc, w - ib, '\u{E8A7}', "Open in your browser", actions[3], url.is_some());
+    doc.y = ny + nh + px(8);
 }
 
 /// C `run_address_place`. TODO(wave3): project.
