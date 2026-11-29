@@ -28,6 +28,7 @@ pub mod stat_components;
 pub mod store;
 pub mod theme;
 pub mod tokens;
+pub mod updater;
 
 #[cfg(test)]
 pub mod testing;
