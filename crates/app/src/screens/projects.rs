@@ -74,6 +74,10 @@ pub fn projects_list() -> Vec<Project> {
     root.with_as(|s: &mut ProjectsScreen, _| s.projects.clone()).unwrap_or_default()
 }
 
+/// The SSH approvals or the saved conversations changed: the sidebar's Findings and Status counts are taken again
+/// (C `projects_recount_findings`). Scaffold for the home port; the projects port fills it in.
+pub fn recount_findings() {}
+
 /// SSH servers are offered where the token may list them (C `project_ssh_offered`).
 fn ssh_offered() -> bool {
     store::supports("settings_ssh_servers")
