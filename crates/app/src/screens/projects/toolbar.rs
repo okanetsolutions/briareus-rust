@@ -401,11 +401,9 @@ pub fn sidebar_common_action(pane: Option<&Pane>, action: i32) -> bool {
         }
         ACT_MAIL => {
             if mail_inbox_offered() {
-                // TODO(wave3): screens::mail (`mail_screen_new`).
-                app::show_detail(placeholder(ScreenKind::Mail, Some("mail")));
+                app::show_detail(screens::mail_inbox::new());
             } else if mail_settings_offered() {
-                // TODO(wave3): screens::mail (`mail_settings_screen_new`).
-                app::show_detail(placeholder(ScreenKind::Mail, Some("mail-settings")));
+                app::show_detail(screens::mail::mail_settings_screen_new());
             }
         }
         ACT_STATUS => app::show_detail(screens::status::new()),

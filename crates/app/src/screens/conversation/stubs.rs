@@ -19,9 +19,9 @@ pub fn resources_screen_new(session: &Session) -> ScreenRef {
     placeholder(ScreenKind::Resources, Some(&format!("resources:{}", session.id())))
 }
 
-/// C `mail_wake_screen_new`. TODO(wave3): screens::mail_wake (`mail` agent).
+/// C `mail_wake_screen_new`.
 pub fn mail_wake_screen_new(session: &Session) -> ScreenRef {
-    placeholder(ScreenKind::MailWake, Some(&format!("mail-wake:{}", session.id())))
+    crate::screens::mail_wake::new(session)
 }
 
 /// C `webhook_screen_new`. TODO(wave3): screens::webhook (`admin` agent).
