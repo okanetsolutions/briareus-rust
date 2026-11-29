@@ -170,6 +170,17 @@ pub fn headless() -> bool {
     headless::active()
 }
 
+/// A server origin no other test, and no other test process, uses: `https://<tag>-<pid>-<n>.invalid`.
+///
+/// Windows Credential Manager is one store for the whole user account, so a token a test saves under a fixed origin
+/// is also the token of the same test in every other test process running at that moment (several worktrees' test
+/// runs, or `cargo test` next to the IDE's), and one process's 401 or cleanup removes the other's.
+pub fn unique_origin(tag: &str) -> String {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, Ordering::SeqCst);
+    format!("https://{tag}-{}-{n}.invalid", std::process::id())
+}
+
 /// The token every fixture client carries.
 pub const FIXTURE_TOKEN: &str = "brm_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 

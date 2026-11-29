@@ -722,7 +722,8 @@ const AUTH_TOKEN: &str = "brm_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 struct Auth {
     fx: Fx,
     cache: Arc<DiskCache>,
-    /// Per test: the credential store is shared by the test threads, which the C suite ran one at a time.
+    /// Per test and per process (`testing::unique_origin`): Credential Manager is shared by every test thread and
+    /// every test process of this user, which the C suite ran one at a time.
     origin: String,
     other: String,
 }
@@ -730,8 +731,8 @@ struct Auth {
 impl Auth {
     fn new(tag: &str) -> Auth {
         let fx = Fx::new();
-        let origin = format!("https://resources-auth-tests-{tag}.invalid");
-        let other = format!("https://resources-other-auth-tests-{tag}.invalid");
+        let origin = crate::testing::unique_origin(&format!("resources-auth-tests-{tag}"));
+        let other = crate::testing::unique_origin(&format!("resources-other-auth-tests-{tag}"));
         with_store(|s| {
             s.device = Device { id: "device-one".into(), label: "Resources auth test".into(), permission: "read".into(), ..Default::default() };
             s.server = Some(origin.clone());
