@@ -11,6 +11,7 @@ mod harness_tests;
 mod leave_tests;
 mod panel_tests;
 mod pictures_tests;
+mod projects_tests;
 mod sidebar_tests;
 mod sleep_stream_tests;
 mod sleep_tests;
