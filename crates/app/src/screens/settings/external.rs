@@ -9,14 +9,15 @@ fn admin() -> bool {
     with_store(|s| s.has_device && s.device.permission == "admin")
 }
 
-// TODO(wave3): app::sleep_mode (`sleep_after`).
-/// The minutes of idleness before the app sleeps; 0 for never.
+/// The minutes of idleness before the app sleeps; 0 for never (C `sleep_after`).
 pub fn sleep_after() -> i32 {
-    0
+    crate::sleep_mode::after()
 }
 
-// TODO(wave3): app::sleep_mode (`sleep_settings_action`: the Sleep after menu).
-pub fn sleep_settings_action() {}
+/// The Sleep after menu (C `sleep_settings_action`).
+pub fn sleep_settings_action() {
+    crate::sleep_mode::settings_action();
+}
 
 // TODO(wave3): screens::home_assistant (`home_assistant_offered`).
 pub fn home_assistant_offered() -> bool {

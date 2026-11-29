@@ -544,6 +544,9 @@ pub fn open(kind: ScreenKind) -> ScreenRef {
         ScreenKind::Projects => projects::new(),
         ScreenKind::Settings => settings::new(),
         ScreenKind::SshServers => ssh_servers::new(),
+        ScreenKind::Dashboard => dashboard::new(),
+        ScreenKind::Findings => findings::new(),
+        ScreenKind::Status => status::new(),
         other => placeholder(other, None),
     }
 }
