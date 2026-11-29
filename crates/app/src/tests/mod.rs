@@ -3,6 +3,7 @@
 mod action_runtime_tests;
 mod common_tests;
 mod contract_tests;
+mod dashboard_tests;
 mod doc_tests;
 mod find_tests;
 mod format_tests;
