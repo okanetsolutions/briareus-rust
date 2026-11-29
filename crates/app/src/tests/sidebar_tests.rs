@@ -49,6 +49,66 @@ fn project_sidebar_lists_the_projects_it_reads() {
     assert!(s.is_live());
 }
 
+/// Runs this thread's window messages (timers included) until `done` holds or `ms` pass; whether it held.
+fn run_messages_until(ms: u64, mut done: impl FnMut() -> bool) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage};
+    let end = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+    while std::time::Instant::now() < end {
+        let mut msg = MSG::default();
+        // SAFETY: an ordinary message loop on this thread's own windows.
+        unsafe {
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        crate::store::dispatch();
+        if done() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    done()
+}
+
+/// A project opened from the list with the mouse reads its conversations at once. The list hears it is hidden only once
+/// its click returns, just after the conversations started their poll on the same window; its stop must not end that
+/// poll, which left them "Loading…" until the window was next activated.
+#[test]
+fn a_project_opened_from_the_list_reads_its_conversations_at_once() {
+    use crate::theme::px;
+    use windows::Win32::UI::WindowsAndMessaging::{WM_LBUTTONDOWN, WM_LBUTTONUP};
+    let mut routes = routes();
+    routes.push(Route { method: "GET".into(), path: "/sessions".into(), access: "read".into() });
+    let mut f = ScreenFixture::new(routes);
+    f.state().read_response = Some(thirty_projects());
+    let s = projects::new();
+    let pane = f.mount(&s);
+    // The list is the pane's root and polls as it does in the app: its first read comes from its own poll timer.
+    pane.set_root(Some(s.clone()));
+    let listed = run_messages_until(2000, || testing::find(&testing::draw(&s), "o/r2").is_some());
+    assert!(listed, "the list's poll read the projects (reads: {})", f.reads());
+    paint(&pane);
+    let before = f.reads();
+    f.state().read_response = Some("[]".to_string());
+    // A real click on the row, through the pane's window as the mouse sends it.
+    let row = pane
+        .with_doc(|d| d.items.iter().position(|i| i.action == ACT_OPEN_PROJECT && i.arg == 2))
+        .expect("the row of o/r2");
+    let rc = pane.with_doc(|d| d.items[row].rc);
+    let content = pane.content_rect();
+    let (x, y) = (px(10) + (rc.left + rc.right) / 2, content.top + (rc.top + rc.bottom) / 2 - pane.scroll_y());
+    let lparam = windows::Win32::Foundation::LPARAM(((y as u32 as usize & 0xffff) << 16 | (x as u32 as usize & 0xffff)) as isize);
+    // SAFETY: mouse messages to the fixture's own window.
+    unsafe {
+        SendMessageW(pane.hwnd(), WM_LBUTTONDOWN, Some(windows::Win32::Foundation::WPARAM(0)), Some(lparam));
+        SendMessageW(pane.hwnd(), WM_LBUTTONUP, Some(windows::Win32::Foundation::WPARAM(0)), Some(lparam));
+    }
+    assert_eq!(pane.top().and_then(|t| t.id().map(str::to_string)).as_deref(), Some("sessions:o/r2"));
+    let read = run_messages_until(2000, || f.reads() > before);
+    assert!(read, "the conversations were read without the window being activated again");
+}
+
 #[test]
 fn project_sidebar_says_when_there_are_none_or_it_failed() {
     let mut f = ScreenFixture::new(routes());

@@ -50,10 +50,20 @@ pub fn form_shortcut_character(character: char, multiline: bool) -> bool {
 
 /// A screen's poll with exponential backoff (C `Poller`): a timer on its pane's window, re-armed by
 /// [`Poller::finished`] after each read, paused while the app is in the background.
+///
+/// Screens on one pane share its window and most name their poll `TIMER_POLL` (1). In the C a covered screen stopped
+/// its poll before the new top started its own. Here a busy screen hears it is hidden only once its callback returns:
+/// the project list opens a project from its own click, so it stops its poll just after the project's conversations
+/// started theirs, on the same window. With one shared id that stop ended the conversations' poll and left them
+/// "Loading…" until the window was next activated. So each poller arms its window timer under an id of its own
+/// ([`Poller::window_timer`]); [`Poller::fired`] answers to that id and to the screen's own constant.
 #[derive(Clone, Default)]
 pub struct Poller {
     pub pane: Option<WeakPane>,
+    /// The screen's name for its poll timer, as it passes to `start` and `fired`.
     pub timer_id: usize,
+    /// The window timer's id, unique to this poller; 0 until `start` gives it one.
+    pub window_timer: usize,
     pub base_ms: i32,
     pub running: bool,
     /// Consecutive failed reads.
@@ -62,25 +72,46 @@ pub struct Poller {
     pub retry_after: f64,
 }
 
+/// Window timer ids for pollers: above the screens' own timer ids and the pane's (0x7F01).
+static NEXT_POLL_TIMER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0x1_0000);
+
 impl Poller {
     fn hwnd(&self) -> Option<windows::Win32::Foundation::HWND> {
         self.pane.as_ref().and_then(WeakPane::upgrade).map(|p| p.hwnd())
     }
     /// Starts polling every `base_ms`: the first read comes at once (C `poller_start`).
     pub fn start(&mut self, pane: &Pane, timer_id: usize, base_ms: i32) {
+        if self.window_timer == 0 {
+            self.window_timer = NEXT_POLL_TIMER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        crate::trace!(
+            "poll start timer {timer_id} ({:#x}) on {:?} every {base_ms} ms (top {:?})",
+            self.window_timer,
+            pane.hwnd().0,
+            pane.top().and_then(|t| t.id().map(str::to_string))
+        );
+        // A poll moving to another pane leaves no timer behind on the old one.
+        if self.running
+            && let Some(old) = self.hwnd()
+            && old != pane.hwnd()
+        {
+            // SAFETY: the timer this poller set on its previous pane's window.
+            let _ = unsafe { KillTimer(Some(old), self.window_timer) };
+        }
         self.pane = Some(pane.downgrade());
         self.timer_id = timer_id;
         self.base_ms = base_ms;
         self.running = true;
         // SAFETY: a timer on the pane's own window; it is killed in `stop`, and the window ignores it once destroyed.
-        unsafe { SetTimer(Some(pane.hwnd()), timer_id, 1, None) };
+        unsafe { SetTimer(Some(pane.hwnd()), self.window_timer, 1, None) };
     }
     pub fn stop(&mut self) {
+        crate::trace!("poll stop timer {} ({:#x}, running={})", self.timer_id, self.window_timer, self.running);
         if self.running
             && let Some(hwnd) = self.hwnd()
         {
             // SAFETY: the timer `start` set on the pane's window.
-            let _ = unsafe { KillTimer(Some(hwnd), self.timer_id) };
+            let _ = unsafe { KillTimer(Some(hwnd), self.window_timer) };
         }
         self.running = false;
     }
@@ -98,21 +129,22 @@ impl Poller {
         if let Some(hwnd) = self.hwnd() {
             let delay = store::poll_delay_ms(self.base_ms, self.failures, self.retry_after);
             // SAFETY: re-arms the timer on the pane's own window.
-            unsafe { SetTimer(Some(hwnd), self.timer_id, delay.max(1) as u32, None) };
+            unsafe { SetTimer(Some(hwnd), self.window_timer, delay.max(1) as u32, None) };
         }
     }
     /// Whether timer `id` is this poll's and it should read now. The timer is one-shot: `finished` re-arms it.
+    /// `id` is the window timer's, or the screen's own constant when a test fires it by name.
     pub fn fired(&mut self, id: usize) -> bool {
-        if !self.running || id != self.timer_id {
+        if !self.running || (id != self.window_timer && id != self.timer_id) {
             return false;
         }
         let Some(hwnd) = self.hwnd() else { return false };
         // SAFETY: the timer `start` set on the pane's window.
-        let _ = unsafe { KillTimer(Some(hwnd), self.timer_id) };
+        let _ = unsafe { KillTimer(Some(hwnd), self.window_timer) };
         // Polling pauses while the app is in the background and resumes with it.
         if !store::with_store(|s| s.active) {
             // SAFETY: as above.
-            unsafe { SetTimer(Some(hwnd), self.timer_id, 2000, None) };
+            unsafe { SetTimer(Some(hwnd), self.window_timer, 2000, None) };
             return false;
         }
         true

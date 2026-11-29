@@ -357,6 +357,12 @@ fn kill_timer(pane: &Pane, id: usize) -> bool {
     // SAFETY: a timer on the test pane's own window.
     unsafe { KillTimer(Some(pane.hwnd()), id) }.is_ok()
 }
+/// The window timer of the board's or issue page's base poll (C's TIMER_POLL on the pane).
+fn poll_timer(s: &ScreenRef) -> usize {
+    s.with_as(|b: &mut PullsScreen, _| b.poller.window_timer)
+        .or_else(|| s.with_as(|i: &mut IssueScreen, _| i.poller.window_timer))
+        .expect("a board or issue page that is not busy")
+}
 fn saved_bool(saved: &Option<Json>, kind: &str, name: &str) -> bool {
     saved.as_ref().is_some_and(|j| j.get(kind).get(name).bool_is(true))
 }
@@ -1181,12 +1187,12 @@ fn route_loss_rearms_polling(issue: bool) {
     timer(&s, 1);
     assert!(t.wire.entered.wait(5000));
     t.drain(if issue { 2 } else { 1 });
-    assert!(!kill_timer(&t.pane, 1));
+    assert!(!kill_timer(&t.pane, poll_timer(&s)));
     // Catalog verification keeps sessions and issue details on the same client.
     with_store(|st| st.routes = routes(3).into_iter().skip(1).collect());
     t.wire.hold.set();
     t.drain(1);
-    assert!(kill_timer(&t.pane, 1));
+    assert!(kill_timer(&t.pane, poll_timer(&s)));
     assert!(!layout_contains(&s, "Removed route payload"));
     let (sent, sessions) = (t.list_calls(), t.session_calls());
     timer(&s, 1);
@@ -1235,7 +1241,7 @@ fn list_deadline_retries(issue: bool) {
     let (sessions, details) = (t.session_calls(), Wire::count(&t.wire.detail_calls));
     t.wire.cfg().network_fail = false;
     // Removing the base timer lets us detect if the list retry resets ancillary polling.
-    assert!(kill_timer(&t.pane, 1));
+    assert!(kill_timer(&t.pane, poll_timer(&s)));
     // Observe the actual deadline timer, without a base poll or manual refresh.
     assert!(wait_for_retry_timer(&t.pane, &s));
     t.drain(1);
@@ -1243,7 +1249,7 @@ fn list_deadline_retries(issue: bool) {
     assert_eq!(t.session_calls(), sessions);
     assert_eq!(Wire::count(&t.wire.detail_calls), details);
     assert!(!header(&s).subtitle.contains("retry after"));
-    assert!(!kill_timer(&t.pane, 1));
+    assert!(!kill_timer(&t.pane, poll_timer(&s)));
     assert!(!kill_timer(&t.pane, TIMER_LIST_RETRY));
     // A 60s Retry-After has its own timer and early delivery rechecks the gate.
     t.set_list(429, KEEP_BODY, Some("60"));
