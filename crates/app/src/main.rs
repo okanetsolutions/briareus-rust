@@ -21,6 +21,8 @@ pub mod image_cache;
 pub mod pane;
 pub mod picture;
 pub mod project;
+pub mod review_approvals_card;
+pub mod review_outcome_card;
 pub mod screens;
 pub mod session_cache;
 pub mod sidebar_footer_controls;
