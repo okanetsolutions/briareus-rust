@@ -17,10 +17,14 @@ mod leave_tests;
 mod panel_tests;
 mod pictures_tests;
 mod project_files_tests;
+<<<<<<< HEAD
 mod projects_tests;
 mod saved_prompt_tests;
 mod sftp_picker_tests;
 mod sftp_session_tests;
+=======
+mod project_run_tests;
+>>>>>>> port/project-3
 mod sidebar_tests;
 <<<<<<< HEAD
 mod sleep_stream_tests;
