@@ -33,10 +33,9 @@ use windows::Win32::Foundation::POINT;
 
 pub const KIND: ScreenKind = ScreenKind::Dashboard;
 
-/// The conversation of a top session.
-// TODO(wave3): screens::conversation (C `conversation_screen_new(&ses)`); the placeholder until it is ported.
-fn conversation_screen_new(_session: &Session) -> ScreenRef {
-    super::conversation::new()
+/// The conversation of a top session (C `conversation_screen_new(&ses)`).
+fn conversation_screen_new(session: &Session) -> ScreenRef {
+    super::conversation::new(session)
 }
 
 impl DashboardScreen {

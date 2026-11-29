@@ -164,10 +164,9 @@ pub(crate) fn cache_append(values: &Json, key: &str) -> bool {
 
 // MARK: - Screens of other families
 
-/// C `conversation_screen_new(session)`. TODO(wave3): screens::conversation (the convo agent's port takes the
-/// session); until then a placeholder with the conversation's id.
+/// C `conversation_screen_new(session)`.
 pub(crate) fn conversation_screen_new(session: &Session) -> ScreenRef {
-    placeholder(ScreenKind::Conversation, Some(&format!("conversation:{}", session.id())))
+    crate::screens::conversation::new(session)
 }
 
 /// C `pull_code_reviews_screen_new(project, number)`: the pull request on its Code reviews tab. TODO(wave3):

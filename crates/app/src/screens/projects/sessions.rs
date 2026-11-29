@@ -56,16 +56,14 @@ pub fn board_screen(project: &Project) -> ScreenRef {
     placeholder(ScreenKind::Pulls, Some(&format!("pulls:{}", project.repo)))
 }
 
-/// C `conversation_screen_new(session)`. TODO(wave3): screens::conversation (the convo agent's port takes the session);
-/// a placeholder with the conversation's id until then.
+/// C `conversation_screen_new(session)`.
 fn conversation_screen_new(session: &Session) -> ScreenRef {
-    placeholder(ScreenKind::Conversation, Some(&format!("conversation:{}", session.id())))
+    crate::screens::conversation::new(session)
 }
 
-/// C `new_session_screen_new(project, projects)`. TODO(wave3): screens::new_session (the convo agent's port).
+/// C `new_session_screen_new(project, projects)`.
 pub(crate) fn new_session_screen_new(project: Option<&Project>, projects: &[Project]) -> ScreenRef {
-    let _ = (project, projects);
-    placeholder(ScreenKind::NewSession, Some("new-session"))
+    crate::screens::new_session::new(project, projects)
 }
 
 /// Open = still holding a workspace and a database, the only kind Close has anything to release.

@@ -1,6 +1,5 @@
-//! Port of tests/app_pictures_tests.c, the cases that touch picture.rs alone. The image cache's cases run its
-//! downloads through `store::async_try_run` and `store::dispatch`, and the conversation's through its screen: they are
-//! ported with the store. TODO(port): app::store (the image_cache cases of app_pictures_tests.c).
+//! Port of tests/app_pictures_tests.c, the cases that touch picture.rs alone. The image cache's cases and the
+//! conversation's are in image_cache_tests.rs.
 
 use crate::picture::{PICTURE_MAX_PIXELS, picture_decode, picture_fit};
 

@@ -99,11 +99,8 @@ pub(crate) fn cache_remove(key: &str) {
 
 // MARK: - Other ports' modules
 
-/// SSH servers are offered where the token may list them (C `project_ssh_offered`, app/project_ssh.c).
-/// TODO(wave3): project::ssh (the remote agent's port); the same check until then.
-pub(crate) fn project_ssh_offered() -> bool {
-    store::supports("settings_ssh_servers")
-}
+/// SSH servers are offered where the token may list them (C `project_ssh_offered`).
+pub(crate) use crate::project::ssh::offered as project_ssh_offered;
 
 fn admin_device() -> bool {
     with_store(|s| s.has_device && permission_rank(Some(s.device.permission.as_str())) == 2)
@@ -119,48 +116,8 @@ pub(crate) fn mail_settings_offered() -> bool {
     admin_device() && store::supports("settings_mail_accounts")
 }
 
-/// What the media watcher last read (C `MediaState`, app/media.h).
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct MediaState {
-    /// A media session is open.
-    pub available: bool,
-    /// And it is Spotify's.
-    pub spotify: bool,
-    pub playing: bool,
-    pub can_previous: bool,
-    pub can_toggle: bool,
-    pub can_next: bool,
-    /// The Windows volume can be read and set.
-    pub has_volume: bool,
-    pub muted: bool,
-    /// 0...1
-    pub volume: f32,
-    pub title: String,
-    pub artist: String,
-}
-
-/// C `MediaCommand`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum MediaCommand {
-    Previous,
-    Toggle,
-    Next,
-    Mute,
-}
-
-/// C `media_state`. TODO(wave3): app::media (the convo agent's port); until then no media session is ever open, as
-/// on a Windows without the media sessions, so the player is not drawn.
-pub(crate) fn media_state() -> MediaState {
-    MediaState::default()
-}
-/// C `media_command`. TODO(wave3): app::media.
-pub(crate) fn media_command(command: MediaCommand) {
-    let _ = command;
-}
-/// C `media_set_volume`. TODO(wave3): app::media.
-pub(crate) fn media_set_volume(level: f32) {
-    let _ = level;
-}
+// The player above the foot (app/media.c).
+pub(crate) use crate::media::{MediaCommand, MediaState, media_command, media_set_volume, media_state};
 
 /// C `updater_label`: the version, and whether a newer release waits (then "↑ v<latest>" in the accent).
 /// TODO(wave3): app::updater (the admin agent's port); until then the running version, never highlighted.
