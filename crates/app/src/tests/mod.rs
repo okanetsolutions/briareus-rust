@@ -14,6 +14,7 @@ mod mcp_settings_tests;
 mod pictures_tests;
 mod provider_settings_tests;
 mod resources_tests;
+mod security_tests;
 mod server_resources_tests;
 mod sidebar_tests;
 mod store_tests;
