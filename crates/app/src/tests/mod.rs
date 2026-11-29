@@ -1,6 +1,7 @@
 //! App tests, ported from tests/app_*_tests.c. One module per C suite.
 
 mod action_runtime_tests;
+mod browser_tests;
 mod common_tests;
 mod contract_tests;
 mod doc_tests;
