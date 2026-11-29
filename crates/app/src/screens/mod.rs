@@ -203,6 +203,8 @@ pub struct ScreenCell {
     screen: RefCell<Box<dyn Screen>>,
     deferred: RefCell<Vec<Deferred>>,
     destroyed: Cell<bool>,
+    /// The id given by [`ScreenRef::set_id`], once a screen shows something else (a form saved under its new id).
+    renamed: RefCell<Option<String>>,
 }
 
 /// A shared screen (C `Screen *`). Clones are the same screen; equality is identity.
@@ -239,6 +241,7 @@ impl ScreenRef {
             screen: RefCell::new(screen),
             deferred: RefCell::new(Vec::new()),
             destroyed: Cell::new(false),
+            renamed: RefCell::new(None),
         }))
     }
     pub fn id(&self) -> Option<&str> {
@@ -246,7 +249,20 @@ impl ScreenRef {
     }
     /// Whether the id is `id`.
     pub fn has_id(&self, id: &str) -> bool {
-        self.0.id.as_deref() == Some(id)
+        match &*self.0.renamed.borrow() {
+            Some(renamed) => renamed == id,
+            None => self.0.id.as_deref() == Some(id),
+        }
+    }
+    /// The screen now shows what `id` names (C `free(s->base.id); s->base.id = ..`, as a settings form does once a new
+    /// row is saved): [`has_id`](Self::has_id) and [`current_id`](Self::current_id) follow it; `id()` keeps the id the
+    /// screen was made with.
+    pub fn set_id(&self, id: &str) {
+        *self.0.renamed.borrow_mut() = Some(id.to_string());
+    }
+    /// The id the screen has now: the one [`set_id`](Self::set_id) gave, else the one it was made with.
+    pub fn current_id(&self) -> Option<String> {
+        self.0.renamed.borrow().clone().or_else(|| self.0.id.clone())
     }
     pub fn flags(&self) -> ScreenFlags {
         self.0.flags
