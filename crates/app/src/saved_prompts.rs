@@ -5,7 +5,8 @@
 //! The C picker called back into its owner through function pointers. Here the owner is passed in where the C called
 //! `p->current`, `p->draft` or `p->insert`: as a [`PromptOwner`] (the screen itself, from its own callbacks). The
 //! picker's own completions reach the owner through its screen (`ScreenRef::call`), downcast with the `as_owner`
-//! function given at construction.
+//! function given at construction, or, for an owner that is not a screen (the errand input dialog), through the
+//! [`Reach`] function it was made with.
 
 use crate::app;
 use crate::dialogs;
@@ -45,9 +46,29 @@ pub trait PromptOwner {
 /// Finds the owner in its screen, for the picker's completions.
 pub type AsOwner = fn(&mut dyn Screen) -> Option<&mut dyn PromptOwner>;
 
+/// Runs its argument with an owner that is not a screen, while that owner lives; false once it is gone.
+pub type Reach = Rc<dyn Fn(&mut dyn FnMut(&mut dyn PromptOwner)) -> bool>;
+
+/// How the picker's completions reach its owner.
+#[derive(Clone)]
+enum Link {
+    /// A composer screen, downcast with its `AsOwner`.
+    Screen(WeakScreen, AsOwner),
+    /// A modal dialog's state (C `prompt_picker_dialog_new`'s `ctx`).
+    Reach(Reach),
+}
+
+impl Link {
+    fn screen(&self) -> Option<ScreenRef> {
+        match self {
+            Link::Screen(s, _) => s.upgrade(),
+            Link::Reach(_) => None,
+        }
+    }
+}
+
 struct Inner {
-    owner: WeakScreen,
-    as_owner: AsOwner,
+    link: Link,
     window: Option<HWND>,
     client: Option<Arc<ApiClient>>,
     device: Json,
@@ -138,18 +159,18 @@ fn menu_item(menu: HMENU, id: i32, text: &str, enabled: bool) {
 impl PromptPicker {
     /// A picker for `owner`'s composer (C `prompt_picker_new`).
     pub fn new(owner: &ScreenRef, as_owner: AsOwner, repo: Option<&str>, identity: &str) -> PromptPicker {
-        Self::make(owner.downgrade(), as_owner, None, repo, identity)
+        Self::make(Link::Screen(owner.downgrade(), as_owner), None, repo, identity)
     }
-    /// A picker whose popups and editors go to a modal window of its own (C `prompt_picker_dialog_new`).
-    pub fn dialog_new(window: HWND, owner: WeakScreen, as_owner: AsOwner, repo: Option<&str>, identity: &str) -> PromptPicker {
-        Self::make(owner, as_owner, Some(window), repo, identity)
+    /// A picker whose popups and editors go to the modal window `window`, whose owner `reach` finds (C
+    /// `prompt_picker_dialog_new`).
+    pub fn dialog_new(window: HWND, reach: Reach, repo: Option<&str>, identity: &str) -> PromptPicker {
+        Self::make(Link::Reach(reach), Some(window), repo, identity)
     }
-    fn make(owner: WeakScreen, as_owner: AsOwner, window: Option<HWND>, repo: Option<&str>, identity: &str) -> PromptPicker {
+    fn make(link: Link, window: Option<HWND>, repo: Option<&str>, identity: &str) -> PromptPicker {
         let (client, device) = with_store(|s| (s.client.clone(), s.device.to_json()));
         let key = device.serialize(true);
         PromptPicker(Rc::new(RefCell::new(Inner {
-            owner,
-            as_owner,
+            link,
             window,
             client,
             device,
@@ -219,7 +240,7 @@ impl PromptPicker {
                 return false;
             }
             // A screen retired from a nested modal loop is no owner any more, though its callback is still running.
-            if p.window.is_none() && p.owner.upgrade().is_none() {
+            if p.window.is_none() && p.link.screen().is_none() {
                 return false;
             }
             (p.repo.clone(), p.identity.clone())
@@ -275,8 +296,8 @@ impl PromptPicker {
         if !self.current(o) {
             return;
         }
-        let owner = self.0.borrow().owner.clone();
-        if let Some(pane) = owner.upgrade().and_then(|s| s.pane()) {
+        let owner = self.0.borrow().link.screen();
+        if let Some(pane) = owner.and_then(|s| s.pane()) {
             pane.footer_changed();
         }
     }
@@ -323,17 +344,33 @@ impl PromptPicker {
 
     /// Runs `f` with the owner, now or once its screen's running callback returns; never once it is gone.
     fn with_owner(&self, f: impl FnOnce(&PromptPicker, &mut dyn PromptOwner) + 'static) {
-        let (owner, as_owner) = {
-            let p = self.0.borrow();
-            (p.owner.clone(), p.as_owner)
-        };
-        let Some(screen) = owner.upgrade() else { return };
+        self.reach_owner(f);
+    }
+
+    /// [`with_owner`](Self::with_owner), saying whether the owner was still there to reach (a screen's busy callback
+    /// queues the call).
+    fn reach_owner(&self, f: impl FnOnce(&PromptPicker, &mut dyn PromptOwner) + 'static) -> bool {
+        let link = self.0.borrow().link.clone();
         let picker = self.clone();
-        screen.call(move |s, _cx| {
-            if let Some(o) = as_owner(s) {
-                f(&picker, o);
+        match link {
+            Link::Screen(owner, as_owner) => {
+                let Some(screen) = owner.upgrade() else { return false };
+                screen.call(move |s, _cx| {
+                    if let Some(o) = as_owner(s) {
+                        f(&picker, o);
+                    }
+                });
+                true
             }
-        });
+            Link::Reach(reach) => {
+                let mut f = Some(f);
+                reach(&mut |o| {
+                    if let Some(f) = f.take() {
+                        f(&picker, o);
+                    }
+                })
+            }
+        }
     }
 
     /// A finalizer that survives navigation and records cooldowns and interlocks even when the owner was cancelled. It
@@ -470,23 +507,10 @@ impl PromptPicker {
         let me = self.clone();
         let options = RequestOptions { completed: Some(self.completion(true)), ..Default::default() };
         let handle = store::call_with(operation, args, 0, options, move |r| {
-            let picker = me.clone();
-            let (owner, as_owner) = {
-                let p = me.0.borrow();
-                (p.owner.clone(), p.as_owner)
-            };
-            // A hidden or busy owner still retires the accepted edit.
-            match owner.upgrade() {
-                Some(screen) => screen.call(move |s, _| {
-                    if let Some(o) = as_owner(s) {
-                        picker.write_done(o, r);
-                    }
-                }),
-                None => {
-                    if write_answer(&r) {
-                        picker.clear_edit();
-                    }
-                }
+            // A hidden or busy owner still retires the accepted edit; so does one that is gone.
+            let accepted = write_answer(&r);
+            if !me.reach_owner(move |p, o| p.write_done(o, r)) && accepted {
+                me.clear_edit();
             }
         });
         self.0.borrow_mut().write = Some(handle);
@@ -496,7 +520,7 @@ impl PromptPicker {
 
     fn popup_owner(&self) -> HWND {
         let p = self.0.borrow();
-        p.window.or_else(|| p.owner.upgrade().and_then(|s| s.pane()).map(|pane| pane.hwnd())).unwrap_or_default()
+        p.window.or_else(|| p.link.screen().and_then(|s| s.pane()).map(|pane| pane.hwnd())).unwrap_or_default()
     }
 
     fn dialog_owner(&self) -> HWND {

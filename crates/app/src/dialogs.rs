@@ -12,13 +12,18 @@ use crate::canvas::Canvas;
 use crate::pane::Pane;
 use crate::screens::ScreenRef;
 use crate::theme::{
-    Color, DT_CENTER, DT_SINGLELINE, DT_VCENTER, FontId, blend, px, theme, theme_apply_control, theme_apply_window,
+    Color, DT_CENTER, DT_SINGLELINE, DT_VCENTER, FontId, blend, format_clock, px, theme, theme_apply_control,
+    theme_apply_window,
 };
+use crate::saved_prompts::{PromptOwner, PromptPicker, Reach};
+use crate::voice::{VoiceNote, VoiceState};
 use briareus_core::board::BoardAction;
+use briareus_core::saved_prompt::{saved_prompt_insert, saved_prompt_scope_allowed};
 use briareus_core::usage::{UsageRange, usage_range_make};
 use briareus_core::mail_reply::mail_reply_body;
 use briareus_core::strutil::{utf8_to_wide, wide_to_utf8};
 use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateRoundRectRgn, CreateSolidBrush, DeleteObject, EndPaint, HBRUSH, HDC, InflateRect, InvalidateRect,
@@ -30,6 +35,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetFocus, SetFoc
 use windows::Win32::UI::WindowsAndMessaging::{
     DLGPROC, DialogBoxParamW, EndDialog, EnumChildWindows, GWL_STYLE, GetClassNameW, GetClientRect, GetDlgCtrlID, GetDlgItem,
     GetWindowLongPtrW, GetWindowLongW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, HWND_TOPMOST, IsWindowVisible,
+    KillTimer, MB_ICONINFORMATION, MB_OK, MessageBoxW, SW_SHOW, SetTimer,
     SW_HIDE, SWP_NOMOVE, SWP_NOSIZE, SendMessageW, SetDlgItemTextW, SetWindowLongPtrW, SetWindowPos,
     SetWindowTextW, ShowWindow, WINDOW_LONG_PTR_INDEX, WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLORDLG,
     WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DRAWITEM, WM_INITDIALOG, WM_PAINT,
@@ -541,25 +547,152 @@ pub fn dialog_rename(owner: HWND, current: Option<&str>) -> Option<String> {
     dialog_text(owner, "Rename conversation", "Title", "Save", current)
 }
 
+// MARK: - Voice in dialogs
+
+/// The recording clock's timer (C `SetTimer(v->dialog, 7, ..)`).
+const VOICE_TIMER: usize = 7;
+
+/// Appends dictated `text` to control `id`, a space before it unless the text there already ends in one, and puts the
+/// caret at the end (C `append_control_text`).
+fn append_control_text(dialog: HWND, id: i32, text: &str) {
+    let current = control_text(dialog, id);
+    let gap = if current.is_empty() || current.ends_with([' ', '\n', '\t']) { "" } else { " " };
+    set_control_text(dialog, id, &format!("{current}{gap}{text}"));
+    let edit = item(dialog, id);
+    // SAFETY: a length read of the dialog's own Edit.
+    let len = unsafe { GetWindowTextLengthW(edit) }.max(0) as usize;
+    send(edit, win::EM_SETSEL, len, len as isize);
+}
+
+/// Tells the dialog its input changed: a multiline Edit sends no EN_CHANGE for WM_SETTEXT, and Start follows it.
+fn input_changed(dialog: HWND) {
+    send(dialog, WM_COMMAND, ((win::EN_CHANGE as usize) << 16) | IDC_INPUT as usize, item(dialog, IDC_INPUT).0 as isize);
+}
+
+impl InputState {
+    /// A transcript joins the latest draft, so text typed while it was pending stays (C `dialog_voice_append`).
+    pub(crate) fn voice_append(&self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        let dialog = self.dialog.get();
+        append_control_text(dialog, IDC_INPUT, text);
+        input_changed(dialog);
+    }
+
+    /// The note's state, text or error changed (C `dialog_voice_changed`).
+    fn voice_changed(self: &Rc<Self>) {
+        // The note may report from inside its own record/stop; then this runs once that call returns.
+        let Ok(voice) = self.voice.try_borrow() else {
+            let me = Rc::downgrade(self);
+            crate::store::defer(move || {
+                if let Some(me) = me.upgrade() {
+                    me.voice_changed();
+                }
+            });
+            return;
+        };
+        let Some(note) = voice.as_ref() else { return };
+        let (text, error, state) = (note.take_text(), note.take_error(), note.state());
+        drop(voice);
+        let dialog = self.dialog.get();
+        if let Some(text) = text {
+            self.voice_append(&text);
+        }
+        if let Some(error) = error {
+            let (wt, wm) = (utf8_to_wide("Voice note"), utf8_to_wide(&error));
+            let style = app::quiet_style(MB_OK | MB_ICONINFORMATION);
+            // SAFETY: the strings live for the call; the dialog is our own.
+            unsafe { MessageBoxW(Some(dialog), PCWSTR(wm.as_ptr()), PCWSTR(wt.as_ptr()), style) };
+        }
+        let label = match state {
+            VoiceState::Recording => "Stop and transcribe",
+            VoiceState::Transcribing => "Transcribing\u{2026}",
+            VoiceState::Starting => "Starting\u{2026}",
+            _ => "Record a voice note",
+        };
+        set_control_text(dialog, IDC_MIC, label);
+        enable(dialog, IDC_MIC, matches!(state, VoiceState::Idle | VoiceState::Recording));
+        // SAFETY: the dialog's own timer.
+        unsafe {
+            if state == VoiceState::Recording {
+                SetTimer(Some(dialog), VOICE_TIMER, 1000, None);
+            } else {
+                let _ = KillTimer(Some(dialog), VOICE_TIMER);
+                set_control_text(dialog, IDC_RECORDING, "");
+            }
+        }
+    }
+
+    /// C `dialog_voice_tick`.
+    fn voice_tick(&self) {
+        let voice = self.voice.borrow();
+        let Some(note) = voice.as_ref() else { return };
+        note.tick();
+        if note.state() == VoiceState::Recording {
+            let text = format!("Recording {} \u{B7} Esc discards", format_clock(note.elapsed()));
+            set_control_text(self.dialog.get(), IDC_RECORDING, &text);
+        }
+    }
+
+    /// C `dialog_voice_toggle`.
+    fn voice_toggle(&self) {
+        let voice = self.voice.borrow();
+        let Some(note) = voice.as_ref() else { return };
+        match note.state() {
+            VoiceState::Recording => note.stop(),
+            VoiceState::Idle => note.record(),
+            _ => {}
+        }
+    }
+}
+
 // MARK: - Action input
 
-/// An errand's input dialog (C `InputState`). The voice note (TODO(port): app::voice) and the saved-prompt library
-/// (TODO(port): app::saved_prompts) are not ported: their controls stay hidden.
-struct InputState {
+/// An errand's input dialog (C `InputState`): its text, the microphone recording into it where this token may
+/// transcribe, and the "feedback" saved-prompt library, bound to the dialog and the screen that asked.
+pub(crate) struct InputState {
     action: BoardAction,
     number: i32,
-    repo: String,
+    /// The project the library is bound to (tests change it, as the C suite does).
+    pub(crate) repo: RefCell<String>,
     source: ScreenRef,
     pane: Option<Pane>,
     source_window: HWND,
-    dialog: Cell<HWND>,
+    pub(crate) dialog: Cell<HWND>,
     closed: Cell<bool>,
     input: RefCell<Option<String>>,
+    pub(crate) prompts: RefCell<Option<PromptPicker>>,
+    voice: RefCell<Option<VoiceNote>>,
+}
+
+/// The dialog as its prompt library's owner (C `input_current`, `input_draft`, `input_insert`).
+pub(crate) struct InputOwner<'a>(pub(crate) &'a InputState);
+
+impl PromptOwner for InputOwner<'_> {
+    fn prompt_current(&self, repo: Option<&str>, _identity: &str) -> bool {
+        repo == Some(self.0.repo.borrow().as_str()) && self.0.current()
+    }
+    fn prompt_draft(&self) -> String {
+        control_text(self.0.dialog.get(), IDC_INPUT)
+    }
+    fn prompt_insert(&mut self, body: &str) {
+        let dialog = self.0.dialog.get();
+        let joined = saved_prompt_insert(Some(&self.prompt_draft()), Some(body));
+        set_control_text(dialog, IDC_INPUT, &joined);
+        let edit = item(dialog, IDC_INPUT);
+        // SAFETY: a length read and a focus move on the dialog's own Edit.
+        let len = unsafe { GetWindowTextLengthW(edit) }.max(0) as usize;
+        send(edit, win::EM_SETSEL, len, len as isize);
+        // SAFETY: as above.
+        let _ = unsafe { SetFocus(Some(edit)) };
+        input_changed(dialog);
+    }
 }
 
 impl InputState {
     /// Whether the dialog still answers the screen that asked: still open, and that screen still on top of its pane in
-    /// a visible window (what the prompt picker checks, C `input_current`).
+    /// a visible window (C `input_current`, but for the project).
     fn current(&self) -> bool {
         let dialog = self.dialog.get();
         // SAFETY: visibility reads.
@@ -574,14 +707,39 @@ impl InputState {
         let text = control_text(dialog, IDC_INPUT);
         enable(dialog, IDC_START, !(text.trim().is_empty() && self.action.input.required));
     }
+    /// The picker as the library's owner sees it (`None` once the dialog closed).
+    pub(crate) fn picker(&self) -> Option<PromptPicker> {
+        self.prompts.borrow().clone()
+    }
+    /// C `input_close`: the library's requests are cancelled and the note is dropped.
+    fn close(&self) {
+        self.closed.set(true);
+        if let Some(p) = self.prompts.borrow_mut().take() {
+            p.free();
+        }
+        let note = self.voice.borrow_mut().take();
+        drop(note);
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The errand input dialog running on this thread, for tests that drive it from inside its modal loop.
+    static OPEN_INPUT: RefCell<std::rc::Weak<InputState>> = const { RefCell::new(std::rc::Weak::new()) };
+}
+
+/// The errand input dialog open on this thread (tests).
+#[cfg(test)]
+pub(crate) fn input_state() -> Option<Rc<InputState>> {
+    OPEN_INPUT.with(|o| o.borrow().upgrade())
 }
 
 unsafe extern "system" fn input_proc(dialog: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> isize {
     if msg == WM_INITDIALOG {
         attach_state(dialog, lp);
     }
-    // SAFETY: this proc runs only the dialog `dialog_action_input` starts with an `InputState`.
-    let Some(s) = (unsafe { dialog_state::<InputState>(dialog) }) else { return 0 };
+    // SAFETY: this proc runs only the dialog `dialog_action_input` starts with an `Rc<InputState>`.
+    let Some(s) = (unsafe { dialog_state::<Rc<InputState>>(dialog) }) else { return 0 };
     if msg == WM_CTLCOLORSTATIC {
         // SAFETY: lParam is the static control being painted.
         let id = unsafe { GetDlgCtrlID(HWND(lp.0 as _)) };
@@ -603,25 +761,53 @@ unsafe extern "system" fn input_proc(dialog: HWND, msg: u32, wp: WPARAM, lp: LPA
             set_control_text(dialog, IDC_HINT, hint.unwrap_or(""));
             let note = format!("{}. This runs a paid agent on pull request #{} and may write to GitHub.", s.action.hint, s.number);
             set_control_text(dialog, IDC_NOTE, &note);
-            // TODO(port): app::voice: the microphone shows when `store::can_transcribe()`, recording into IDC_INPUT.
-            // SAFETY: hides child controls of the dialog.
-            unsafe {
-                let _ = ShowWindow(item(dialog, IDC_MIC), SW_HIDE);
-                // TODO(port): app::saved_prompts: the picker for `s.repo`'s "feedback" prompts, and the Library button
-                // for "custom-feedback" where `store::supports("prompts")` and the token's scope allow it.
-                let _ = ShowWindow(item(dialog, IDC_PROMPT_LIBRARY), SW_HIDE);
+            if crate::store::can_transcribe() {
+                let me = Rc::downgrade(s);
+                let note = VoiceNote::new(move || {
+                    if let Some(me) = me.upgrade() {
+                        me.voice_changed();
+                    }
+                });
+                *s.voice.borrow_mut() = Some(note);
+            } else {
+                // SAFETY: hides a child control of the dialog.
+                let _ = unsafe { ShowWindow(item(dialog, IDC_MIC), SW_HIDE) };
             }
-            let _ = &s.repo;
+            let me = Rc::downgrade(s);
+            let reach: Reach = Rc::new(move |f: &mut dyn FnMut(&mut dyn PromptOwner)| {
+                let Some(me) = me.upgrade() else { return false };
+                f(&mut InputOwner(&me));
+                true
+            });
+            let repo = s.repo.borrow().clone();
+            let picker = PromptPicker::dialog_new(dialog, reach, Some(&repo), "feedback");
+            picker.visible(true);
+            *s.prompts.borrow_mut() = Some(picker);
+            let library = s.action.id == "custom-feedback"
+                && crate::store::supports("prompts")
+                && crate::store::with_store(|st| {
+                    saved_prompt_scope_allowed(Some(st.device.permission.as_str()).filter(|p| !p.is_empty()), &st.device.repos, Some(&repo))
+                });
+            // SAFETY: shows or hides a child control of the dialog.
+            let _ = unsafe { ShowWindow(item(dialog, IDC_PROMPT_LIBRARY), if library { SW_SHOW } else { SW_HIDE }) };
             s.update();
             focus(dialog, IDC_INPUT);
             0
         }
-        // TODO(port): app::voice (timer 7 ticks the recording clock).
-        WM_TIMER => 1,
-        // TODO(port): app::saved_prompts (`prompt_picker_visible`).
-        WM_SHOWWINDOW => 0,
+        WM_TIMER => {
+            if wp.0 == VOICE_TIMER {
+                s.voice_tick();
+            }
+            1
+        }
+        WM_SHOWWINDOW => {
+            if let Some(p) = s.picker() {
+                p.visible(wp.0 != 0);
+            }
+            0
+        }
         WM_DESTROY => {
-            s.closed.set(true);
+            s.close();
             1
         }
         WM_COMMAND => match loword(wp) {
@@ -633,8 +819,21 @@ unsafe extern "system" fn input_proc(dialog: HWND, msg: u32, wp: WPARAM, lp: LPA
                 }
                 1
             }
+            IDC_MIC => {
+                s.voice_toggle();
+                1
+            }
+            IDC_PROMPT_LIBRARY => {
+                let mut r = RECT::default();
+                // SAFETY: the button's own rectangle, in screen coordinates.
+                let _ = unsafe { GetWindowRect(item(dialog, IDC_PROMPT_LIBRARY), &mut r) };
+                if let Some(p) = s.picker() {
+                    p.open(&mut InputOwner(s), POINT { x: r.left, y: r.bottom });
+                }
+                1
+            }
             IDC_START => {
-                if !s.current() {
+                if !s.picker().is_some_and(|p| p.owner_current(&InputOwner(s))) {
                     end(dialog, IDCANCEL);
                     return 1;
                 }
@@ -662,23 +861,27 @@ unsafe extern "system" fn input_proc(dialog: HWND, msg: u32, wp: WPARAM, lp: LPA
 pub fn dialog_action_input(owner: HWND, source: &ScreenRef, repo: &str, action: &BoardAction, number: i32) -> Option<String> {
     let pane = source.pane();
     let source_window = pane.as_ref().map(Pane::hwnd).unwrap_or_default();
-    let state = InputState {
+    let state = Rc::new(InputState {
         action: action.clone(),
         number,
-        repo: repo.to_string(),
+        repo: RefCell::new(repo.to_string()),
         source: source.clone(),
         pane,
         source_window,
         dialog: Cell::new(HWND::default()),
         closed: Cell::new(false),
         input: RefCell::new(None),
-    };
+        prompts: RefCell::new(None),
+        voice: RefCell::new(None),
+    });
+    #[cfg(test)]
+    OPEN_INPUT.with(|o| *o.borrow_mut() = Rc::downgrade(&state));
     let (result, state) = modal_box(IDD_ACTION_INPUT, owner, Some(input_proc), Box::new(state));
-    state.closed.set(true);
+    state.close();
     if result != IDOK as isize {
         return None;
     }
-    Some(state.input.into_inner().unwrap_or_default())
+    Some(state.input.borrow_mut().take().unwrap_or_default())
 }
 
 // MARK: - Edit an issue or pull request

@@ -1,15 +1,17 @@
-//! Port of tests/app_saved_prompt_tests.c (the composer's cases) and the new-session case of
+//! Port of tests/app_saved_prompt_tests.c and the new-session case of
 //! tests/app_attach_initial_tests.c: the saved-prompt library stays bound to its composer, project, connection and
 //! permission, and never sends.
 //!
-//! Skipped: the six "feedback ..." cases drive the errand input dialog's library (dialogs.rs, `dialog_action_input`),
-//! whose prompt picker and microphone are not wired in yet (its TODO(port) for app::saved_prompts and app::voice).
+//! The six "feedback ..." cases drive the errand input dialog's library and microphone (`dialogs::dialog_action_input`)
+//! from inside its modal loop.
 
 use super::attach_tests::{deliver, route};
 use super::conversation_tests::{close_saved_responses, open_saved_responses};
 use crate::doc::Doc;
 use crate::pane::pane_window_visibility;
-use crate::saved_prompts::{PICK_ROW, PICK_SAVE, PromptPicker};
+use crate::dialogs::ids::{IDC_INPUT, IDC_PROMPT_LIBRARY, IDC_START};
+use crate::dialogs::{InputOwner, InputState};
+use crate::saved_prompts::{PICK_RETRY, PICK_ROW, PICK_SAVE, PromptOwner, PromptPicker};
 use crate::screens::conversation::{self, ConversationScreen, selection, select};
 use crate::screens::new_session::{self, NewSessionScreen};
 use crate::screens::{Cx, Screen, ScreenRef};
@@ -25,7 +27,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT};
 use windows::Win32::System::Threading::GetCurrentThreadId;
-use windows::Win32::UI::WindowsAndMessaging::{EnumThreadWindows, GetDlgItem, SetDlgItemTextW};
+use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
+use windows::Win32::UI::WindowsAndMessaging::{
+    EN_CHANGE, EnumThreadWindows, GetDlgItem, IsWindowVisible, SW_HIDE, SW_SHOW, SetDlgItemTextW, ShowWindow, WM_COMMAND,
+};
 use windows::core::{BOOL, w};
 
 const LIBRARY: &str = r#"{"prompts":[{"id":41,"title":"Scoped","body":"saved\nbody","repo":"o/r","sortOrder":1},{"id":42,"title":"Shared","body":"global","repo":null,"sortOrder":2}]}"#;
@@ -644,4 +649,234 @@ fn new_session_inserts_saved_prompts_from_the_selected_project_without_sending()
     assert_eq!(f.writes(), 0);
     pane.set_root(None);
     with_store(|s| s.prompt_state = Json::Null);
+}
+
+// MARK: - The errand input dialog's library ("feedback")
+
+/// C `feedback_source_vt`: the screen that asks, empty.
+struct Source;
+impl Screen for Source {
+    fn layout(&mut self, _cx: &Cx, _doc: &mut Doc) {}
+}
+
+/// What `dialog_action_input` answered (C `feedback_ok`, `feedback_result`): `None` until it returned.
+type Answered = std::rc::Rc<RefCell<Option<Option<String>>>>;
+
+/// C `feedback_run`: the custom-feedback errand's input dialog for o/r#9, asked by a source screen at the root of the
+/// fixture's pane, answered with `answer` once `during` ran inside its modal loop.
+fn feedback_run(f: &mut ScreenFixture, answer: i32, during: impl FnOnce(&ScreenFixture) + 'static) -> Answered {
+    let source = ScreenRef::new(Some("feedback-source"), Source);
+    let pane = f.mount(&source);
+    pane.set_root(Some(source.clone()));
+    let parent = f.parent.expect("the fixture is mounted");
+    let feedback = briareus_core::board::board_actions_known()
+        .iter()
+        .find(|a| a.id == "custom-feedback")
+        .expect("the custom-feedback errand")
+        .clone();
+    let answered: Answered = Default::default();
+    let result = answered.clone();
+    let fixture: *const ScreenFixture = f;
+    let during: Box<dyn FnOnce()> = Box::new(move || {
+        // SAFETY: `f` stays borrowed for this whole call, and the dialog's modal loop runs `during` within it.
+        during(unsafe { &*fixture });
+    });
+    run_modal(
+        move || *result.borrow_mut() = Some(crate::dialogs::dialog_action_input(parent, &source, "o/r", &feedback, 9)),
+        answer,
+        Some(during),
+    );
+    answered
+}
+
+/// C `feedback_dialog`: the input dialog on screen.
+fn feedback_dialog() -> std::rc::Rc<InputState> {
+    crate::dialogs::input_state().expect("the input dialog is open")
+}
+
+fn picker_of(s: &InputState) -> PromptPicker {
+    s.picker().expect("the dialog has its library")
+}
+
+fn dialog_item(s: &InputState, id: i32) -> HWND {
+    // SAFETY: reads the dialog's window tree.
+    unsafe { GetDlgItem(Some(s.dialog.get()), id) }.unwrap_or_default()
+}
+
+/// C `feedback_type`: text typed into the input, which tells the dialog it changed.
+fn feedback_type(s: &InputState, text: &str) {
+    crate::dialogs::set_control_text(s.dialog.get(), IDC_INPUT, text);
+    let edit = dialog_item(s, IDC_INPUT);
+    crate::dialogs::send(s.dialog.get(), WM_COMMAND, ((EN_CHANGE as usize) << 16) | IDC_INPUT as usize, edit.0 as isize);
+}
+
+fn draft(s: &InputState) -> String {
+    InputOwner(s).prompt_draft()
+}
+
+fn start_enabled(s: &InputState) -> bool {
+    // SAFETY: a plain query of the dialog's own button.
+    unsafe { IsWindowEnabled(dialog_item(s, IDC_START)) }.as_bool()
+}
+
+fn library_shown(s: &InputState) -> bool {
+    // SAFETY: a plain query of the dialog's own button.
+    unsafe { IsWindowVisible(dialog_item(s, IDC_PROMPT_LIBRARY)) }.as_bool()
+}
+
+/// C `load` for the dialog's library.
+#[track_caller]
+fn feedback_load(f: &ScreenFixture, s: &InputState) {
+    let p = picker_of(s);
+    p.read(&InputOwner(s));
+    f.pump(1);
+    assert!(p.loaded());
+}
+
+#[test]
+fn feedback_manual_start_works_without_prompt_capability() {
+    let mut f = init();
+    with_store(|s| s.routes.truncate(1));
+    let answered = feedback_run(&mut f, IDC_START, |_| {
+        let s = feedback_dialog();
+        assert!(!library_shown(&s));
+        feedback_type(&s, "manual only");
+    });
+    assert_eq!(answered.borrow().clone(), Some(Some("manual only".to_string())));
+    assert_eq!(f.reads(), 0);
+    assert_eq!(f.writes(), 0);
+    clear(f);
+}
+
+#[test]
+fn feedback_replaced_source_rejects_delayed_prompt_response_and_start() {
+    let mut f = init();
+    let answered = feedback_run(&mut f, IDC_START, |f| {
+        let s = feedback_dialog();
+        feedback_type(&s, "old draft");
+        let p = picker_of(&s);
+        f.state().block_read = true;
+        p.read(&InputOwner(&s));
+        assert!(f.entered().wait(10000));
+        let replacement = ScreenRef::new(Some("feedback-replacement"), Source);
+        f.pane.as_ref().expect("the fixture's pane").set_root(Some(replacement));
+        f.resume().set();
+        f.pump(1);
+        assert!(!p.loaded());
+        assert!(p.rows().is_none());
+        assert!(!p.offered(&InputOwner(&s)));
+        assert_eq!(draft(&s), "old draft");
+    });
+    assert_eq!(answered.borrow().clone(), Some(None));
+    assert_eq!(f.writes(), 0);
+    clear(f);
+}
+
+#[test]
+fn feedback_saved_prompt_insert_append_and_transcript_preserve_authored_text() {
+    let mut f = init();
+    let answered = feedback_run(&mut f, IDC_START, |f| {
+        let s = feedback_dialog();
+        assert!(library_shown(&s));
+        feedback_load(f, &s);
+        let p = picker_of(&s);
+        s.voice_append("dictated first");
+        assert!(start_enabled(&s));
+        assert_eq!(draft(&s), "dictated first");
+        feedback_type(&s, " \t\r\n");
+        assert!(!start_enabled(&s));
+        let row = p.rows().expect("the library's rows").at(0).clone();
+        p.insert_row(&mut InputOwner(&s), &row);
+        assert_eq!(draft(&s), "saved\nbody");
+        assert!(start_enabled(&s));
+        // Selection must not replace manually authored text; a pending transcript joins the latest draft.
+        feedback_type(&s, "manual  ");
+        crate::dialogs::send(dialog_item(&s, IDC_INPUT), crate::dialogs::win::EM_SETSEL, 0, -1);
+        p.insert_row(&mut InputOwner(&s), &row);
+        s.voice_append("dictated");
+        assert_eq!(draft(&s), "manual  \n\nsaved\nbody dictated");
+        assert!(start_enabled(&s));
+        assert_eq!(f.writes(), 0);
+    });
+    assert_eq!(answered.borrow().clone(), Some(Some("manual  \n\nsaved\nbody dictated".to_string())));
+    assert_eq!(f.writes(), 0);
+    clear(f);
+}
+
+#[test]
+fn feedback_prompt_load_failure_preserves_manual_start_and_supports_retry() {
+    let mut f = init();
+    let answered = feedback_run(&mut f, IDC_START, |f| {
+        let s = feedback_dialog();
+        feedback_type(&s, "keep manual text");
+        f.state().read_status = 503;
+        feedback_load(f, &s);
+        let p = picker_of(&s);
+        assert!(p.error().is_some());
+        assert!(p.rows().is_none());
+        assert!(start_enabled(&s));
+        assert_eq!(draft(&s), "keep manual text");
+        p.set_until(0.0);
+        f.state().read_status = 200;
+        let (generation, visibility) = p.generations();
+        p.choose(&mut InputOwner(&s), PICK_RETRY, None, generation, visibility, POINT::default());
+        f.pump(1);
+        assert!(p.error().is_none());
+        assert_eq!(p.rows().map(|r| r.count()), Some(2));
+        assert_eq!(draft(&s), "keep manual text");
+    });
+    assert_eq!(answered.borrow().clone(), Some(Some("keep manual text".to_string())));
+    clear(f);
+}
+
+#[test]
+fn feedback_hidden_popup_and_stale_project_response_are_ignored() {
+    let mut f = init();
+    let answered = feedback_run(&mut f, IDC_START, |f| {
+        let s = feedback_dialog();
+        feedback_type(&s, "keep");
+        feedback_load(f, &s);
+        let p = picker_of(&s);
+        let rows = p.rows();
+        let (generation, visibility) = p.generations();
+        // SAFETY: hides and shows the dialog (on the tests' own desktop), which tells the library.
+        unsafe {
+            let _ = ShowWindow(s.dialog.get(), SW_HIDE);
+            let _ = ShowWindow(s.dialog.get(), SW_SHOW);
+        }
+        p.choose(&mut InputOwner(&s), PICK_ROW, rows.as_ref(), generation, visibility, POINT::default());
+        assert_eq!(draft(&s), "keep");
+        // A response for the old project must not become selectable in a changed context.
+        f.state().block_read = true;
+        p.read(&InputOwner(&s));
+        assert!(f.entered().wait(10000));
+        *s.repo.borrow_mut() = "o/other".to_string();
+        f.resume().set();
+        f.pump(1);
+        assert!(!p.loaded());
+        assert!(p.rows().is_none());
+        p.choose(&mut InputOwner(&s), PICK_SAVE, rows.as_ref(), generation, visibility, POINT::default());
+        assert_eq!(p.editing(), -1);
+        assert_eq!(draft(&s), "keep");
+    });
+    assert_eq!(answered.borrow().clone(), Some(None));
+    assert_eq!(f.writes(), 0);
+    clear(f);
+}
+
+#[test]
+fn feedback_cancellation_retires_pending_prompt_read() {
+    let mut f = init();
+    let answered = feedback_run(&mut f, IDCANCEL, |f| {
+        let s = feedback_dialog();
+        feedback_type(&s, "cancel me");
+        f.state().block_read = true;
+        picker_of(&s).read(&InputOwner(&s));
+        assert!(f.entered().wait(10000));
+    });
+    assert_eq!(answered.borrow().clone(), Some(None));
+    f.resume().set();
+    f.pump(1);
+    assert_eq!(f.writes(), 0);
+    clear(f);
 }
