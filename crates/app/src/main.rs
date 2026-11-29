@@ -10,6 +10,8 @@
 
 pub mod action_runtime;
 pub mod app;
+pub mod attach;
+pub mod attach_list;
 pub mod canvas;
 pub mod common;
 pub mod crash;
@@ -18,9 +20,11 @@ pub mod dialog_action_runtime;
 pub mod dialogs;
 pub mod doc;
 pub mod image_cache;
+pub mod media;
 pub mod pane;
 pub mod picture;
 pub mod project;
+pub mod saved_prompts;
 pub mod screens;
 pub mod session_cache;
 pub mod sidebar_footer_controls;
@@ -28,6 +32,7 @@ pub mod stat_components;
 pub mod store;
 pub mod theme;
 pub mod tokens;
+pub mod voice;
 
 #[cfg(test)]
 pub mod testing;

@@ -1,5 +1,4 @@
-//! Port of tests/app_format_tests.c: theme.rs's formatting, colour and scaling helpers. (attach.c's file sizes are
-//! tested with attach, which is not ported yet. TODO(port): app::attach `format_file_size`.)
+//! Port of tests/app_format_tests.c: theme.rs's formatting, colour and scaling helpers, and attach.rs's file sizes.
 
 use crate::canvas::font_height;
 use crate::theme::*;
@@ -361,4 +360,20 @@ fn working_verb_wraps_negative_ticks() {
     assert_eq!(working_verb(-25), "Pondering");
     assert_eq!(working_verb(-150), "Working");
     assert!(!working_verb(i32::MIN).is_empty());
+}
+
+#[test]
+fn format_file_size_rounds_up_to_kilobytes_and_tenths_of_megabytes() {
+    use crate::attach::format_file_size;
+    assert_eq!(format_file_size(0), "1 KB");
+    assert_eq!(format_file_size(1), "1 KB");
+    assert_eq!(format_file_size(1023), "1 KB");
+    assert_eq!(format_file_size(1024), "1 KB");
+    assert_eq!(format_file_size(1025), "2 KB");
+    assert_eq!(format_file_size(500 * 1024), "500 KB");
+    assert_eq!(format_file_size(1024 * 1024 - 1), "1024 KB");
+    assert_eq!(format_file_size(1024 * 1024), "1.0 MB");
+    assert_eq!(format_file_size(1024 * 1024 + 1024 * 1024 / 2), "1.5 MB");
+    assert_eq!(format_file_size(1024 * 1024 + 1024 * 1024 / 20 - 1), "1.0 MB");
+    assert_eq!(format_file_size(25 * 1024 * 1024), "25.0 MB");
 }

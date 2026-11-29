@@ -127,7 +127,7 @@ fn unix_now() -> i64 {
 
 /// Forgets the client and everything scoped to it.
 fn drop_client() {
-    // TODO(port): app::attach_list (attach_lists_disconnect).
+    crate::attach_list::attach_lists_disconnect();
     // TODO(port): app::image_cache (image_cache_reset).
     let client = with_store(|s| {
         s.status_detail_retry_until = 0.0;
@@ -816,9 +816,13 @@ pub fn transcribe(audio: Vec<u8>, content_type: Option<&str>, done: impl FnOnce(
 }
 /// Stores a file on the server for the next message; the answer's `text` is the id to send.
 pub fn upload(name: &str, bytes: Vec<u8>, done: impl FnOnce(Request) + 'static) -> RequestHandle {
-    let req = Request { operation: "upload".to_string(), ..Default::default() };
+    upload_with(name, bytes, RequestOptions::default(), done)
+}
+/// [`upload`] with a tag or a finalizer that runs even after cancellation (C `r->completed`).
+pub fn upload_with(name: &str, bytes: Vec<u8>, options: RequestOptions, done: impl FnOnce(Request) + 'static) -> RequestHandle {
+    let req = Request { operation: "upload".to_string(), tag: options.tag, arg: options.arg, ..Default::default() };
     let cancel = Arc::new(ApiStreamCancel::new());
-    let (pending, handle) = request_new(Box::new(done), RequestOptions::default(), Some(cancel.clone()));
+    let (pending, handle) = request_new(Box::new(done), options, Some(cancel.clone()));
     if !connected() || !can_manage() || !supports("upload") {
         let id = register(pending);
         request_refuse(id, req, "This server does not take files with a message.");

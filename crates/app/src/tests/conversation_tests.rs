@@ -1,0 +1,174 @@
+//! Port of tests/app_conversation_tests.c: the working line follows the polled session, and a removed review stops
+//! polling while keeping its pull request.
+
+use super::attach_tests::route;
+use crate::doc::{ACTION_TIP, Doc};
+use crate::screens::conversation::{self, ACT_MENU_ITEM, ConversationScreen, MENU_PULL};
+use crate::screens::{HeaderInfo, ScreenRef};
+use crate::store::{self, with_store};
+use crate::testing::{ScreenFixture, draw};
+use briareus_core::cache::DiskCache;
+use briareus_core::json::Json;
+use briareus_core::models::Session;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+fn routes() -> Vec<briareus_core::models::Route> {
+    vec![route("GET", "/sessions/{sessionId}", "read")]
+}
+
+/// Saved responses in a directory of their own, as a connection has.
+pub(crate) fn open_saved_responses(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("{tag}-{}-{:?}", std::process::id(), std::thread::current().id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    with_store(|s| s.cache = Some(Arc::new(DiskCache::new(dir.clone()))));
+    dir
+}
+pub(crate) fn close_saved_responses(dir: &PathBuf) {
+    if let Some(c) = with_store(|s| s.cache.take()) {
+        c.remove_all();
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+pub(crate) fn session(json: &str) -> Session {
+    Session::parse(&Json::parse_str(json).unwrap()).unwrap()
+}
+
+fn open_conversation(f: &mut ScreenFixture) -> ScreenRef {
+    let screen = conversation::new(&session(r#"{"id":"background-test","status":"running"}"#));
+    match &f.pane {
+        None => {
+            f.mount(&screen);
+        }
+        Some(p) => screen.set_pane(Some(p)),
+    }
+    screen.with(|s, cx| s.visible(cx, true));
+    assert!(with(&screen, |s| s.composer.is_some()));
+    screen
+}
+
+pub(crate) fn with<R>(screen: &ScreenRef, g: impl FnOnce(&mut ConversationScreen) -> R) -> R {
+    screen.with_as(|s: &mut ConversationScreen, _| g(s)).unwrap()
+}
+
+fn refresh(f: &ScreenFixture, screen: &ScreenRef, tasks: &str, status: &str, events: &str, question: bool) {
+    f.state().read_response = Some(format!(
+        r#"{{"session":{{"id":"background-test","status":"{status}","awaitingAnswer":{question},"backgroundTasks":{tasks}}},"events":{events}}}"#
+    ));
+    screen.with_as(|s: &mut ConversationScreen, cx| s.refresh(cx, false));
+    f.pump(1);
+    f.state().read_response = None;
+}
+
+fn working_item(doc: &Doc) -> Option<usize> {
+    doc.items.iter().position(|i| i.id == 2)
+}
+
+fn check_working_tooltip(doc: &Doc, i: usize) {
+    let tip = doc.items[i].tip.as_deref().unwrap_or("");
+    assert!(!tip.is_empty());
+    assert!(!tip.contains("Bash"));
+    assert!(!tip.contains("watch CI"));
+    assert!(!tip.contains('2'));
+}
+
+#[test]
+fn conversation_polls_replace_background_work_with_unchanged_transcript_and_teardown() {
+    let mut f = ScreenFixture::new(routes());
+    let dir = open_saved_responses("bgw");
+    let screen = open_conversation(&mut f);
+    let bash = r#"[{"name":"Bash","summary":"watch CI"}]"#;
+    refresh(&f, &screen, bash, "running", r#"[{"seq":1,"kind":"text","t":"2026-10-27T10:00:00Z","text":"Launching"}]"#, false);
+    let doc = draw(&screen);
+    check_working_tooltip(&doc, working_item(&doc).expect("working line"));
+    refresh(&f, &screen, bash, "running", r#"[{"seq":2,"kind":"result"},{"seq":3,"kind":"info","text":"PR open"},{"seq":4,"kind":"stderr","text":"warning"}]"#, false);
+    let doc = draw(&screen);
+    let i = working_item(&doc).expect("working line");
+    let tip = doc.items[i].tip.clone().unwrap_or_default();
+    assert!(tip.contains("Bash") && tip.contains("watch CI"));
+    let rc = doc.items[i].rc;
+    let hit = doc.hit(rc.left + 1, rc.top + 1).expect("a hit");
+    assert_eq!(hit, i);
+    assert_eq!(doc.items[hit].action, ACTION_TIP);
+    assert_eq!(with(&screen, |s| s.transcript.cursor), 4);
+    // A session-only poll must update the displayed work without adding any transcript lines.
+    refresh(&f, &screen, r#"[{"name":"Monitor"},{"name":"Explore"}]"#, "running", "[]", false);
+    let doc = draw(&screen);
+    let i = working_item(&doc).expect("working line");
+    assert!(doc.items[i].tip.as_deref().unwrap_or("").contains('2'));
+    assert_eq!(with(&screen, |s| (s.transcript.events.len(), s.transcript.cursor)), (4, 4));
+    refresh(&f, &screen, "[]", "running", "[]", false);
+    let doc = draw(&screen);
+    check_working_tooltip(&doc, working_item(&doc).expect("working line"));
+    refresh(&f, &screen, bash, "running", r#"[{"seq":5,"kind":"user","text":"Next"}]"#, false);
+    let doc = draw(&screen);
+    check_working_tooltip(&doc, working_item(&doc).expect("working line"));
+    refresh(&f, &screen, bash, "running", r#"[{"seq":6,"kind":"ask","question":"Proceed?"}]"#, true);
+    assert!(working_item(&draw(&screen)).is_none());
+    refresh(&f, &screen, bash, "closed", "[]", false);
+    assert!(working_item(&draw(&screen)).is_none());
+    // Destruction and a different screen cannot retain the old snapshot or indicator.
+    screen.destroy();
+    let screen = open_conversation(&mut f);
+    let doc = draw(&screen);
+    check_working_tooltip(&doc, working_item(&doc).expect("working line"));
+    // Restoring the saved transcript still uses the newly read session's task list.
+    refresh(&f, &screen, "null", "idle", "[]", false);
+    assert!(working_item(&draw(&screen)).is_none());
+    assert_eq!(with(&screen, |s| s.transcript.cursor), 6);
+    screen.destroy();
+    close_saved_responses(&dir);
+}
+
+#[test]
+fn deleted_review_stops_polling_without_claiming_verdict_and_keeps_pr_navigation() {
+    for review in [false, true] {
+        let mut f = ScreenFixture::new(routes());
+        let dir = open_saved_responses("rmd");
+        let activity = if review { "review" } else { "chat" };
+        let screen = conversation::new(&session(&format!(r#"{{"id":"ephemeral","status":"running","activity":"{activity}","repo":"o/r","startedOnPr":12}}"#)));
+        f.mount(&screen);
+        {
+            let mut st = f.state();
+            st.read_status = 404;
+            st.read_response = Some(r#"{"error":"Session not found"}"#.into());
+        }
+        screen.with_as(|s: &mut ConversationScreen, cx| s.refresh(cx, false));
+        f.pump(1);
+        let (loaded, loading, removed) = with(&screen, |s| (s.loaded, s.loading, s.removed));
+        assert!(loaded);
+        assert!(!loading);
+        assert_eq!(removed, review);
+        if review {
+            with(&screen, |s| {
+                assert!(s.error.is_none());
+                assert!(!s.session().is_active());
+                assert!(!s.poller.running);
+                assert!(!s.can_message());
+            });
+            assert!(working_item(&draw(&screen)).is_none());
+            screen.with_as(|s: &mut ConversationScreen, cx| {
+                s.refresh(cx, true);
+                assert!(!store::is_pending(&s.req_refresh));
+                s.mutate(cx, "reopen", None);
+                assert!(!store::is_pending(&s.req_mutate));
+            });
+            assert_eq!(f.reads(), 1);
+            assert_eq!(f.writes(), 0);
+            let mut info = HeaderInfo::default();
+            screen.with(|s, cx| s.header(cx, &mut info));
+            assert_eq!(info.buttons.len(), 1);
+            assert_eq!(info.buttons[0].action, ACT_MENU_ITEM + MENU_PULL);
+            assert!(info.buttons[0].enabled);
+        } else {
+            with(&screen, |s| {
+                assert!(s.error.is_some());
+                assert!(s.session().is_active());
+            });
+        }
+        screen.destroy();
+        close_saved_responses(&dir);
+    }
+}
