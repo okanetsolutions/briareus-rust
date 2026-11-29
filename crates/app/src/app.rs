@@ -133,7 +133,7 @@ pub fn dialog_owner() -> HWND {
 /// screen that asked while its dialog is open. Nested dialogs count. The dialog disables its owner itself, and
 /// enables it again before it hands the foreground back.
 pub fn modal_begin(owner: HWND) {
-    // TODO(port): app::sleep_mode (sleep_modal(true)).
+    crate::sleep_mode::modal(true);
     let first = m(|s| {
         s.modal += 1;
         s.modal == 1
@@ -158,7 +158,7 @@ pub fn modal_begin(owner: HWND) {
     detached::enable(Some(owner), false);
 }
 pub fn modal_end() {
-    // TODO(port): app::sleep_mode (sleep_modal(false)).
+    crate::sleep_mode::modal(false);
     let last = m(|s| {
         s.modal -= 1;
         s.modal == 0
@@ -501,7 +501,7 @@ fn set_root_of(pane: &Option<Pane>, screen: Option<ScreenRef>) {
 }
 
 fn rebuild_for_connection() {
-    // TODO(port): app::sleep_mode (sleep_scope_changed).
+    crate::sleep_mode::scope_changed();
     // TODO(port): app::ssh_servers (servers_ssh_scope_changed).
     let connected = store::connected();
     let (layout_was, pairing, sidebar, detail, panel, browser, overlay) = m(|s| {
@@ -844,7 +844,7 @@ fn close_requested(hwnd: HWND) {
 }
 
 fn teardown() {
-    // TODO(port): app::sleep_mode (sleep_stop).
+    crate::sleep_mode::stop();
     detached::close_all();
     // TODO(port): app::ssh_servers (servers_ssh_sessions_reset), app::terminal (term_shutdown),
     // app::sftp_session (sftp_shutdown), app::media (media_stop).
@@ -871,7 +871,7 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             theme_apply_window(hwnd);
             create_panes(hwnd);
             store::store_init(hwnd);
-            // TODO(port): app::sleep_mode (sleep_start).
+            crate::sleep_mode::start(hwnd);
             m(|s| s.connected_layout = true); // forces the first rebuild
             rebuild_for_connection();
             store::restore();
@@ -917,7 +917,7 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             }
         }
         WM_ACTIVATEAPP => {
-            // TODO(port): app::sleep_mode (sleep_deactivated).
+            crate::sleep_mode::deactivated();
             // SAFETY: a plain query.
             let iconic = unsafe { IsIconic(hwnd) }.as_bool();
             set_active(wp.0 != 0 && (!iconic || detached::any_shown()));
