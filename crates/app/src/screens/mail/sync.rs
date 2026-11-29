@@ -16,8 +16,9 @@ use std::sync::Arc;
 type Answer = (Request, Option<Arc<ApiClient>>);
 
 /// The Settings menu's mail rows, from a list this screen just read (C `settings_mail_changed`).
-// TODO(wave3): screen_settings: call `screens::settings::settings_mail_changed(list)` once the settings port has it.
-fn settings_mail_changed(_list: &Json) {}
+fn settings_mail_changed(list: &Json) {
+    crate::screens::settings::settings_mail_changed(list);
+}
 
 fn status_of(req: &Request) -> i32 {
     req.error.as_ref().map_or(0, |e| e.status)

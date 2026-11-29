@@ -252,6 +252,12 @@ pub(crate) fn publish_project_rows(s: &SettingsScreen) {
     PROJECT_ROWS.with(|r| *r.borrow_mut() = Some(rows));
 }
 
+/// The Settings menu's mail rows, from a list the mail screen just read; a list without `accounts` (C NULL) asks the
+/// menu to read them again (C `settings_mail_changed`).
+pub fn settings_mail_changed(list: &Json) {
+    loading::settings_mail_changed(Some(list));
+}
+
 /// Updates the registered Settings sidebar after a form adopts its saved identity (C `settings_select_id`).
 pub fn settings_select_id(id: Option<&str>) {
     if let Some(pane) = current().and_then(|s| s.pane()) {

@@ -29,19 +29,16 @@ pub fn home_assistant_screen_new() -> ScreenRef {
     screens::placeholder(ScreenKind::HomeAssistant, Some("settings-home"))
 }
 
-// TODO(wave3): screens::mail (`mail_settings_offered`: an Admin token, `permission_rank == 2`).
 pub fn mail_settings_offered() -> bool {
-    admin() && store::supports("settings_mail_accounts")
+    screens::mail::mail_settings_offered()
 }
 
-// TODO(wave3): screens::mail (`mail_settings_screen_new`).
 pub fn mail_settings_screen_new() -> ScreenRef {
-    screens::placeholder(ScreenKind::Mail, Some("mail-settings"))
+    screens::mail::mail_settings_screen_new()
 }
 
-// TODO(wave3): screens::mail (`mail_settings_screen_open`).
 pub fn mail_settings_screen_open(account_id: i32) -> ScreenRef {
-    screens::placeholder(ScreenKind::Mail, Some(&format!("mail-settings:{account_id}")))
+    screens::mail::mail_settings_screen_open(account_id)
 }
 
 // TODO(wave3): screens::mcp_settings (`mcp_settings_supported`).
