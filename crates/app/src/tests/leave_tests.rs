@@ -643,7 +643,6 @@ fn chrome_setters_keep_their_values() {
 // MARK: - Needing a layout (Doc is a stub in this worktree)
 
 #[test]
-#[ignore = "needs doc.rs; un-ignore at merge"]
 fn layout_now_lays_out_the_top_screen_once() {
     let f = Fixture::new();
     let pane = f.pane();
@@ -668,7 +667,6 @@ impl Screen for Tall {
 }
 
 #[test]
-#[ignore = "needs doc.rs; un-ignore at merge"]
 fn scroll_offsets_set_before_a_layout_are_clamped_to_its_page() {
     let f = Fixture::new();
     let pane = f.pane();
@@ -692,7 +690,6 @@ fn scroll_offsets_set_before_a_layout_are_clamped_to_its_page() {
 }
 
 #[test]
-#[ignore = "needs doc.rs; un-ignore at merge"]
 fn a_screen_laying_out_may_call_its_pane() {
     struct Calls;
     impl Screen for Calls {

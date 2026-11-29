@@ -45,7 +45,6 @@ fn incoming_calls_match_the_final_catalog_when_registered() {
 /// The store half of the C case: `store::supports` follows the catalog and the token. TODO(port): app::store, whose
 /// `supports` is another worker's; run once it lands.
 #[test]
-#[ignore = "needs store::supports from the store port"]
 fn incoming_calls_are_supported_only_for_admin_tokens_on_the_final_catalog() {
     let routes = october_routes();
     for (call, method, path) in CALLS {

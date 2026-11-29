@@ -188,7 +188,6 @@ fn failed_deadline_write_keeps_account_repository_cooldown() {
 }
 
 #[test]
-#[ignore = "needs store.rs (poll_delay_ms); un-ignore at merge"]
 fn list_failure_backoff_without_a_cache_follows_the_streak() {
     account("https://c.example", "d1");
     let e = ApiError::new(ApiErrorKind::Http, 503, Some("Unavailable"), -1.0);
@@ -213,7 +212,6 @@ fn pull_lists_are_dated_by_the_server_then_by_their_receipt() {
 // MARK: - Rows laid out without a window
 
 #[test]
-#[ignore = "needs doc.rs; un-ignore at merge"]
 fn session_row_lays_out_dot_title_and_subtitle() {
     ensure_theme();
     let s = session_from(r#"{"id":"s1","status":"waiting","model":"opus","title":"Fix the build"}"#);
@@ -237,7 +235,6 @@ fn session_row_lays_out_dot_title_and_subtitle() {
 }
 
 #[test]
-#[ignore = "needs doc.rs; un-ignore at merge"]
 fn selected_session_row_is_raised() {
     ensure_theme();
     let s = session_from(r#"{"id":"s1","status":"idle"}"#);
@@ -256,7 +253,6 @@ fn pull(number: i32, title: &str) -> PullSummary {
 }
 
 #[test]
-#[ignore = "needs doc.rs; un-ignore at merge"]
 fn pull_row_with_a_run_keeps_the_accent_border() {
     // #11: a pull request being worked on is drawn with the hover border.
     ensure_theme();
@@ -275,7 +271,6 @@ fn pull_row_with_a_run_keeps_the_accent_border() {
 }
 
 #[test]
-#[ignore = "needs doc.rs; un-ignore at merge"]
 fn pull_row_grows_with_labels_and_buttons() {
     ensure_theme();
     let mut p = pull(3, "T");
@@ -291,7 +286,6 @@ fn pull_row_grows_with_labels_and_buttons() {
 }
 
 #[test]
-#[ignore = "needs doc.rs; un-ignore at merge"]
 fn pull_row_keeps_an_issue_status_on_its_line() {
     // The issue's project Status is a chip after its state, not a line of its own.
     ensure_theme();
@@ -309,7 +303,6 @@ fn pull_row_keeps_an_issue_status_on_its_line() {
 }
 
 #[test]
-#[ignore = "needs doc.rs; un-ignore at merge"]
 fn issue_row_names_its_parent_unless_nested() {
     ensure_theme();
     let mut issue = IssueSummary {
@@ -336,7 +329,6 @@ fn issue_row_names_its_parent_unless_nested() {
 }
 
 #[test]
-#[ignore = "needs doc.rs; un-ignore at merge"]
 fn epic_issue_title_has_the_target_mark() {
     ensure_theme();
     let issue = IssueSummary { number: 3, title: "Epic".into(), sub_issues: 4, sub_issues_done: 1, ..Default::default() };
@@ -348,7 +340,6 @@ fn epic_issue_title_has_the_target_mark() {
 }
 
 #[test]
-#[ignore = "needs doc.rs; un-ignore at merge"]
 fn label_chips_wrap_within_the_width() {
     ensure_theme();
     let labels = [PullLabel::new("a-rather-long-label", Some("d73a4a")), PullLabel::new("another-long-label", Some("00ff00"))];
@@ -371,7 +362,6 @@ fn label_chips_wrap_within_the_width() {
 }
 
 #[test]
-#[ignore = "needs doc.rs; un-ignore at merge"]
 fn tabs_run_left_to_right_and_wrap() {
     ensure_theme();
     let mut doc = Doc::new();
@@ -405,7 +395,6 @@ fn tabs_run_left_to_right_and_wrap() {
 }
 
 #[test]
-#[ignore = "needs doc.rs; un-ignore at merge"]
 fn a_tab_count_makes_it_wider() {
     ensure_theme();
     let mut doc = Doc::new();

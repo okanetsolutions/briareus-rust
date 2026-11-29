@@ -1099,7 +1099,7 @@ fn activate_manifest(instance: HMODULE) {
 /// WinMain: crash handler, DPI awareness, the manifest's activation context, COM, common controls, the theme, the
 /// main window opened maximized, and the message loop. Returns the process exit code.
 pub fn run() -> i32 {
-    // TODO(port): app::crash (crash::crash_init(); crash.rs has no crash_init in this worktree yet).
+    crate::crash::crash_init();
     // SAFETY: process-wide setup on the UI thread before any window exists.
     let instance = unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);

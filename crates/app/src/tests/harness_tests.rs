@@ -141,7 +141,6 @@ fn the_modal_driver_answers_a_dialog_and_runs_during_it() {
 }
 
 #[test]
-#[ignore = "needs pane/doc; un-ignore at merge"]
 fn a_mounted_placeholder_draws_its_title() {
     let mut f = ScreenFixture::new(routes());
     let screen = placeholder(ScreenKind::Status, None);
