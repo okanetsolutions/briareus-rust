@@ -23,9 +23,12 @@ pub mod picture;
 pub mod project;
 pub mod screens;
 pub mod session_cache;
+pub mod sftp_session;
 pub mod sidebar_footer_controls;
+pub mod ssh_query;
 pub mod stat_components;
 pub mod store;
+pub mod terminal;
 pub mod theme;
 pub mod tokens;
 
