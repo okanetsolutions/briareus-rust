@@ -2,10 +2,6 @@
 //! and the board's layout.
 
 use super::actions::{action_icon, github_login, row_actions};
-use super::foreign::{
-    board_tab_offered, project_db_offered, project_files_offered, project_forge_offered, project_run_offered, project_sftp_session_count,
-    project_ssh_offered, project_ssh_session_count,
-};
 use super::internal::*;
 use super::list_header::{current_filter_ref, number_key, row_filter_passes, rows_of};
 use super::list_issues::{issues_layout, listed_issues};
@@ -13,6 +9,7 @@ use super::list_loading::{run_active_on, runs_on};
 use crate::canvas::text_width;
 use crate::common::doc_pull_row;
 use crate::doc::{ButtonSpec, ButtonStyle, Doc, Paint};
+use crate::project::{ProjectTab, board, db, files, forge, run, sftp, ssh};
 use crate::screens::Cx;
 use crate::store;
 use crate::theme::{DT_CENTER, DT_LEFT, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, FontId, px, theme};
@@ -112,18 +109,18 @@ pub(crate) fn review_rows(s: &PullsScreen) -> Vec<usize> {
 }
 
 /// C `screen_pulls_pulls_layout`.
-pub(crate) fn pulls_layout(s: &mut PullsScreen, _cx: &Cx, doc: &mut Doc) {
+pub(crate) fn pulls_layout(s: &mut PullsScreen, cx: &Cx, doc: &mut Doc) {
     let t = theme();
     let w = doc.width;
     // SSH sessions only for a token that may read the servers; its count is the sessions open on them.
-    let (open, files) = (project_ssh_session_count(&s.project.repo), project_sftp_session_count(&s.project.repo));
+    let (open, files) = (ssh::session_count(&s.project.repo), sftp::session_count(&s.project.repo));
     let ssh_label = if open > 0 { format!("\u{276F} SSH sessions {open}") } else { "\u{276F} SSH sessions".to_string() };
     let sftp_label = if files > 0 { format!("\u{21F5} SFTP sessions {files}") } else { "\u{21F5} SFTP sessions".to_string() };
     // Run, on the default branch, for a token that may serve one.
     let mut tabs: Vec<String> = vec!["\u{21C5} Pull requests".into(), "\u{2299} Issues".into()];
     let mut ids = vec![TAB_PULLS, TAB_ISSUES];
     // Board, after Issues, for a project that names a GitHub Projects board.
-    if board_tab_offered(&s.project) {
+    if board::offered(&s.project) {
         tabs.push("\u{25A6} Board".into());
         ids.push(TAB_BOARD);
     } else if s.tab == TAB_BOARD {
@@ -134,27 +131,27 @@ pub(crate) fn pulls_layout(s: &mut PullsScreen, _cx: &Cx, doc: &mut Doc) {
     tabs.push(if s.loaded { format!("\u{2713} Review List {review_count}") } else { "\u{2713} Review List".into() });
     ids.push(TAB_REVIEW);
     // Files, the repository's tree, for a server that reads it.
-    if project_files_offered() {
+    if files::offered() {
         tabs.push("\u{1F5C2} Files".into());
         ids.push(TAB_FILES);
     } else if s.tab == TAB_FILES {
         s.tab = TAB_PULLS;
     }
-    if project_run_offered() {
+    if run::offered() {
         tabs.push("\u{25B6} Run".into());
         ids.push(TAB_RUN);
     }
-    if project_ssh_offered() {
+    if ssh::offered() {
         tabs.push(ssh_label);
         ids.push(TAB_SSH);
         tabs.push(sftp_label);
         ids.push(TAB_SFTP);
     }
-    if project_db_offered() {
+    if db::offered() {
         tabs.push("\u{26C1} Database".into());
         ids.push(TAB_DB);
     }
-    if project_forge_offered() {
+    if forge::offered() {
         tabs.push("\u{2601} Forge".into());
         ids.push(TAB_FORGE);
     }
@@ -163,43 +160,43 @@ pub(crate) fn pulls_layout(s: &mut PullsScreen, _cx: &Cx, doc: &mut Doc) {
     match s.tab {
         TAB_BOARD => {
             if let Some(b) = s.board_tab.as_mut() {
-                b.layout(doc, w);
+                ProjectTab::layout(b, cx, doc, w);
             }
             return;
         }
         TAB_FILES => {
             if let Some(f) = s.files.as_mut() {
-                f.layout(doc, w);
+                ProjectTab::layout(f, cx, doc, w);
             }
             return;
         }
         TAB_RUN => {
             if let Some(r) = s.run.as_mut() {
-                r.layout(doc, w);
+                ProjectTab::layout(r, cx, doc, w);
             }
             return;
         }
         TAB_SSH => {
             if let Some(x) = s.ssh.as_mut() {
-                x.layout(doc, w);
+                ProjectTab::layout(x, cx, doc, w);
             }
             return;
         }
         TAB_SFTP => {
             if let Some(x) = s.sftp.as_mut() {
-                x.layout(doc, w);
+                ProjectTab::layout(x, cx, doc, w);
             }
             return;
         }
         TAB_DB => {
             if let Some(x) = s.db.as_mut() {
-                x.layout(doc, w);
+                ProjectTab::layout(x, cx, doc, w);
             }
             return;
         }
         TAB_FORGE => {
             if let Some(x) = s.forge.as_mut() {
-                x.layout(doc, w);
+                ProjectTab::layout(x, cx, doc, w);
             }
             return;
         }

@@ -1,12 +1,10 @@
 //! Port of tests/app_repository_errors_tests.c: repository credentials are resolved by the server; its diagnostic must
-//! survive each screen's read/write path.
-//!
-//! Skipped: "Board credential failures surface the server error and wait for refresh" drives the project Board tab
-//! (C `BoardTab`, project_board*.c), a TODO(wave3) stand-in in screens/pulls/foreign.rs that reads and draws nothing.
-//! Skipped: "Files tree and file credential failures surface the server error" drives the project Files tab
-//! (C `ProjectFiles`, project_files*.c), likewise a TODO(wave3) stand-in there.
+//! survive each screen's read/write path. The C's bare `Screen host` of the Board and Files tabs is a [`TabScreen`].
 
-use crate::screens::ScreenRef;
+use crate::project::board::BoardTab;
+use crate::project::files::ProjectFiles;
+use crate::project::{ProjectTab, TabScreen};
+use crate::screens::{Cx, ScreenRef};
 use crate::screens::pulls::internal::{IssueScreen, PullScreen};
 use crate::screens::pulls::pull_loading::pull_load;
 use crate::screens::pulls::pull_writes::pull_edit;
@@ -67,6 +65,71 @@ fn settle() {
 /// An item of the screen's layout holds `message` (C `contains` over `screen_fixture_draw`).
 fn contains(screen: &ScreenRef, message: &str) -> bool {
     draw(screen).items.iter().any(|i| i.text.as_deref().is_some_and(|t| t.contains(message)))
+}
+
+fn route(method: &str, path: &str, access: &str) -> Route {
+    Route { method: method.into(), path: path.into(), access: access.into() }
+}
+
+/// Runs `f` on the tab a [`TabScreen`] hosts.
+fn tab<T: ProjectTab, R>(s: &ScreenRef, f: impl FnOnce(&mut T, &Cx) -> R) -> R {
+    s.with_as(|h: &mut TabScreen<T>, cx| f(&mut h.tab, cx)).expect("the host is not busy")
+}
+
+#[test]
+fn board_credential_failures_surface_the_server_error_and_wait_for_refresh() {
+    for (i, error) in ERRORS.iter().enumerate() {
+        let mut t = setup(vec![route("GET", "/project-board", "read")], error, &format!("board-{i}"));
+        let board = TabScreen::new(Some("board:o/r"), "Board", |host| BoardTab::new(&project(), host, 1000));
+        let _pane = t.f.mount(&board);
+        tab(&board, |b: &mut BoardTab, cx| ProjectTab::open(b, cx));
+        t.f.pump(1);
+        for _ in 0..20 {
+            assert!(contains(&board, error), "the board shows {error:?}");
+        }
+        assert!(tab(&board, |b: &mut BoardTab, _| b.req.is_none()));
+        settle();
+        assert_eq!(t.f.reads(), 1);
+        tab(&board, |b: &mut BoardTab, cx| ProjectTab::refresh(b, cx));
+        t.f.pump(1);
+        assert!(contains(&board, error), "the board still shows {error:?}");
+        assert_eq!(t.f.reads(), 2);
+        board.destroy();
+    }
+}
+
+#[test]
+fn files_tree_and_file_credential_failures_surface_the_server_error() {
+    for (i, error) in ERRORS.iter().enumerate() {
+        let routes = vec![route("GET", "/repo/tree", "read"), route("GET", "/repo/file", "read")];
+        let mut t = setup(routes, error, &format!("files-{i}"));
+        let files = TabScreen::new(Some("files:o/r"), "Files", |host| ProjectFiles::new("o/r", host, 1000, 9));
+        let _pane = t.f.mount(&files);
+        tab(&files, |p: &mut ProjectFiles, cx| ProjectTab::open(p, cx));
+        t.f.pump(1);
+        assert!(contains(&files, error), "the tree shows {error:?}");
+        assert_eq!(t.f.reads(), 1);
+        let failure = t.f.state().read_response.clone();
+        // Omit sha deliberately: indexing would retain the cache past this fixture's cleanup.
+        {
+            let mut s = t.f.state();
+            s.read_status = 200;
+            s.read_response = Some(r#"{"ref":"main","entries":[]}"#.into());
+        }
+        tab(&files, |p: &mut ProjectFiles, cx| ProjectTab::refresh(p, cx));
+        t.f.pump(1);
+        assert!(tab(&files, |p: &mut ProjectFiles, _| p.tree.is_some()));
+        {
+            let mut s = t.f.state();
+            s.read_status = 503;
+            s.read_response = failure;
+        }
+        tab(&files, |p: &mut ProjectFiles, cx| p.open_path(cx, "README.md"));
+        t.f.pump(1);
+        assert!(contains(&files, error), "the file shows {error:?}");
+        assert_eq!(t.f.reads(), 3);
+        files.destroy();
+    }
 }
 
 #[test]

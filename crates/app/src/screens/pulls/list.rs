@@ -1,10 +1,6 @@
 //! Port of app/screen_pulls.c: the board screen itself, its callbacks and constructor.
 
 use super::actions::{action_prompt, row_actions};
-use super::foreign::{
-    BoardTab, ProjectDb, ProjectFiles, ProjectForge, ProjectRun, ProjectSftp, ProjectSsh, board_tab_offered, project_db_offered,
-    project_files_offered, project_forge_offered, project_run_offered, project_ssh_offered,
-};
 use super::internal::*;
 use super::issue::issue_detail_new;
 use super::list_header::{current_filter, filter_pick, filters_restore, filters_save, pulls_header, review_login};
@@ -16,6 +12,7 @@ use super::list_view::pulls_layout;
 use super::pull::{board_open_run, pull_detail_new};
 use crate::app;
 use crate::doc::Doc;
+use crate::project::{ProjectTab, TabHost, board, db, files, forge, locate_in, run, sftp, ssh};
 use crate::screens::{Cx, DragPhase, HeaderInfo, Screen, ScreenRef};
 use briareus_core::board::{BoardFilter, FilterKind, issue_folds_toggle, stack_position_parse};
 use briareus_core::json::Json;
@@ -73,7 +70,28 @@ impl PullsScreen {
 }
 
 impl Screen for PullsScreen {
-    fn destroy(&mut self, _cx: &Cx) {
+    fn destroy(&mut self, cx: &Cx) {
+        if let Some(x) = self.ssh.as_mut() {
+            x.destroy(cx);
+        }
+        if let Some(x) = self.sftp.as_mut() {
+            x.destroy(cx);
+        }
+        if let Some(x) = self.run.as_mut() {
+            ProjectTab::destroy(x, cx);
+        }
+        if let Some(x) = self.db.as_mut() {
+            ProjectTab::destroy(x, cx);
+        }
+        if let Some(x) = self.forge.as_mut() {
+            ProjectTab::destroy(x, cx);
+        }
+        if let Some(x) = self.board_tab.as_mut() {
+            ProjectTab::destroy(x, cx);
+        }
+        if let Some(x) = self.files.as_mut() {
+            ProjectTab::destroy(x, cx);
+        }
         self.req = None;
         self.req_actions = None;
         self.req_start = None;
@@ -94,13 +112,13 @@ impl Screen for PullsScreen {
     }
 
     fn action(&mut self, cx: &Cx, action: i32, arg: isize, pt: POINT) {
-        let handled = self.ssh.as_mut().is_some_and(|x| x.action(action, arg, pt))
-            || self.sftp.as_mut().is_some_and(|x| x.action(action, arg, pt))
-            || self.run.as_mut().is_some_and(|x| x.action(action, arg, pt))
-            || self.db.as_mut().is_some_and(|x| x.action(action, arg, pt))
-            || self.forge.as_mut().is_some_and(|x| x.action(action, arg, pt))
-            || self.board_tab.as_mut().is_some_and(|x| x.action(action, arg, pt))
-            || self.files.as_mut().is_some_and(|x| x.action(action, arg, pt));
+        let handled = self.ssh.as_mut().is_some_and(|x| x.action(cx, action, arg, pt))
+            || self.sftp.as_mut().is_some_and(|x| x.action(cx, action, arg, pt))
+            || self.run.as_mut().is_some_and(|x| x.action(cx, action, arg, pt))
+            || self.db.as_mut().is_some_and(|x| x.action(cx, action, arg, pt))
+            || self.forge.as_mut().is_some_and(|x| x.action(cx, action, arg, pt))
+            || self.board_tab.as_mut().is_some_and(|x| x.action(cx, action, arg, pt))
+            || self.files.as_mut().is_some_and(|x| x.action(cx, action, arg, pt));
         if handled {
             return;
         }
@@ -136,28 +154,28 @@ impl Screen for PullsScreen {
                 }
                 let arg = i32::try_from(arg).unwrap_or(-1);
                 let offered = arg == TAB_ISSUES
-                    || ((arg == TAB_SSH || arg == TAB_SFTP) && project_ssh_offered())
-                    || (arg == TAB_RUN && project_run_offered())
-                    || (arg == TAB_DB && project_db_offered())
-                    || (arg == TAB_FORGE && project_forge_offered())
-                    || (arg == TAB_BOARD && board_tab_offered(&self.project))
-                    || (arg == TAB_FILES && project_files_offered())
+                    || ((arg == TAB_SSH || arg == TAB_SFTP) && ssh::offered())
+                    || (arg == TAB_RUN && run::offered())
+                    || (arg == TAB_DB && db::offered())
+                    || (arg == TAB_FORGE && forge::offered())
+                    || (arg == TAB_BOARD && board::offered(&self.project))
+                    || (arg == TAB_FILES && files::offered())
                     || arg == TAB_REVIEW;
                 self.tab = if offered { arg } else { TAB_PULLS };
                 if self.tab == TAB_RUN
                     && let Some(run) = self.run.as_mut()
                 {
-                    run.open();
+                    ProjectTab::open(run, cx);
                 }
                 if self.tab == TAB_BOARD
                     && let Some(b) = self.board_tab.as_mut()
                 {
-                    b.open();
+                    ProjectTab::open(b, cx);
                 }
                 if self.tab == TAB_FILES
                     && let Some(f) = self.files.as_mut()
                 {
-                    f.open();
+                    ProjectTab::open(f, cx);
                 }
                 cx.relayout();
                 cx.header_changed();
@@ -200,10 +218,10 @@ impl Screen for PullsScreen {
             cx.header_changed();
             return;
         }
-        if self.run.as_mut().is_some_and(|r| r.timer(id)) {
+        if self.run.as_mut().is_some_and(|r| ProjectTab::timer(r, cx, id)) {
             return;
         }
-        if self.files.as_mut().is_some_and(|f| f.timer(id)) {
+        if self.files.as_mut().is_some_and(|f| ProjectTab::timer(f, cx, id)) {
             return;
         }
         if self.poller.fired(id) {
@@ -215,70 +233,73 @@ impl Screen for PullsScreen {
         }
     }
 
-    fn place(&mut self, _cx: &Cx, content: &RECT, scroll_y: i32) {
+    fn place(&mut self, cx: &Cx, content: &RECT, scroll_y: i32) {
         let (shown, tab) = (self.shown, self.tab);
         if let Some(x) = self.ssh.as_mut() {
-            x.place(Some(content), scroll_y, shown && tab == TAB_SSH);
+            x.place(cx, Some(content), scroll_y, shown && tab == TAB_SSH);
         }
         if let Some(x) = self.sftp.as_mut() {
-            x.place(Some(content), scroll_y, shown && tab == TAB_SFTP);
+            x.place(cx, content, scroll_y, shown && tab == TAB_SFTP);
         }
         if let Some(x) = self.run.as_mut() {
-            x.place(Some(content), scroll_y, shown && tab == TAB_RUN);
+            ProjectTab::place(x, cx, content, scroll_y, shown && tab == TAB_RUN);
         }
         if let Some(x) = self.forge.as_mut() {
-            x.place(Some(content), scroll_y, shown && tab == TAB_FORGE);
+            ProjectTab::place(x, cx, content, scroll_y, shown && tab == TAB_FORGE);
         }
         if let Some(x) = self.files.as_mut() {
-            x.place(Some(content), scroll_y, shown && tab == TAB_FILES);
+            ProjectTab::place(x, cx, content, scroll_y, shown && tab == TAB_FILES);
         }
     }
 
-    fn command(&mut self, _cx: &Cx, id: i32, code: i32, _control: HWND) {
-        if !self.files.as_mut().is_some_and(|f| f.command(id, code))
+    fn command(&mut self, cx: &Cx, id: i32, code: i32, _control: HWND) {
+        if !self.files.as_mut().is_some_and(|f| ProjectTab::command(f, cx, id, code))
             && let Some(forge) = self.forge.as_mut()
         {
-            forge.command(id, code);
+            ProjectTab::command(forge, cx, id, code);
         }
     }
 
-    fn key(&mut self, _cx: &Cx, vk: u32, ctrl: bool, shift: bool) -> bool {
+    fn key(&mut self, cx: &Cx, vk: u32, ctrl: bool, shift: bool) -> bool {
         if self.tab == TAB_FILES {
-            return self.files.as_mut().is_some_and(|f| f.key(vk, ctrl, shift));
+            return self.files.as_mut().is_some_and(|f| ProjectTab::key(f, cx, vk, ctrl, shift));
         }
-        self.tab == TAB_FORGE && self.forge.as_mut().is_some_and(|f| f.key(vk, ctrl))
+        self.tab == TAB_FORGE && self.forge.as_mut().is_some_and(|f| ProjectTab::key(f, cx, vk, ctrl, shift))
     }
 
     /// The board gives way to another screen unless a Forge site's unsaved changes are kept.
-    fn can_leave(&mut self, _cx: &Cx) -> bool {
-        self.forge.as_mut().is_none_or(|f| f.can_leave())
+    fn can_leave(&mut self, cx: &Cx) -> bool {
+        self.forge.as_mut().is_none_or(|f| ProjectTab::can_leave(f, cx))
     }
 
-    fn context(&mut self, _cx: &Cx, action: i32, arg: isize, pt: POINT) {
-        if !self.files.as_mut().is_some_and(|f| f.context(action, arg, pt))
+    fn context(&mut self, cx: &Cx, action: i32, arg: isize, pt: POINT) {
+        if !self.files.as_mut().is_some_and(|f| ProjectTab::context(f, cx, action, arg, pt))
             && let Some(sftp) = self.sftp.as_mut()
         {
-            sftp.context(action, arg, pt);
+            sftp.context(cx, action, arg, pt);
         }
     }
 
     fn visible(&mut self, cx: &Cx, shown: bool) {
         self.shown = shown;
         if !shown {
+            // C passes no content: the tabs only hide their child controls. The SFTP tab and the trait take a rect, so
+            // they get the pane's (or an empty one).
+            let content = cx.pane().map(|p| p.content_rect()).unwrap_or_default();
             if let Some(x) = self.ssh.as_mut() {
-                x.place(None, 0, false);
+                x.place(cx, None, 0, false);
             }
             if let Some(x) = self.sftp.as_mut() {
-                x.place(None, 0, false);
+                x.place(cx, &content, 0, false);
             }
             if let Some(x) = self.run.as_mut() {
-                x.place(None, 0, false);
+                ProjectTab::place(x, cx, &content, 0, false);
             }
             if let Some(x) = self.forge.as_mut() {
-                x.place(None, 0, false);
+                ProjectTab::place(x, cx, &content, 0, false);
             }
             if let Some(x) = self.files.as_mut() {
-                x.place(None, 0, false);
+                ProjectTab::place(x, cx, &content, 0, false);
             }
         }
         if shown {
@@ -301,41 +322,41 @@ impl Screen for PullsScreen {
         match self.tab {
             TAB_SSH => {
                 if let Some(x) = self.ssh.as_mut() {
-                    x.refresh();
+                    x.refresh(cx);
                 }
                 cx.relayout();
             }
             TAB_SFTP => {
                 if let Some(x) = self.sftp.as_mut() {
-                    x.refresh();
+                    x.refresh(cx);
                 }
                 cx.relayout();
             }
             TAB_DB => {
                 if let Some(x) = self.db.as_mut() {
-                    x.refresh();
+                    ProjectTab::refresh(x, cx);
                 }
                 cx.relayout();
             }
             TAB_FORGE => {
                 if let Some(x) = self.forge.as_mut() {
-                    x.refresh();
+                    ProjectTab::refresh(x, cx);
                 }
                 cx.relayout();
             }
             TAB_RUN => {
                 if let Some(x) = self.run.as_mut() {
-                    x.refresh();
+                    ProjectTab::refresh(x, cx);
                 }
             }
             TAB_BOARD => {
                 if let Some(x) = self.board_tab.as_mut() {
-                    x.refresh();
+                    ProjectTab::refresh(x, cx);
                 }
             }
             TAB_FILES => {
                 if let Some(x) = self.files.as_mut() {
-                    x.refresh();
+                    ProjectTab::refresh(x, cx);
                 }
             }
             _ => pulls_refresh_list(self, cx),
@@ -349,13 +370,18 @@ impl Screen for PullsScreen {
     }
 
     /// The Board tab's cards are carried between its columns.
-    fn drag(&mut self, _cx: &Cx, action: i32, arg: isize, pt: POINT, phase: DragPhase) {
+    fn drag(&mut self, cx: &Cx, action: i32, arg: isize, pt: POINT, phase: DragPhase) {
         if self.tab == TAB_BOARD
             && let Some(b) = self.board_tab.as_mut()
         {
-            b.drag(action, arg, pt, phase);
+            ProjectTab::drag(b, cx, action, arg, pt, phase);
         }
     }
+}
+
+/// A tab's [`TabHost`]: where it is inside the board screen.
+fn host<T: 'static>(field: fn(&mut PullsScreen) -> Option<&mut T>) -> TabHost<T> {
+    TabHost::new(locate_in(field))
 }
 
 /// C `pulls_screen_new`: a project's board, id "pulls:<repo>".
@@ -369,17 +395,13 @@ pub fn new(project: &Project) -> ScreenRef {
         ..Default::default()
     };
     s.has_opening = !filters_restore(&mut s);
-    let screen = ScreenRef::new(Some(&format!("pulls:{}", project.repo)), s);
-    let host = screen.downgrade();
     let repo = project.repo.as_str();
-    screen.with_as(|s: &mut PullsScreen, _| {
-        s.ssh = Some(ProjectSsh::new(repo, host.clone(), ACT_SSH_BASE));
-        s.sftp = Some(ProjectSftp::new(repo, host.clone(), ACT_SFTP_BASE));
-        s.run = Some(ProjectRun::new(repo, host.clone(), ACT_RUN_BASE, TIMER_BOARD_RUN_LOG));
-        s.db = Some(ProjectDb::new(repo, host.clone(), ACT_DB_BASE));
-        s.forge = Some(ProjectForge::new(repo, host.clone(), ACT_FORGE_BASE));
-        s.board_tab = Some(BoardTab::new(project, host.clone(), ACT_BOARD_BASE));
-        s.files = Some(ProjectFiles::new(repo, host.clone(), ACT_REPO_FILES_BASE, TIMER_FILES_GOTO));
-    });
-    screen
+    s.ssh = Some(ssh::ProjectSsh::new(Some(repo), locate_in(|s: &mut PullsScreen| s.ssh.as_mut()), ACT_SSH_BASE));
+    s.sftp = Some(sftp::ProjectSftp::new(repo, locate_in(|s: &mut PullsScreen| s.sftp.as_mut()), ACT_SFTP_BASE));
+    s.run = Some(run::ProjectRun::new(repo, host(|s| s.run.as_mut()), ACT_RUN_BASE, TIMER_BOARD_RUN_LOG));
+    s.db = Some(db::ProjectDb::new(repo, host(|s| s.db.as_mut()), ACT_DB_BASE));
+    s.forge = Some(forge::ProjectForge::new(repo, host(|s| s.forge.as_mut()), ACT_FORGE_BASE));
+    s.board_tab = Some(board::BoardTab::new(project, host(|s| s.board_tab.as_mut()), ACT_BOARD_BASE));
+    s.files = Some(files::ProjectFiles::new(repo, host(|s| s.files.as_mut()), ACT_REPO_FILES_BASE, TIMER_FILES_GOTO));
+    ScreenRef::new(Some(&format!("pulls:{}", project.repo)), s)
 }

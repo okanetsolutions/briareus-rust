@@ -5,7 +5,15 @@
 //! defines them, `pub(crate)`. C `Request *` fields are `store::Slot`s, so dropping a screen cancels what it had pending;
 //! `Json *` that may be NULL is `Option<Json>`, `char *` is `Option<String>`, arrays with counts are `Vec`s.
 
-use super::foreign::{BoardTab, ProjectDb, ProjectFiles, ProjectForge, ProjectRun, ProjectSftp, ProjectSsh, PullFiles, RunAddress, WebView};
+use crate::project::board::BoardTab;
+use crate::project::db::ProjectDb;
+use crate::project::files::ProjectFiles;
+use crate::project::forge::ProjectForge;
+use crate::project::run::{ProjectRun, RunAddress};
+use crate::project::sftp::ProjectSftp;
+use crate::project::ssh::ProjectSsh;
+use crate::screens::files::PullFiles;
+use crate::webview::WebView;
 use crate::common::Poller;
 use crate::review_approvals_card::{APPROVAL_ACTIONS, ApprovalForm};
 use crate::store::Slot;

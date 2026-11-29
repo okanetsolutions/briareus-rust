@@ -1,8 +1,7 @@
-﻿//! Port of app/screen_pulls*.c: a project's board (its pull requests and issues, and the project's other tabs), a pull
+//! Port of app/screen_pulls*.c: a project's board (its pull requests and issues, and the project's other tabs), a pull
 //! request with its Conversation, Sessions, Files changed, Run and Code reviews tabs, and an issue with its timeline.
 //! One module per C file; app/screen_pulls_internal.h is [`internal`].
 
-pub(crate) mod foreign;
 pub(crate) mod internal;
 
 // The board (screen_pulls.c, screen_pulls_actions.c, screen_pulls_list_*.c).

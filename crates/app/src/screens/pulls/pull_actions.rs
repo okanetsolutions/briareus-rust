@@ -13,21 +13,14 @@ use super::pull_review_writes::{
 use super::pull_reviews::{review_close, review_open, reviews_load, reviews_poll};
 use super::pull_writes::{merge, pull_edit, start_action, update_branch};
 use crate::app;
-use crate::screens::{Cx, ScreenKind, ScreenRef};
+use crate::screens::Cx;
 use crate::store::{self, Request};
 use crate::theme::open_web_url;
 use briareus_core::board::{BoardLink, IssueSummary, board_link_is_foreign, board_link_parse, safe_web_url};
 use briareus_core::code_reviews::{code_review_find, code_review_finding};
 use briareus_core::json::Json;
-use briareus_core::models::Session;
 use windows::Win32::Foundation::POINT;
 use windows::Win32::UI::WindowsAndMessaging::IsWindow;
-
-/// C `conversation_screen_new`. TODO(wave3): convo (screens::conversation); a placeholder with the conversation's id
-/// until it lands.
-fn conversation_screen_new(session: &Session) -> ScreenRef {
-    crate::screens::placeholder(ScreenKind::Conversation, Some(&format!("conversation:{}", session.id())))
-}
 
 /// Deletes conversation `id`, the Sessions tab's or the Run tab's.
 fn delete_run(s: &mut PullScreen, cx: &Cx, id: String) {
@@ -175,7 +168,7 @@ fn select_tab(s: &mut PullScreen, cx: &Cx, arg: isize) {
     if s.tab == PR_TAB_FILES
         && let Some(files) = &mut s.files
     {
-        files.load();
+        files.load(cx);
     }
     if s.tab == PR_TAB_CONVERSATION {
         conv_load(s, cx);
@@ -267,9 +260,9 @@ pub(crate) fn pull_action(s: &mut PullScreen, cx: &Cx, action: i32, arg: isize, 
         ACT_RUN_PROFILE => run_pick_profile(s, cx, pt),
         ACT_RUN_RETRY => run_start(s, cx),
         ACT_WEB_BROWSER => {
-            let url = s.web.as_ref().and_then(|w| w.url()).or_else(|| s.run_url.clone());
+            let url = s.web.as_ref().and_then(|w| w.url()).or(s.run_url.as_deref());
             if let Some(url) = url {
-                open_web_url(&url);
+                open_web_url(url);
             }
         }
         ACT_CONV_URL => {
@@ -297,13 +290,13 @@ pub(crate) fn pull_action(s: &mut PullScreen, cx: &Cx, action: i32, arg: isize, 
         ACT_DELETE_SERVED => delete_served(s, cx),
         ACT_OPEN_RUN => {
             if let Some(run) = s.runs.get(arg as usize) {
-                app::push_from(cx.screen(), conversation_screen_new(run));
+                app::push_from(cx.screen(), crate::screens::conversation::new(run));
             }
         }
         ACT_DELETE_RUN => delete_listed_run(s, cx, arg as usize),
         _ => {
             if let Some(files) = &mut s.files {
-                files.action(action, arg);
+                files.action(cx, action, arg);
             }
         }
     }

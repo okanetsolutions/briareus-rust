@@ -8,7 +8,7 @@ use super::list_loading::{list_retry_arm, list_retry_fired, list_retry_stop};
 use crate::app;
 use crate::dialogs::dialog_text;
 use crate::doc::Doc;
-use crate::screens::{Cx, HeaderInfo, Screen, ScreenKind, ScreenRef};
+use crate::screens::{Cx, HeaderInfo, Screen, ScreenRef};
 use crate::store::{self, Request, request_error_into};
 use crate::theme::{copy_to_clipboard, open_web_url};
 use briareus_core::board::{IssueSummary, issue_prompt, safe_web_url};
@@ -20,10 +20,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{PCWSTR, w};
 
-/// C `conversation_screen_new`. TODO(wave3): convo (screens::conversation takes no session yet).
-fn conversation_screen_new(session: &Session) -> ScreenRef {
-    crate::screens::placeholder(ScreenKind::Conversation, Some(&format!("conversation:{}", session.id())))
-}
+use crate::screens::conversation::new as conversation_screen_new;
 
 impl IssueScreen {
     fn start_done(&mut self, cx: &Cx, req: Request) {

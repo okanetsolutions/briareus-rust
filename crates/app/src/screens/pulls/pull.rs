@@ -2,7 +2,10 @@
 //! GitHub's sidebar on a wide pane), the Run tab's browser placement, its timers, visibility and refresh, and its
 //! constructors.
 
-use super::foreign::{PullFiles, WebView, WebViewAccess, run_address_free, run_address_place};
+use crate::project::TabHost;
+use crate::project::run::{run_address_free, run_address_place};
+use crate::screens::files::PullFiles;
+use crate::webview::{WebView, WebViewAccess};
 use super::internal::*;
 use super::pull_actions::pull_action;
 use super::pull_badges::col_make;
@@ -43,7 +46,7 @@ fn layout_main(s: &mut PullScreen, cx: &Cx, doc: &mut Doc, c: Col) {
     match s.tab {
         PR_TAB_FILES => {
             if let Some(files) = &mut s.files {
-                files.layout(doc, c.x, c.w);
+                files.layout_at(cx, doc, c.x, c.w);
             }
         }
         PR_TAB_CONVERSATION => layout_conversation(s, cx, doc, c),
@@ -93,7 +96,7 @@ pub(crate) fn pull_refresh(s: &mut PullScreen, cx: &Cx) {
     if let Some(files) = &mut s.files
         && files.started()
     {
-        files.refresh();
+        files.refresh(cx);
     }
     cx.relayout();
 }
@@ -114,6 +117,9 @@ impl Screen for PullScreen {
         s.req_update_branch = None;
         reviews_clear(s);
         s.poller.stop();
+        if let Some(files) = &mut s.files {
+            files.destroy(cx);
+        }
         s.files = None;
         s.req_run = None;
         s.req_profiles = None;
@@ -229,7 +235,7 @@ impl Screen for PullScreen {
     fn timer(&mut self, cx: &Cx, id: usize) {
         let s = self;
         if let Some(files) = &mut s.files
-            && files.timer(id)
+            && files.timer(cx, id)
         {
             return;
         }
@@ -275,21 +281,17 @@ impl Screen for PullScreen {
         }
         if on
             && s.web.is_none()
-            && let Some(hwnd) = cx.hwnd()
+            && let (Some(pane), Some(url)) = (cx.pane(), s.run_url.as_deref())
         {
             let access = WebViewAccess {
                 client_id: s.access_id.clone(),
                 client_secret: s.access_secret.clone(),
                 host_suffix: s.access_suffix.clone(),
             };
-            s.web = WebView::create(hwnd, Some(&access), Some(web_changed(cx)));
-            if let (Some(web), Some(url)) = (&mut s.web, &s.run_url) {
-                web.navigate(url);
-            }
+            s.web = Some(WebView::new(pane.hwnd(), url, Some(&access), web_changed(cx)));
         }
         run_address_place(&mut s.address, cx, s.web.as_ref(), s.run_url.as_deref(), Some(content), scroll_y, on);
-        let Some(web) = &mut s.web else { return };
-        let mut visible = None;
+        let Some(web) = &s.web else { return };
         if on && let Some(pane) = cx.pane() {
             let mut rc = RECT::default();
             // SAFETY: the pane's own window.
@@ -301,12 +303,12 @@ impl Screen for PullScreen {
                 right: content.left + m + s.web_rc.right,
                 bottom: content.top + s.web_rc.bottom - scroll_y,
             };
-            visible = intersect(&r, content);
-            if visible.is_none() {
-                on = false;
+            match intersect(&r, content) {
+                Some(visible) => web.set_bounds(&visible),
+                None => on = false,
             }
         }
-        web.place(if on { visible.as_ref() } else { None });
+        web.show(on);
     }
 
     fn visible(&mut self, cx: &Cx, shown: bool) {
@@ -314,8 +316,8 @@ impl Screen for PullScreen {
         s.shown = shown;
         if !shown {
             run_address_place(&mut s.address, cx, s.web.as_ref(), s.run_url.as_deref(), None, 0, false);
-            if let Some(web) = &mut s.web {
-                web.place(None);
+            if let Some(web) = &s.web {
+                web.show(false);
             }
         }
         if shown {
@@ -337,7 +339,7 @@ impl Screen for PullScreen {
             if s.tab == PR_TAB_FILES
                 && let Some(files) = &mut s.files
             {
-                files.load();
+                files.load(cx);
             }
             if s.tab == PR_TAB_CONVERSATION {
                 conv_load(s, cx);
@@ -396,13 +398,12 @@ pub fn pull_detail_new(project: &Project, number: i32, stack: Option<&StackPosit
         catalog: Json::array(),
         ..Default::default()
     };
+    let mut s = s;
+    // The Files changed tab finds itself again inside the screen.
+    let host = TabHost::new(|s| s.as_any_mut().downcast_mut::<PullScreen>().and_then(|p| p.files.as_mut()));
+    s.files = Some(PullFiles::new(project, number, host, ACT_FILES_BASE, TIMER_FILES_PAGE));
     let screen = ScreenRef::new(Some(&format!("pull:{}#{}", project.repo, number)), s);
-    // The Files changed tab reaches its host through the handle, which exists once the screen is wrapped.
-    let host = screen.downgrade();
-    screen.with_as::<PullScreen, _>(|s, cx| {
-        s.files = Some(PullFiles::new(project, number, host, ACT_FILES_BASE, TIMER_FILES_PAGE));
-        review_approvals_init(s, cx);
-    });
+    screen.with_as::<PullScreen, _>(review_approvals_init);
     screen
 }
 

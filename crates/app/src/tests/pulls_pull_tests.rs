@@ -328,8 +328,9 @@ fn pull_tabs_keep_destinations_and_summary() {
     assert!(layout_contains(&base, "Timeline marker"));
     assert!(!layout_contains(&base, "Body marker"));
     select_pull_tab(&base, "Files changed");
-    // Skipped: the Files changed tab's read and its "No files changed" are PullFiles' (TODO(wave3): project), a stand-in
-    // here that reads nothing; the C checks files_calls == 1 after one completion.
+    t.f.pump(1);
+    assert_eq!(n(&t.wire.files_calls), 1);
+    assert!(layout_contains(&base, "No files changed"));
     assert!(!layout_contains(&base, "Timeline marker"));
     select_pull_tab(&base, "Code reviews");
     assert!(layout_contains(&base, "not supported"));

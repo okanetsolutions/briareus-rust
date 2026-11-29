@@ -187,7 +187,7 @@ fn pulls_show(s: &mut PullsScreen, result: &Json, saved: bool) {
     s.pulls = pull_summaries_parse(result.get("pulls"));
     s.issues = issue_summaries_parse(result.get("issues"));
     if let Some(b) = s.board_tab.as_mut() {
-        b.set_pulls(&s.issues, &s.pulls);
+        b.set_pulls(s.issues.clone(), s.pulls.clone());
     }
     // A saved board may be out of date about who has something open, so the server's first answer
     // opens the board again, unless the pickers were touched meanwhile.

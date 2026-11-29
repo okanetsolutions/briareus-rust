@@ -1,7 +1,7 @@
 //! Port of app/screen_pulls_pull_preview.c: the Sessions tab and the Run tab (serving the pull request in an embedded
 //! browser, its log and profiles).
 
-use super::foreign::run_browser_bar;
+use crate::project::run::run_browser_bar;
 use super::internal::*;
 use super::pull_loading::{send, sessions_read};
 use crate::canvas::Canvas;
@@ -15,17 +15,12 @@ use briareus_core::board::{
 };
 use briareus_core::json::{Json, NULL};
 use briareus_core::strutil::utf8_to_wide;
-use std::rc::Rc;
 use windows::Win32::Foundation::{POINT, RECT};
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyMenu, KillTimer, MF_CHECKED, MF_STRING, SetTimer, TPM_LEFTALIGN, TPM_RETURNCMD,
     TPM_TOPALIGN, TrackPopupMenu,
 };
 use windows::core::PCWSTR;
-
-/// C `sessions_forget` (app/screen_projects_sessions.c): the sidebar drops a deleted conversation now rather than at its
-/// next poll. TODO(wave3): home (screens::projects' sessions list); until it lands, the sidebar's next poll drops it.
-fn sessions_forget(_repo: &str, _id: &str) {}
 
 pub(crate) fn set_timer(cx: &Cx, id: usize, ms: u32) {
     if let Some(hwnd) = cx.hwnd() {
@@ -128,7 +123,7 @@ pub(crate) fn delete_run_done(s: &mut PullScreen, cx: &Cx, req: Request) {
             run_forget(s, cx);
         }
         // The sidebar drops the row now instead of at its next poll, and so does this list.
-        sessions_forget(&s.project.repo, &id);
+        crate::screens::projects::sessions_forget(Some(&s.project.repo), &id);
         if let Some(i) = s.runs.iter().position(|r| r.id() == id) {
             s.runs.remove(i);
         }
@@ -179,7 +174,7 @@ pub(crate) fn layout_run(s: &mut PullScreen, cx: &Cx, doc: &mut Doc, w: i32) {
     } else if s.run_url.is_none() {
         s.serve_error.clone()
     } else {
-        s.web.as_ref().and_then(|w| w.error())
+        s.web.as_ref().and_then(|w| w.error()).map(str::to_string)
     };
     let text: Option<String> = if let Some(error) = &error {
         Some(error.clone())
@@ -316,9 +311,9 @@ pub(crate) fn run_changed(cx: &Cx) {
 
 /// What the browser calls when its page or state changes: the tab is laid out again while the screen is on top
 /// (C `screen_pulls_web_changed`).
-pub(crate) fn web_changed(cx: &Cx) -> Rc<dyn Fn()> {
+pub(crate) fn web_changed(cx: &Cx) -> Box<dyn Fn()> {
     let weak = cx.screen().downgrade();
-    Rc::new(move || {
+    Box::new(move || {
         let Some(screen) = weak.upgrade() else { return };
         let Some(pane) = screen.pane() else { return };
         if pane.top().as_ref() == Some(&screen) {

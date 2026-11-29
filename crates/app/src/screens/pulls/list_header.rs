@@ -6,6 +6,7 @@ use super::internal::*;
 use super::list_issues::listed_issues;
 use super::list_view::{review_rows, reviewer};
 use crate::common::{now_seconds, pulls_retry_deadline};
+use crate::project::ProjectTab;
 use crate::screens::{Cx, HeaderButton, HeaderInfo};
 use crate::store;
 use crate::theme::{format_event_time, format_relative};
@@ -124,7 +125,7 @@ fn list_refresh_button(s: &PullsScreen) -> HeaderButton {
 }
 
 /// C `screen_pulls_pulls_header`.
-pub(crate) fn pulls_header(s: &mut PullsScreen, _cx: &Cx, info: &mut HeaderInfo) {
+pub(crate) fn pulls_header(s: &mut PullsScreen, cx: &Cx, info: &mut HeaderInfo) {
     info.title = s.project.title().to_string();
     let mut sub = s.project.repo.clone();
     if s.loaded && s.tab == TAB_REVIEW {
@@ -145,27 +146,27 @@ pub(crate) fn pulls_header(s: &mut PullsScreen, _cx: &Cx, info: &mut HeaderInfo)
     match s.tab {
         TAB_RUN => {
             if let Some(run) = s.run.as_mut() {
-                run.header(info);
+                ProjectTab::header(run, cx, info);
             }
             return;
         }
         TAB_BOARD => {
             if let Some(b) = s.board_tab.as_mut() {
-                b.header(info);
+                ProjectTab::header(b, cx, info);
             }
             info.buttons.push(refresh_button("Read the board from GitHub again"));
             return;
         }
         TAB_FILES => {
             if let Some(f) = s.files.as_mut() {
-                f.header(info);
+                ProjectTab::header(f, cx, info);
             }
             info.buttons.push(refresh_button("Read the tree and the open files again"));
             return;
         }
         TAB_SSH => {
             if let Some(ssh) = s.ssh.as_mut() {
-                ssh.header(info);
+                ssh.header(cx, info);
             }
             info.buttons.push(refresh_button("Read the project's SSH servers again"));
             return;
@@ -176,7 +177,7 @@ pub(crate) fn pulls_header(s: &mut PullsScreen, _cx: &Cx, info: &mut HeaderInfo)
         }
         TAB_FORGE => {
             if let Some(forge) = s.forge.as_mut() {
-                forge.header(info);
+                ProjectTab::header(forge, cx, info);
             }
             info.buttons.push(refresh_button("Read it from Forge again"));
             return;
@@ -193,7 +194,7 @@ pub(crate) fn pulls_header(s: &mut PullsScreen, _cx: &Cx, info: &mut HeaderInfo)
         }
         TAB_SFTP => {
             if let Some(sftp) = s.sftp.as_mut() {
-                sftp.header(info);
+                sftp.header(cx, info);
             }
             info.buttons.push(refresh_button("Read the servers and the folder on show again"));
             return;
