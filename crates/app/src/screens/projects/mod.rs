@@ -185,7 +185,8 @@ impl Screen for ProjectsScreen {
         for (i, p) in self.projects.iter().enumerate() {
             let count = self.counts.get(i).copied().unwrap_or(0);
             let busy = self.busy.get(i).copied().unwrap_or(false);
-            rows::doc_project_row(doc, w, p.title(), count, busy, false, true, px(39), ACT_OPEN_PROJECT, i as isize);
+            rows::doc_project_row(doc, w, p.title(), count, busy, false, true, px(rows::PROJECT_ROW_H), ACT_OPEN_PROJECT, i as isize);
+            doc.space(px(2));
         }
         if self.loaded && self.projects.is_empty() && self.error.is_none() {
             let empty = "No projects yet. Add one in Settings \u{2192} Projects on the web dashboard.";

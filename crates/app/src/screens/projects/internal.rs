@@ -24,16 +24,21 @@ pub const ACT_STATUS: i32 = 908;
 pub const ACT_SSH: i32 = 909;
 
 /// The strip's metrics; WhatsApp, Status and 📊 always, Mail and ⚑ when offered.
-pub(crate) const STRIP_H: i32 = 32;
-pub(crate) const ICON_W: i32 = 26;
-pub(crate) const STRIP_GAP: i32 = 3;
+/// The icon buttons are squares as tall as the strip, narrowing to `ICON_MIN_W` so ＋ New session keeps `NEW_MIN_W`.
+pub(crate) const STRIP_H: i32 = 36;
+pub(crate) const ICON_MIN_W: i32 = 26;
+pub(crate) const NEW_MIN_W: i32 = 120;
+pub(crate) const STRIP_GAP: i32 = 6;
 pub(crate) const STRIP_ICONS: i32 = 3;
+/// The space under the strip, inside the pinned band.
+pub(crate) const STRIP_BELOW: i32 = 12;
 
 /// The player above the foot while a media session is open: Spotify's, or whichever app plays, with ⏮ ⏯ ⏭, and under
-/// them the Windows volume.
-pub(crate) const PLAYER_ROW: i32 = 36;
-pub(crate) const PLAYER_BUTTON: i32 = 26;
-pub(crate) const VOLUME_ROW: i32 = 22;
+/// them the Windows volume. The row holds the 40px art tile.
+pub(crate) const PLAYER_ROW: i32 = 44;
+pub(crate) const PLAYER_ART: i32 = 40;
+pub(crate) const PLAYER_BUTTON: i32 = 30;
+pub(crate) const VOLUME_ROW: i32 = 32;
 pub(crate) const VOLUME_STEP: i32 = 5;
 
 /// The foot's buttons, square.
@@ -113,7 +118,28 @@ pub(crate) use crate::screens::mail_inbox::mail_inbox_offered;
 pub(crate) use crate::screens::mail::mail_settings_offered;
 
 // The player above the foot (app/media.c).
-pub(crate) use crate::media::{MediaCommand, MediaState, media_command, media_set_volume, media_state};
+pub(crate) use crate::media::{MediaCommand, MediaState, media_command, media_set_volume};
+
+#[cfg(test)]
+thread_local! {
+    /// A player state a test shows in place of the watcher's (the screenshots start no media watcher).
+    static TEST_MEDIA: std::cell::RefCell<Option<MediaState>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Shows `state` in this thread's player instead of the watcher's, or the watcher's again with `None`.
+#[cfg(test)]
+pub(crate) fn set_test_media_state(state: Option<MediaState>) {
+    TEST_MEDIA.with(|m| *m.borrow_mut() = state);
+}
+
+/// What the player shows: the watcher's latest state (or, in tests, the one a test set).
+pub(crate) fn media_state() -> MediaState {
+    #[cfg(test)]
+    if let Some(state) = TEST_MEDIA.with(|m| m.borrow().clone()) {
+        return state;
+    }
+    crate::media::media_state()
+}
 
 /// C `updater_label`: the version, and whether a newer release waits (then "↑ v<latest>" in the accent).
 pub(crate) fn updater_label() -> (String, bool) {

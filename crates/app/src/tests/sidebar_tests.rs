@@ -353,14 +353,14 @@ mod scroll {
         let (scroll, width) = (pane.scroll_y(), pane.content_width());
         pane.with_doc(|doc| {
             assert!(doc.pin_last > 0);
-            assert_eq!(doc.pin_bottom, px(56));
+            assert_eq!(doc.pin_bottom, px(58));
             assert_eq!(doc.full_width, width);
             for action in [ACT_NEW, ACT_WHATSAPP, ACT_STATUS, ACT_DASHBOARD, ACT_FINDINGS] {
                 let index = action_item(doc, action, 0);
                 let it = &doc.items[index];
                 assert!(index < doc.pin_last);
                 assert_eq!(it.rc.top - scroll, px(10));
-                assert_eq!(it.rc.bottom - scroll, px(42));
+                assert_eq!(it.rc.bottom - scroll, px(46));
                 assert_eq!(doc.hit((it.rc.left + it.rc.right) / 2, scroll + px(20)), Some(index));
             }
             assert_eq!(doc.items[action_item(doc, ACT_FINDINGS, 0)].rc.right, width);
@@ -480,7 +480,8 @@ mod scroll {
                 resize(&s.pane, width, 400);
                 // SAFETY: reads and messages to the fixture's own windows.
                 unsafe {
-                    let buttons = [ACT_SSH, ACT_SETTINGS, ACT_SIGN_OUT].map(|id| GetDlgItem(Some(hwnd), id).unwrap_or_default());
+                    // Left to right, as they Tab: SSH servers, Sign out, then Settings in the corner.
+                    let buttons = [ACT_SSH, ACT_SIGN_OUT, ACT_SETTINGS].map(|id| GetDlgItem(Some(hwnd), id).unwrap_or_default());
                     let mut previous = RECT::default();
                     for b in buttons {
                         assert!(!b.is_invalid());

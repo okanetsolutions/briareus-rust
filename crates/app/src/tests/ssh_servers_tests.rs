@@ -91,7 +91,7 @@ fn footer_rects(bounds: &RECT) -> FooterRects {
     out
 }
 
-/// C `navigation_gated`: the strip has no SSH item of its own; the foot's ⌨ sits left of ⚙ and ⎋ for an Admin token
+/// C `navigation_gated`: the strip has no SSH item of its own; the foot's ⌨ sits left of ⎋ and ⚙ for an Admin token
 /// and goes for a read token.
 #[test]
 fn ssh_global_navigation_uses_admin_capability_gating() {
@@ -106,8 +106,8 @@ fn ssh_global_navigation_uses_admin_capability_gating() {
     let bounds = RECT { left: 0, top: 0, right: 268, bottom: 80 };
     let footer = footer_rects(&bounds);
     assert!(footer.ssh_rc.right > footer.ssh_rc.left);
-    assert!(footer.ssh_rc.right < footer.settings_rc.left);
-    assert!(footer.settings_rc.right < footer.signout_rc.left);
+    assert!(footer.ssh_rc.right < footer.signout_rc.left);
+    assert!(footer.signout_rc.right < footer.settings_rc.left);
     with_store(|st| st.device.permission = "read".into());
     let mut doc = Doc::new();
     doc.begin(400);

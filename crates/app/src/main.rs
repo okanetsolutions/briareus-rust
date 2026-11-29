@@ -32,6 +32,7 @@ pub mod screens;
 pub mod session_cache;
 pub mod sftp_session;
 pub mod sidebar_footer_controls;
+pub mod sidebar_kit;
 pub mod sleep_mode;
 pub mod ssh_approvals;
 pub mod ssh_query;

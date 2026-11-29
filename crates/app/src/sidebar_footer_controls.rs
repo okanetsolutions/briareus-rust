@@ -1,11 +1,12 @@
 //! Port of app/sidebar_footer_controls.c: the sidebar footer's native buttons (owner-drawn), their commands and keys.
 //!
-//! The footer paints itself (screens/projects.rs) and lays these three buttons over its SSH servers, Settings and Sign
-//! out rectangles, so they take the keyboard focus, Tab between each other and show tooltips. Each button's id is its
+//! The footer paints itself (screens/projects/toolbar.rs) and lays these three buttons over its SSH servers, Sign out and
+//! Settings rectangles, so they take the keyboard focus, Tab between each other and show tooltips. Each button's id is its
 //! action, which `command` hands back for the screen to run.
 
 use crate::canvas::Canvas;
 use crate::screens::projects::{ACT_SETTINGS, ACT_SIGN_OUT, ACT_SSH};
+use crate::sidebar_kit::RADIUS_CONTROL;
 use crate::theme::{FontId, px, theme, theme_apply_control};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{InvalidateRect, PtInRect, ScreenToClient};
@@ -23,13 +24,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{PCWSTR, PWSTR, w};
 
-/// The buttons' actions (their control ids), names and tips, left to right.
-pub const FOOTER_ACTIONS: [i32; 3] = [ACT_SSH, ACT_SETTINGS, ACT_SIGN_OUT];
-const NAMES: [PCWSTR; 3] = [w!("SSH servers"), w!("Settings"), w!("Sign out")];
-const TIPS: [&str; 3] = ["SSH servers (Ctrl+Shift+H)", "Settings", "Sign out"];
+/// The buttons' actions (their control ids), names and tips, left to right: ⚙ Settings last, in the corner.
+pub const FOOTER_ACTIONS: [i32; 3] = [ACT_SSH, ACT_SIGN_OUT, ACT_SETTINGS];
+const NAMES: [PCWSTR; 3] = [w!("SSH servers"), w!("Sign out"), w!("Settings")];
+const TIPS: [&str; 3] = ["SSH servers (Ctrl+Shift+H)", "Sign out", "Settings"];
 /// SignOut in both Segoe Fluent Icons and Segoe MDL2 Assets.
 pub const FOOT_SIGN_OUT_GLYPH: char = '\u{F3B1}';
-const GLYPHS: [char; 3] = ['\u{E756}', '\u{E713}', FOOT_SIGN_OUT_GLYPH];
+/// Settings (the outline gear) in both icon fonts.
+pub const FOOT_SETTINGS_GLYPH: char = '\u{E713}';
+const GLYPHS: [char; 3] = ['\u{E756}', FOOT_SIGN_OUT_GLYPH, FOOT_SETTINGS_GLYPH];
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const BS_OWNERDRAW: u32 = 0x000B;
@@ -138,12 +141,24 @@ impl FooterRects {
         };
         let state = item.itemState.0;
         let focused = state & ODS_FOCUS != 0;
-        let fill = if state & ODS_SELECTED != 0 { t.accent_dim } else { t.raise };
+        let pressed = state & ODS_SELECTED != 0;
         let Some(mut cv) = Canvas::begin_dc(item.hDC, &rc) else { return true };
         let local = RECT { left: 0, top: 0, right: rc.right - rc.left, bottom: rc.bottom - rc.top };
         cv.fill_rect(&local, t.sidebar);
-        cv.fill_round_rect(&local, px(7), fill, if hot || focused { t.accent } else { t.line });
-        cv.draw_glyph(GLYPHS[i], &local, FontId::IconSmall, t.ink);
+        // A ghost: only the muted glyph at rest; the raise plate under the pointer, the pressed accent while held,
+        // and an accent ring with the keyboard focus.
+        if pressed || hot || focused {
+            let fill = if pressed {
+                t.accent_dim
+            } else if hot {
+                t.raise
+            } else {
+                t.sidebar
+            };
+            cv.fill_round_rect(&local, px(RADIUS_CONTROL), fill, if focused { t.accent } else { fill });
+        }
+        let font = if FOOTER_ACTIONS[i] == ACT_SETTINGS { FontId::IconLarge } else { FontId::Icon };
+        cv.draw_glyph(GLYPHS[i], &local, font, if hot || focused || pressed { t.ink } else { t.muted });
         cv.end_dc();
         true
     }
@@ -151,7 +166,7 @@ impl FooterRects {
     /// Makes the buttons on first use and lays them over the painted rectangles, hiding any whose rectangle is empty
     /// (C `screen_projects_footer_controls`).
     pub fn place(&mut self, parent: HWND) {
-        let rects = [self.ssh_rc, self.settings_rc, self.signout_rc];
+        let rects = [self.ssh_rc, self.signout_rc, self.settings_rc];
         // SAFETY: child windows of the pane, destroyed in `destroy`; the subclass removes itself on WM_NCDESTROY.
         unsafe {
             let module = GetModuleHandleW(None).ok().map(Into::into);

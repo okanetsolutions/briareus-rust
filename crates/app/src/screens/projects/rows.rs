@@ -1,14 +1,24 @@
 //! Port of app/screen_projects_rows.c: the project row with its session count and busy dot, the "All projects" back
 //! row, and a conversation's row as the dashboard lists it.
+//!
+//! After the look-and-feel refresh: project rows carry a folder icon and a right-aligned count, the open project an
+//! accent-tinted fill; a conversation is two lines (its dot and semibold title, then a muted "agent · branch · state ·
+//! age"), with hairlines between rows and rounded hover and selection fills (sidebar_kit.rs).
 
 use super::internal::ACT_FOLD_SESSION;
 use crate::canvas::{Canvas, text_width};
 use crate::doc::{Doc, Item, Paint};
-use crate::theme::{DT_LEFT, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DT_END_ELLIPSIS, FontId, format_relative, px, theme};
+use crate::sidebar_kit::{
+    GLYPH_CHEVRON_LEFT, GLYPH_FOLDER, TINT_ROW, TINT_SCOPE, draw_hairline, draw_row_status_dot, paint_row_fill,
+};
+use crate::theme::{DT_END_ELLIPSIS, DT_LEFT, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, FontId, format_relative, px, theme};
 use briareus_core::models::{Session, board_date_parse};
 use windows::Win32::Foundation::RECT;
 
 // MARK: - Projects
+
+/// A project row's height, in the list and as the open project's scope row.
+pub const PROJECT_ROW_H: i32 = 44;
 
 struct ProjectRowData {
     name: String,
@@ -20,30 +30,30 @@ struct ProjectRowData {
 
 fn paint_project_row(d: &ProjectRowData, doc: &Doc, item: &Item, cv: &mut Canvas, rc: &RECT) {
     let t = theme();
-    if doc.item_hovered(item) || d.selected {
-        cv.fill_round_rect(rc, px(8), t.raise, t.raise);
-    }
-    let mut right = rc.right - px(8);
+    paint_row_fill(cv, rc, doc.item_hovered(item), d.selected, TINT_SCOPE);
+    let mut right = rc.right - px(12);
     if d.chevron {
         let mut c = RECT { left: right - px(6), right, ..*rc };
-        cv.draw_text("\u{203A}", &mut c, FontId::Caption2, t.muted, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-        right -= px(6) + px(8);
+        cv.draw_text("\u{203A}", &mut c, FontId::Footnote, t.muted, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+        right -= px(6) + px(10);
     }
     let n = d.count.to_string();
-    let nw = text_width(&n, FontId::Caption);
+    let nw = text_width(&n, FontId::Subheadline);
     let mut cr = RECT { left: right - nw, right, ..*rc };
-    cv.draw_text(&n, &mut cr, FontId::Caption, t.muted, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-    right -= nw + px(8);
+    cv.draw_text(&n, &mut cr, FontId::Subheadline, if d.selected { t.ink } else { t.muted }, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+    right -= nw + px(10);
     if d.busy {
-        cv.draw_status_dot(right - px(4), (rc.top + rc.bottom) / 2, "running");
-        right -= px(7) + px(8);
+        draw_row_status_dot(cv, right - px(4), (rc.top + rc.bottom) / 2, "running");
+        right -= px(8) + px(10);
     }
-    let mut tr = RECT { left: rc.left + px(8), right, ..*rc };
-    cv.draw_text(&d.name, &mut tr, FontId::Subheadline, t.ink, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    let icon = RECT { left: rc.left + px(10), right: rc.left + px(10) + px(22), ..*rc };
+    cv.draw_glyph(GLYPH_FOLDER, &icon, FontId::IconLarge, if d.selected { t.ink } else { t.muted });
+    let mut tr = RECT { left: icon.right + px(10), right, ..*rc };
+    cv.draw_text(&d.name, &mut tr, FontId::Body, t.ink, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 }
 
-/// A project in the list: its name, its conversations' count, a dot while one works, and a chevron when it opens
-/// (C `screen_projects_doc_project_row`).
+/// A project in the list: its folder icon and name, its conversations' count at the right, a dot while one works,
+/// and a chevron when it opens (C `screen_projects_doc_project_row`).
 pub fn doc_project_row(doc: &mut Doc, w: i32, name: &str, count: i32, busy: bool, selected: bool, chevron: bool, h: i32, action: i32, arg: isize) -> usize {
     let d = ProjectRowData { name: name.to_string(), count, busy, selected, chevron };
     let i = doc.custom(0, w, h, Box::new(move |doc, item, cv, rc| paint_project_row(&d, doc, item, cv, rc)), action, arg);
@@ -52,21 +62,26 @@ pub fn doc_project_row(doc: &mut Doc, w: i32, name: &str, count: i32, busy: bool
     i
 }
 
-/// `‹ All projects` (C `screen_projects_paint_back_row`).
+/// The back row's height.
+pub const BACK_ROW_H: i32 = 40;
+
+/// `‹ All projects`: a muted chevron and the label in ink (C `screen_projects_paint_back_row`).
 pub fn paint_back_row(doc: &Doc, item: &Item, cv: &mut Canvas, rc: &RECT) {
     let t = theme();
     let hovered = doc.item_hovered(item);
-    if hovered {
-        cv.fill_round_rect(rc, px(8), t.raise, t.raise);
-    }
-    let c = if hovered { t.ink } else { t.muted };
-    let mut a = RECT { left: rc.left + px(8), right: rc.left + px(8) + px(8), ..*rc };
-    cv.draw_text("\u{2039}", &mut a, FontId::Footnote, c, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-    let mut tr = RECT { left: a.right + px(6), ..*rc };
-    cv.draw_text("All projects", &mut tr, FontId::Caption, c, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    paint_row_fill(cv, rc, hovered, false, 0.0);
+    let a = RECT { left: rc.left + px(10), right: rc.left + px(10) + px(22), ..*rc };
+    cv.draw_glyph(GLYPH_CHEVRON_LEFT, &a, FontId::Icon, if hovered { t.ink } else { t.muted });
+    let mut tr = RECT { left: a.right + px(10), ..*rc };
+    cv.draw_text("All projects", &mut tr, FontId::Body, t.ink, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 }
 
 // MARK: - Conversations
+
+/// A conversation row's metrics: the padding above and below, and its two lines.
+const SESSION_PAD: i32 = 9;
+const SESSION_LINE1: i32 = 22;
+const SESSION_LINE2: i32 = 19;
 
 /// A conversation as the dashboard lists it: its mark, title, and a line of provider, branch, state and age.
 struct SessionRowData {
@@ -92,44 +107,19 @@ impl SessionRowData {
             &self.branch
         }
     }
-}
 
-fn chip_w(text: &str) -> i32 {
-    px(5) * 2 + text_width(text, FontId::Caption2) + 2
-}
-
-/// Lays the metadata chips out at `width`, wrapping as `flex-wrap` does; returns the height and the rectangles
-/// (relative to the line's origin; empty for a part left out).
-fn meta_layout(d: &SessionRowData, width: i32) -> (i32, [RECT; 4]) {
-    // provider chip, branch chip (at most 45% wide), state, age; `gap-2` between them, 20px lines.
-    let (lh, gap) = (px(20), px(8));
-    let (mut x, mut y) = (0, 0);
-    let branch = d.branch_text();
-    let mut widths = [
-        chip_w(&d.provider),
-        if branch.is_empty() { 0 } else { chip_w(branch) },
-        text_width(&d.state, FontId::Caption),
-        text_width(&d.ago, FontId::Caption),
-    ];
-    if widths[1] > width * 45 / 100 {
-        widths[1] = width * 45 / 100;
+    /// The second line: "agent · branch · State · age", leaving out what is unknown. The age drops its " ago", as
+    /// the mockup's "2m" does, so it survives the narrow sidebar's ellipsis more often.
+    fn subtitle(&self) -> String {
+        let mut chars = self.state.chars();
+        let state = chars.next().map(|c| c.to_uppercase().chain(chars).collect::<String>()).unwrap_or_default();
+        let age = self.ago.strip_suffix(" ago").unwrap_or(&self.ago);
+        [self.provider.as_str(), self.branch_text(), state.as_str(), age]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" \u{00B7} ")
     }
-    let mut rects = [RECT::default(); 4];
-    for i in 0..4 {
-        if widths[i] == 0 {
-            continue;
-        }
-        // The state and its age wrap as one, so "waiting" never sits a line above "11h ago".
-        let need = widths[i] + if i == 2 && widths[3] != 0 { gap + widths[3] } else { 0 };
-        let joined = i == 3 && rects[2].right > rects[2].left;
-        if x > 0 && !joined && x + need > width {
-            x = 0;
-            y += lh;
-        }
-        rects[i] = RECT { left: x, top: y, right: x + widths[i], bottom: y + lh };
-        x += widths[i] + gap;
-    }
-    (y + lh, rects)
 }
 
 /// GitHub's pull request mark, drawn in 13px: a branch with a commit at each end and the merge ring beside it.
@@ -148,13 +138,12 @@ fn draw_pr_mark(cv: &mut Canvas, x: i32, y: i32, color: u32) {
 
 fn paint_session_row(d: &SessionRowData, doc: &Doc, item: &Item, cv: &mut Canvas, rc: &RECT) {
     let t = theme();
-    let hovered = doc.item_hovered(item);
-    if hovered || d.lit {
-        cv.fill_round_rect(rc, px(8), t.raise, t.raise);
-    }
-    let (mut x, top) = (rc.left + px(8), rc.top + px(7));
+    let filled = paint_row_fill(cv, rc, doc.item_hovered(item), d.lit, TINT_ROW);
+    let (mut x, top) = (rc.left + px(8), rc.top + px(SESSION_PAD));
+    let line_h = px(SESSION_LINE1);
     if d.select_mode {
-        let bx = RECT { left: x, top: top + px(4), right: x + px(13), bottom: top + px(4) + px(13) };
+        let by = top + (line_h - px(13)) / 2;
+        let bx = RECT { left: x, top: by, right: x + px(13), bottom: by + px(13) };
         let (fill, border) = if d.picked { (t.accent, t.accent) } else { (t.field, t.line_strong) };
         cv.fill_round_rect(&bx, px(2), fill, border);
         if d.picked {
@@ -164,7 +153,7 @@ fn paint_session_row(d: &SessionRowData, doc: &Doc, item: &Item, cv: &mut Canvas
     }
     // A worker's indent, then the fold gutter and the gap after it.
     x += d.indent + px(8) + px(8);
-    let (right, line_h) = (rc.right - px(8), px(23));
+    let right = rc.right - px(10);
     // Line one: the mark and the title.
     let mark_w = if let Some(pr) = &d.pr_state {
         let c = match pr.as_str() {
@@ -176,29 +165,17 @@ fn paint_session_row(d: &SessionRowData, doc: &Doc, item: &Item, cv: &mut Canvas
         draw_pr_mark(cv, x, top + (line_h - px(13)) / 2, c);
         px(13)
     } else {
-        cv.draw_status_dot(x + px(3), top + line_h / 2, &d.state);
-        px(7)
+        draw_row_status_dot(cv, x + px(4), top + line_h / 2, &d.state);
+        px(8)
     };
-    let mut l1 = RECT { left: x + mark_w + px(7), top, right, bottom: top + line_h };
-    cv.draw_text(&d.title, &mut l1, FontId::Subheadline, t.ink, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-    // Line two: the chips, wrapped as they were measured.
-    let (_, rects) = meta_layout(d, right - x);
-    let my = top + line_h + px(2);
-    let texts = [d.provider.as_str(), d.branch_text(), d.state.as_str(), d.ago.as_str()];
-    for i in 0..4 {
-        let r0 = rects[i];
-        if r0.right <= r0.left {
-            continue;
-        }
-        let mut r = RECT { left: x + r0.left, top: my + r0.top, right: x + r0.right, bottom: my + r0.bottom };
-        if i < 2 {
-            let chip = RECT { top: r.top + px(1), bottom: r.bottom - px(1), ..r };
-            cv.fill_round_rect(&chip, px(4), if hovered || d.lit { t.raise } else { t.sidebar }, t.line);
-            let mut tr = RECT { left: chip.left + px(5), right: chip.right - px(5) + 2, ..chip };
-            cv.draw_text(texts[i], &mut tr, FontId::Caption2, t.muted, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-        } else {
-            cv.draw_text(texts[i], &mut r, FontId::Caption, t.muted, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        }
+    let text_left = x + mark_w + px(9);
+    let mut l1 = RECT { left: text_left, top, right, bottom: top + line_h };
+    cv.draw_text(&d.title, &mut l1, FontId::BodySemibold, t.ink, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    // Line two: the muted metadata, on one line.
+    let mut l2 = RECT { left: text_left, top: top + line_h, right, bottom: top + line_h + px(SESSION_LINE2) };
+    cv.draw_text(&d.subtitle(), &mut l2, FontId::Footnote, t.muted, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    if !filled {
+        draw_hairline(cv, text_left, right, rc.bottom - 1);
     }
 }
 
@@ -236,16 +213,15 @@ pub fn doc_dashboard_session_row(doc: &mut Doc, w: i32, s: &Session, lit: bool, 
         indent: depth.min(4) * px(14),
     };
     let gutter = px(8) + if select_mode { px(13) + px(8) } else { 0 } + d.indent;
-    let x = gutter + px(16);
-    let (meta_h, _) = meta_layout(&d, w - x - px(8));
-    let h = px(7) + px(23) + px(2) + meta_h + px(7);
+    let h = px(SESSION_PAD) * 2 + px(SESSION_LINE1) + px(SESSION_LINE2);
     let top = doc.y;
     let title = d.title.clone();
     let i = doc.custom(0, w, h, Box::new(move |doc, item, cv, rc| paint_session_row(&d, doc, item, cv, rc)), action, arg);
     doc.items[i].text = Some(title);
     let Some(folded) = fold else { return };
     // Over the row's gutter, beside its title line, so it takes the click before the row does.
-    let rc = RECT { left: gutter, top: top + px(7), right: gutter + px(16), bottom: top + px(7) + px(23) };
+    let line1 = top + px(SESSION_PAD);
+    let rc = RECT { left: gutter, top: line1, right: gutter + px(16), bottom: line1 + px(SESSION_LINE1) };
     let paint = move |doc: &Doc, item: &Item, cv: &mut Canvas, rc: &RECT| {
         let t = theme();
         let color = if doc.item_hovered(item) { t.ink } else { t.muted };

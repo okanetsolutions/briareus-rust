@@ -2,7 +2,7 @@
 //! under it and foldable, with ☑ Select and the bulk Close and Delete (bulk.rs).
 
 use super::internal::*;
-use super::rows::{doc_dashboard_session_row, doc_project_row, paint_back_row};
+use super::rows::{BACK_ROW_H, PROJECT_ROW_H, doc_dashboard_session_row, doc_project_row, paint_back_row};
 use super::toolbar::{player_drag, player_press, player_wheel, sidebar_common_action, sidebar_top};
 use super::{cache, projects_list, recount_findings};
 use crate::app;
@@ -228,12 +228,12 @@ impl Screen for SessionsScreen {
         let selected = self.selected_id(cx);
         sidebar_top(doc, selected.as_deref());
         // `‹ All projects`, the current scope, then its conversations.
-        let back = doc.custom(0, w, px(30), Box::new(paint_back_row), ACT_BACK, 0);
+        let back = doc.custom(0, w, px(BACK_ROW_H), Box::new(paint_back_row), ACT_BACK, 0);
         doc.items[back].text = Some("All projects".to_string());
         doc.space(px(2));
         let board_id = format!("pulls:{}", self.project.repo);
-        doc_project_row(doc, w, self.project.title(), self.sessions.len() as i32, false, selected.as_deref() == Some(board_id.as_str()), false, px(35), ACT_BOARD, 0);
-        doc.space(px(4));
+        doc_project_row(doc, w, self.project.title(), self.sessions.len() as i32, false, selected.as_deref() == Some(board_id.as_str()), false, px(PROJECT_ROW_H), ACT_BOARD, 0);
+        doc.space(px(6));
         if let Some(error) = &self.error {
             doc.notice(px(8), w - px(16), error);
             doc.space(px(8));

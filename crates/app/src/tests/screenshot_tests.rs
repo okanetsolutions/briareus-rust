@@ -493,3 +493,30 @@ fn screenshot_conversation() {
         shot.open_session(4);
     });
 }
+
+#[test]
+#[ignore = "screenshot: run with --ignored"]
+fn screenshot_sidebar_media() {
+    use crate::media::MediaState;
+    use crate::screens::projects::internal::set_test_media_state;
+    // The harness starts no media watcher: the player shows a made-up track at 35%.
+    set_test_media_state(Some(MediaState {
+        available: true,
+        playing: true,
+        can_previous: true,
+        can_toggle: true,
+        can_next: true,
+        has_volume: true,
+        volume: 0.35,
+        title: "Golden Hour".to_string(),
+        artist: "Kyo Matsuo".to_string(),
+        ..Default::default()
+    }));
+    for (name, mode) in [("sidebar-media-dark", Mode::Dark), ("sidebar-media-light", Mode::Light)] {
+        shoot(name, mode, |shot| {
+            shot.open_project("okanet/okacore");
+            shot.open_board();
+        });
+    }
+    set_test_media_state(None);
+}

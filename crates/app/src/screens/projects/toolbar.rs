@@ -8,7 +8,8 @@ use crate::canvas::{Canvas, text_width};
 use crate::doc::{Doc, Item, Paint};
 use crate::pane::Pane;
 use crate::screens;
-use crate::sidebar_footer_controls::{FOOT_SIGN_OUT_GLYPH, FooterRects};
+use crate::sidebar_footer_controls::{FOOT_SETTINGS_GLYPH, FOOT_SIGN_OUT_GLYPH, FooterRects};
+use crate::sidebar_kit::{draw_hairline, paint_accent_pill, paint_icon_button_plate, paint_slider};
 use crate::ssh_approvals;
 use crate::store;
 use crate::theme::{
@@ -65,32 +66,27 @@ fn paint_mail_mark(cv: &mut Canvas, rc: &RECT) {
 fn paint_strip(d: &StripData, doc: &Doc, item: &Item, cv: &mut Canvas, rc: &RECT) {
     let t = theme();
     let hovered = doc.item_hovered(item);
-    let border = if d.active {
-        t.accent
-    } else if hovered {
-        t.accent_dim
-    } else {
-        t.line
-    };
-    cv.fill_round_rect(rc, px(8), t.raise, border);
+    if d.wide {
+        // ＋ New session: the accent pill.
+        paint_accent_pill(cv, rc, &d.text, hovered);
+        return;
+    }
+    paint_icon_button_plate(cv, rc, d.active, hovered);
     match d.mark {
         StripMark::WhatsApp => paint_whatsapp_mark(cv, rc),
         StripMark::Mail => paint_mail_mark(cv, rc),
-        StripMark::None if d.wide => {
-            let mut r = RECT { left: rc.left + px(6), right: rc.right - px(6), ..*rc };
-            cv.draw_text(&d.text, &mut r, FontId::Footnote, t.ink, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-        }
         StripMark::None => {
             let mut r = *rc;
-            cv.draw_text(&d.text, &mut r, FontId::Emoji, if d.active { t.accent } else { t.ink }, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            cv.draw_text(&d.text, &mut r, FontId::EmojiLarge, if d.active { t.accent } else { t.ink }, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         }
     }
     if d.badge > 0 {
         // `absolute -right-1.5 -top-1.5 min-w-4 rounded-full bg-accent px-1 text-[10px] font-semibold leading-4`
         let n = d.badge.to_string();
         let tw = (text_width(&n, FontId::TinySemibold) + px(8)).max(px(16));
-        let mut b = RECT { left: rc.right + px(6) - tw, top: rc.top - px(6), right: rc.right + px(6), bottom: rc.top - px(6) + px(16) };
-        cv.fill_round_rect(&b, px(8), t.accent, t.accent);
+        let mut b = RECT { left: rc.right + px(5) - tw, top: rc.top - px(5), right: rc.right + px(5), bottom: rc.top - px(5) + px(16) };
+        // Ringed in the sidebar's colour, so it stands off the plate it overlaps.
+        cv.fill_round_rect(&b, px(8), t.accent, t.sidebar);
         cv.draw_text(&n, &mut b, FontId::TinySemibold, t.on_accent, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     }
 }
@@ -112,11 +108,13 @@ fn strip_button(doc: &mut Doc, rc: &RECT, data: StripData, action: i32, tip: Opt
 pub fn sidebar_top(doc: &mut Doc, selected: Option<&str>) {
     let w = doc.full_width;
     doc.space(px(10));
-    let (y, h, iw, gap) = (doc.y, px(STRIP_H), px(ICON_W), px(STRIP_GAP));
+    let (y, h, gap) = (doc.y, px(STRIP_H), px(STRIP_GAP));
     let mail = mail_inbox_offered() || mail_settings_offered();
     // ⚑ Findings holds only SSH approvals: without them it could show nothing.
     let findings = ssh_approvals::offered();
     let icons = STRIP_ICONS + i32::from(mail) + i32::from(findings);
+    // Squares as tall as the strip, narrowing (down to ICON_MIN_W) before ＋ New session gets too narrow for its label.
+    let iw = ((w - px(NEW_MIN_W) - gap * icons) / icons).clamp(px(ICON_MIN_W), h);
     let icons_w = iw * icons + gap * (icons - 1);
     let is = |id: &str| selected == Some(id);
     let button = |text: &str, wide: bool, badge: usize, active: bool, mark: StripMark| StripData {
@@ -145,7 +143,7 @@ pub fn sidebar_top(doc: &mut Doc, selected: Option<&str>) {
         strip_button(doc, &at(x), button("\u{2691}", false, waiting(), is("findings"), StripMark::None), ACT_FINDINGS, None);
     }
     doc.y = y + h;
-    doc.space(px(14));
+    doc.space(px(STRIP_BELOW));
     let (last, bottom) = (doc.items.len(), doc.y);
     doc.pin(last, bottom);
 }
@@ -155,7 +153,7 @@ fn player_height() -> i32 {
     if !st.available {
         return 0;
     }
-    px(6) + 1 + px(8) + px(PLAYER_ROW) + if st.has_volume { px(VOLUME_ROW) } else { 0 } + px(2)
+    px(6) + 1 + px(10) + px(PLAYER_ROW) + if st.has_volume { px(VOLUME_ROW) } else { 0 } + px(2)
 }
 
 /// The speaker for a level: crossed out when muted, then with one to three waves.
@@ -172,42 +170,34 @@ fn volume_glyph(st: &MediaState) -> char {
     }
 }
 
+/// The volume row under the player: the speaker (mute) under the art tile, the accent slider with its round thumb,
+/// and the level in percent at the right.
 fn volume_paint(cv: &mut Canvas, st: &MediaState, left: i32, right: i32, y: i32, out: &mut FooterRects) {
     let t = theme();
-    let (h, cy) = (px(VOLUME_ROW), y + px(VOLUME_ROW) / 2);
-    let m = RECT { left: left - px(4), top: y, right: left + px(20), bottom: y + h };
-    cv.draw_glyph(volume_glyph(st), &m, FontId::IconSmall, if st.muted { t.muted } else { t.ink });
+    let h = px(VOLUME_ROW);
+    let m = RECT { left, top: y, right: left + px(PLAYER_ART), bottom: y + h };
+    cv.draw_glyph(volume_glyph(st), &m, FontId::IconLarge, if st.muted { t.muted } else { t.ink });
     out.mute_rc = m;
-    // The level in percent at the right, under ⏭; the track between the speaker and it, aligned with the title.
     let pct = format!("{}%", (st.volume * 100.0 + 0.5) as i32);
-    let mut tr_rc = RECT { left: right - px(36), top: y, right: right - px(4), bottom: y + h };
-    cv.draw_text(&pct, &mut tr_rc, FontId::Caption2, t.muted, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-    let (tl, tr, th, knob) = (left + px(24), right - px(36) - px(8), px(4), px(6));
+    let pw = px(40);
+    let mut tr_rc = RECT { left: right - pw, top: y, right, bottom: y + h };
+    cv.draw_text(&pct, &mut tr_rc, FontId::Footnote, t.muted, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+    let knob = px(7);
+    let (tl, tr) = (m.right + px(4) + knob, right - pw - px(6) - knob);
     if tr - tl < px(24) {
         out.volume_rc = RECT::default();
         return;
     }
-    let fx = tl + ((tr - tl) as f32 * st.volume + 0.5) as i32;
-    let track = RECT { left: tl, top: cy - th / 2, right: tr, bottom: cy - th / 2 + th };
-    let done = RECT { right: fx, ..track };
-    cv.fill_round_rect(&track, th / 2, t.line, t.line);
-    let level = if st.muted {
-        blend(t.muted, t.sidebar, 0.6)
-    } else if st.spotify {
-        rgb(0x1D, 0xB9, 0x54)
-    } else {
-        t.accent
-    };
-    if done.right > done.left {
-        cv.fill_round_rect(&done, th / 2, level, level);
-    }
-    cv.fill_circle(fx, cy, knob, if st.muted { t.muted } else { t.ink });
+    let (level, thumb) = if st.muted { (blend(t.muted, t.sidebar, 0.6), t.muted) } else { (t.accent, t.accent) };
+    paint_slider(cv, &RECT { left: tl, top: y, right: tr, bottom: y + h }, st.volume, level, thumb);
     out.track_left = tl;
     out.track_right = tr;
     out.volume_rc = RECT { left: tl - knob, top: y, right: tr + knob, bottom: y + h };
 }
 
-/// Paints the player when a media session is open; returns where the foot goes on.
+/// Paints the player when a media session is open; returns where the foot goes on. A media card: the art tile (the
+/// session gives no artwork, so a note on the raise colour, Spotify's green on its own session), the title over the
+/// artist, and ⏮ ⏯ ⏭ at the right; the volume row under it.
 fn player_paint(cv: &mut Canvas, rc: &RECT, out: &mut FooterRects) -> i32 {
     out.previous_rc = RECT::default();
     out.toggle_rc = RECT::default();
@@ -221,29 +211,27 @@ fn player_paint(cv: &mut Canvas, rc: &RECT, out: &mut FooterRects) -> i32 {
     }
     let t = theme();
     let mut y = rc.top + px(6);
-    cv.draw_line(rc.left + px(10), y, rc.right - px(10), y, t.line);
-    y += 1 + px(8);
-    let (left, right, h, bw) = (rc.left + px(16), rc.right - px(10), px(PLAYER_ROW), px(PLAYER_BUTTON));
-    // Spotify's green on its own session, the muted note on another app's.
-    let note = RECT { left, top: y, right: left + px(16), bottom: y + h };
-    cv.draw_glyph('\u{E8D6}', &note, FontId::Icon, if st.spotify { rgb(0x1D, 0xB9, 0x54) } else { t.muted });
+    draw_hairline(cv, rc.left + px(10), rc.right - px(10), y);
+    y += 1 + px(10);
+    let (left, right, h, bw) = (rc.left + px(14), rc.right - px(12), px(PLAYER_ROW), px(PLAYER_BUTTON));
+    let art_top = y + (h - px(PLAYER_ART)) / 2;
+    let art = RECT { left, top: art_top, right: left + px(PLAYER_ART), bottom: art_top + px(PLAYER_ART) };
+    cv.fill_round_rect(&art, px(6), t.raise, t.raise);
+    cv.draw_glyph('\u{E8D6}', &art, FontId::IconLarge, if st.spotify { rgb(0x1D, 0xB9, 0x54) } else { t.accent });
     let glyphs = ['\u{E892}', if st.playing { '\u{E769}' } else { '\u{E768}' }, '\u{E893}'];
     let enabled = [st.can_previous, st.can_toggle, st.can_next];
     let mut buttons = [RECT::default(); 3];
     for i in 0..3 {
         let k = i as i32;
         let b = RECT { left: right - (3 - k) * bw, top: y + (h - bw) / 2, right: right - (2 - k) * bw, bottom: y + (h - bw) / 2 + bw };
-        if i == 1 && enabled[i] {
-            cv.fill_round_rect(&b, bw / 2, t.raise, t.line);
-        }
-        let font = if i == 1 { FontId::Icon } else { FontId::IconSmall };
+        let font = if i == 1 { FontId::IconLarge } else { FontId::Icon };
         cv.draw_glyph(glyphs[i], &b, font, if enabled[i] { t.ink } else { blend(t.muted, t.sidebar, 0.5) });
         buttons[i] = if enabled[i] { b } else { RECT::default() };
     }
     out.previous_rc = buttons[0];
     out.toggle_rc = buttons[1];
     out.next_rc = buttons[2];
-    let (tl, tr) = (note.right + px(8), right - 3 * bw - px(6));
+    let (tl, tr) = (art.right + px(10), right - 3 * bw - px(6));
     let title = if !st.title.is_empty() {
         st.title.as_str()
     } else if st.spotify {
@@ -251,11 +239,12 @@ fn player_paint(cv: &mut Canvas, rc: &RECT, out: &mut FooterRects) -> i32 {
     } else {
         "Nothing playing"
     };
-    let mut tt = RECT { left: tl, top: y + px(1), right: tr, bottom: y + px(19) };
-    let mut a = RECT { left: tl, top: y + px(19), right: tr, bottom: y + h - px(1) };
-    cv.draw_text(title, &mut tt, FontId::CaptionSemibold, t.ink, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    let mid = y + h / 2;
+    let mut tt = RECT { left: tl, top: mid - px(20), right: tr, bottom: mid };
+    let mut a = RECT { left: tl, top: mid, right: tr, bottom: mid + px(19) };
+    cv.draw_text(title, &mut tt, FontId::SubheadlineSemibold, t.ink, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     if !st.artist.is_empty() {
-        cv.draw_text(&st.artist, &mut a, FontId::Caption2, t.muted, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        cv.draw_text(&st.artist, &mut a, FontId::Footnote, t.muted, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     }
     let mut bottom = y + h;
     if st.has_volume {
@@ -335,12 +324,15 @@ pub fn sidebar_footer_height(width: i32) -> i32 {
     (if width < px(250) { px(22) } else { 0 }) + player_height() + px(6) + 1 + px(8) + px(FOOT_BUTTON) + px(8)
 }
 
-/// Paints the foot and records where its parts are (C `screen_projects_sidebar_footer_paint`).
+/// Paints the foot and records where its parts are (C `screen_projects_sidebar_footer_paint`): ☑ Select and the
+/// version at the left, then the SSH servers and Sign out buttons, and ⚙ Settings alone in the bottom-right corner.
+/// The buttons are ghosts (a muted glyph, no plate) until hovered or focused; the native buttons laid over these
+/// rectangles draw that (sidebar_footer_controls.rs), and this underlay matches them.
 pub fn sidebar_footer_paint(cv: &mut Canvas, rc: &RECT, out: &mut FooterRects, select_on: bool) {
     let t = theme();
     cv.fill_rect(rc, t.sidebar);
     let top = player_paint(cv, rc, out) + px(6);
-    cv.draw_line(rc.left + px(10), top, rc.right - px(10), top, t.line);
+    draw_hairline(cv, rc.left + px(10), rc.right - px(10), top);
     let mut y = top + 1 + px(8);
     let h = px(FOOT_BUTTON);
     let stacked = rc.right - rc.left < px(250);
@@ -352,10 +344,10 @@ pub fn sidebar_footer_paint(cv: &mut Canvas, rc: &RECT, out: &mut FooterRects, s
     let sel = "\u{2611} Select";
     let sw = text_width(sel, FontId::Footnote);
     let vw = text_width(&version, FontId::Caption2);
-    let c = RECT { left: right - h, top: y, right, bottom: y + h };
-    let g = RECT { left: c.left - px(6) - h, top: y, right: c.left - px(6), bottom: y + h };
-    let ssh = if project_ssh_offered() { RECT { left: g.left - px(6) - h, top: y, right: g.left - px(6), bottom: y + h } } else { RECT::default() };
-    let buttons_left = if is_empty(&ssh) { g.left } else { ssh.left };
+    let g = RECT { left: right - h, top: y, right, bottom: y + h };
+    let c = RECT { left: g.left - px(4) - h, top: y, right: g.left - px(4), bottom: y + h };
+    let ssh = if project_ssh_offered() { RECT { left: c.left - px(4) - h, top: y, right: c.left - px(4), bottom: y + h } } else { RECT::default() };
+    let buttons_left = if is_empty(&ssh) { c.left } else { ssh.left };
     let mut a = RECT { left, top: y, right: left + sw, bottom: y + h };
     // The version sits between ☑ Select and the buttons, and gives way when the sidebar is too narrow for it.
     let mid = (a.right + buttons_left) / 2;
@@ -370,11 +362,8 @@ pub fn sidebar_footer_paint(cv: &mut Canvas, rc: &RECT, out: &mut FooterRects, s
         cv.draw_text(&version, &mut v, FontId::Caption2, if update { t.accent } else { t.tertiary }, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         out.version_rc = RECT { left: laid.left - px(4), right: laid.right + px(4), ..laid };
     }
-    let mut gear = g;
-    cv.fill_round_rect(&g, px(7), t.raise, t.line);
-    cv.draw_text("\u{2699}", &mut gear, FontId::Emoji, t.ink, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-    cv.fill_round_rect(&c, px(7), t.raise, t.line);
-    cv.draw_glyph(FOOT_SIGN_OUT_GLYPH, &c, FontId::IconSmall, t.ink);
+    cv.draw_glyph(FOOT_SETTINGS_GLYPH, &g, FontId::IconLarge, t.muted);
+    cv.draw_glyph(FOOT_SIGN_OUT_GLYPH, &c, FontId::Icon, t.muted);
     a.left -= px(4);
     a.right += px(4);
     out.select_rc = a;
