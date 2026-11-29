@@ -21,21 +21,27 @@ defaults to the C's NULL slot. Callbacks get `&mut self` and `cx: &Cx`:
   returns. `downgrade()` gives a `WeakScreen`.
 - Re-entrancy: a callback may navigate away from its own screen. Removal never frees a running screen, and `destroy`
   is deferred until the callback returns.
-- Registry: `ScreenKind` lists every C family. `screens::open(kind)` opens one, and `placeholder(kind, id)` draws the
-  kind's name. Each `screens/<kind>.rs` currently exposes `pub fn new() -> ScreenRef` returning a placeholder.
-  `placeholder_screen_new()` is the empty detail (id "placeholder"). Pairing and a thin Projects sidebar are real.
+- `set_id(id)` renames a screen once a form's new row is saved (C `free(s->base.id); s->base.id = ..`): `has_id` and
+  `current_id` follow it, `id()` keeps the id it was made with.
+- Registry: `ScreenKind` lists every C family. `screens::open(kind)` opens one through its argument-free constructor
+  (a form with no row and no defaults). Kinds whose C constructor needs a session, project or URL open as
+  `placeholder(kind, id)` there and are made with their own `new(..)`. `placeholder_screen_new()` is the empty detail
+  (id "placeholder").
 
-## Adding or porting a screen
-1. In `screens/<kind>.rs`, replace the placeholder with the type and its `impl Screen`. Give `new` the C
-   constructor's arguments, then update the callers (`screens::open`, `app.rs`, other screens). Split large families
-   into private submodules (`screens/pulls/list.rs`) the way the C splits them into `*_internal.h` parts.
+## Adding a screen
+1. In `screens/<kind>.rs`, write the type and its `impl Screen`. Give `new` the C constructor's arguments, and call it
+   from `screens::open` when it takes none. Split large families into private submodules (`screens/pulls/list.rs`)
+   the way the C splits them into `*_internal.h` parts.
 2. Store pending requests as `store::Slot` fields (`Option<RequestHandle>`). Dropping a handle cancels its request, so
    dropping the screen cancels everything it had pending.
 3. Open pages with `app::show_detail`, `push_detail`, `push_from(cx.screen(), ..)` or `set_overlay`. Use
    `app::confirm`, `choose` and `alert` for questions, and `dialogs::*` for text input.
 4. Use action numbers from 1000 up; doc.rs reserves 1..3. Header buttons and items share that action space.
-5. Domain parsing belongs in core: call `briareus_core::<module>` directly. Mark calls into unported app modules
-   with `// TODO(port): app::<module>`.
+5. Domain parsing belongs in core: call `briareus_core::<module>` directly. Call other families through their own
+   entry points (`screens::pulls::pull_detail_new`, `screens::settings::settings_select_id`, ..), never a stand-in.
+6. A saved-prompt library: `saved_prompts::PromptPicker::new(screen, as_owner, ..)` for a composer screen that
+   implements `PromptOwner`, or `PromptPicker::dialog_new(window, reach, ..)` for a modal dialog, whose `Reach`
+   runs the picker's completions with the dialog's state (see `dialogs::dialog_action_input`).
 
 ## Doc (`doc.rs`): layout once per width, paint, hit-test
 `layout(cx, doc)` receives a doc already begun at the content width (`doc.width`). Items are stacked at the cursor
@@ -70,7 +76,8 @@ down. While a screen is on top it receives `visible(true)`, and `visible(false)`
 (`layout_now()` forces it). `header_changed()` is safe to call from the screen's own callbacks. `place(cx, content,
 scroll_y)` positions child controls, using `pane.place_clipped` and `pane::pane_place_control`. `app.rs` (main.c)
 owns the main window and its panes: pairing, sidebar, detail, panel, browser and overlay. On `WM_APP_STORE_CHANGED`
-it shows the pairing screen, or projects plus the placeholder. `detached.rs` moves `detachable` screens into windows
+it shows the pairing screen, or projects plus the placeholder; it starts and stops `media` and repaints the sidebar's
+foot on `WM_APP_MEDIA_CHANGED`. `detached.rs` moves `detachable` screens into windows
 of their own (`detached::open/find/raise/close`). `app::push_from` keeps links inside such a window.
 
 ## Store and requests (`store.rs`)
@@ -109,3 +116,13 @@ testing::modal_answer(&s, ACT_DELETE, 0, IDOK, None); // runs the action and ans
 `f.set_permission("read")`, `f.entered()`/`f.resume()` (hold a request in flight) and `f.wrap_transport(..)` (answers
 per URL) cover the rest. For native footer controls, push the screen (`pane.set_root(Some(s))`) and paint the pane
 (`RedrawWindow` with `RDW_UPDATENOW`).
+
+The test process is headless: a CRT initializer makes a desktop of its own and a TLS callback moves every new thread
+onto it before it has a window (`testing::headless()`; `BRIAREUS_TEST_DESKTOP=0` turns it off). Windows, dialogs and
+message boxes there are real (visible, painted, answered by `modal_answer`) but never reach the user's screen or
+foreground. Use `app::bring_forward` rather than `SetForegroundWindow` (tests skip it) and `app::quiet_style` for a
+message box's style (tests drop its icon and sound). Code reading the real pointer takes it through a hook tests
+replace (`sleep_mode::Hooks::cursor`), since the tests' desktop has none.
+
+State that outlives a test thread is shared by every test, and Credential Manager by every test process of the user:
+name what a test saves there with `testing::unique_origin(tag)`, and give a disk cache a directory of its own.
