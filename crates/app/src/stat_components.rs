@@ -7,7 +7,7 @@ use crate::canvas::Canvas;
 use crate::doc::Doc;
 use crate::theme::{Color, DT_END_ELLIPSIS, DT_LEFT, DT_RIGHT, DT_SINGLELINE, DT_WORDBREAK, FontId, px, rgb_hex, theme};
 use crate::tokens::chart_series_color;
-use crate::wire::stats::{StatNumber, StatTile, StatTone, StatsSeries, stats_axis, stats_time, stats_tone};
+use briareus_core::stats::{StatNumber, StatTile, StatTone, StatsSeries, stats_axis, stats_time, stats_tone};
 use windows::Win32::Foundation::RECT;
 
 fn tone_color(fraction: StatNumber) -> Color {
@@ -41,7 +41,7 @@ fn paint_series(s: &StatsSeries, cv: &mut Canvas, rc: &RECT) {
     for i in 0..=3 {
         let y = bottom - (bottom - top) * i / 3;
         cv.draw_line(left, y, right, y, t.line);
-        let label = stats_axis(s.unit, StatNumber::some(maximum * (i as f64 / 3.0)));
+        let label = stats_axis(s.unit, StatNumber::known(maximum * (i as f64 / 3.0)));
         let mut text = RECT { left: rc.left, top: y - px(7), right: left - px(6), bottom: y + px(9) };
         cv.draw_text(&label, &mut text, FontId::Caption2, t.muted, DT_RIGHT | DT_SINGLELINE);
     }
@@ -65,8 +65,8 @@ fn paint_series(s: &StatsSeries, cv: &mut Canvas, rc: &RECT) {
         }
         (previous, old_x, old_y) = (true, x, y);
     }
-    let first = stats_time(StatNumber::some(s.first_ms));
-    let last = stats_time(StatNumber::some(s.last_ms));
+    let first = stats_time(StatNumber::known(s.first_ms));
+    let last = stats_time(StatNumber::known(s.last_ms));
     let mut begin = RECT { left, top: bottom + px(6), right, bottom: rc.bottom };
     let mut end = begin;
     cv.draw_text(&first, &mut begin, FontId::Caption2, t.muted, DT_LEFT | DT_SINGLELINE);

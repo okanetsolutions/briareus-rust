@@ -17,7 +17,7 @@ use crate::theme::{
     DT_END_ELLIPSIS, DT_EXPANDTABS, DT_LEFT, DT_NOCLIP, DT_PATH_ELLIPSIS, DT_RIGHT, DT_SINGLELINE, DT_TOP, DT_VCENTER,
     DT_WORDBREAK, DT_WORD_ELLIPSIS,
 };
-use crate::wire::markdown::{
+use briareus_core::markdown::{
     md_block_images, md_inline, md_parse, md_plain, md_table_source, MdBlock, MdBlockKind, MdImage, MdSpan, SPAN_BOLD,
     SPAN_CODE, SPAN_ITALIC, SPAN_LINK, SPAN_STRIKE,
 };
@@ -951,13 +951,15 @@ impl Doc {
             }
             // Where the block's text starts, and its pictures with it.
             let mut text_x = x;
+            let text = b.text.as_deref().unwrap_or("");
+            let marker = b.marker.as_deref().unwrap_or("");
             match b.kind {
                 MdBlockKind::Paragraph => {
-                    self.rich(x, w, &b.text, base, th.text);
+                    self.rich(x, w, text, base, th.text);
                 }
                 MdBlockKind::Heading => {
                     self.space(px(6));
-                    self.rich(x, w, &b.text, FontId::Title3, th.text);
+                    self.rich(x, w, text, FontId::Title3, th.text);
                 }
                 MdBlockKind::Bullet => {
                     let indent = b.indent * px(16);
@@ -970,17 +972,17 @@ impl Doc {
                         let bi = self.add(&br, Paint::TaskBox);
                         self.items[bi].arg = isize::from(b.task == 2);
                     } else {
-                        marker_w = (text_width(&b.marker, base) + px(8)).max(px(18));
+                        marker_w = (text_width(marker, base) + px(8)).max(px(18));
                         let mr = rect(x + indent, top, x + indent + marker_w, top + font_height(base) + px(3));
-                        self.text_at(&mr, &b.marker, base, th.secondary, DT_LEFT | DT_BOTTOM | DT_SINGLELINE);
+                        self.text_at(&mr, marker, base, th.secondary, DT_LEFT | DT_BOTTOM | DT_SINGLELINE);
                     }
                     text_x = x + indent + marker_w;
-                    self.rich(text_x, w - indent - marker_w, &b.text, base, if b.task == 2 { th.secondary } else { th.text });
+                    self.rich(text_x, w - indent - marker_w, text, base, if b.task == 2 { th.secondary } else { th.text });
                 }
                 MdBlockKind::Quote => {
                     let top = self.y;
                     text_x = x + px(12);
-                    self.rich(text_x, w - px(12), &b.text, base, th.muted);
+                    self.rich(text_x, w - px(12), text, base, th.muted);
                     let bar = rect(x, top, x + px(2), self.y);
                     self.add(&bar, Paint::QuoteBar);
                 }
@@ -992,11 +994,11 @@ impl Doc {
                     let header = self.add(&hr, Paint::CodeHeader(CodeData { language: b.language.clone() }));
                     let hi = &mut self.items[header];
                     hi.action = ACTION_COPY_CODE;
-                    hi.copy = Some(b.text.clone());
+                    hi.copy = Some(text.to_string());
                     hi.hand = true;
                     self.y += header_h;
                     self.space(px(6));
-                    self.text(x + px(10), w - px(20), &b.text, FontId::Mono, th.text, DT_WORDBREAK | DT_EXPANDTABS);
+                    self.text(x + px(10), w - px(20), text, FontId::Mono, th.text, DT_WORDBREAK | DT_EXPANDTABS);
                     self.box_end(bx, px(10));
                 }
                 MdBlockKind::Rule => {
@@ -1095,7 +1097,7 @@ impl Doc {
         for (k, mut cell) in cells.into_iter().enumerate() {
             let (r, c) = (k / cols, k % cols);
             let cell_w = col_w[c] - 2 * pad;
-            let align = b.aligns.get(c).copied().unwrap_or('l');
+            let align = b.aligns.as_bytes().get(c).map_or('l', |&a| a as char);
             let shift = if align == 'l' {
                 0
             } else {

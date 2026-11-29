@@ -8,7 +8,7 @@
 use crate::action_runtime::ActionRuntime;
 use crate::store::with_store;
 use crate::testing::ScreenFixture;
-use crate::wire::cache::DiskCache;
+use briareus_core::cache::DiskCache;
 use briareus_core::models::{Route, RuntimeChoice};
 use std::sync::{Arc, Mutex};
 
@@ -43,7 +43,7 @@ struct Replies {
 struct Setup {
     f: ScreenFixture,
     replies: Arc<Mutex<Replies>>,
-    cache: DiskCache,
+    cache: Arc<DiskCache>,
 }
 
 impl Setup {
@@ -62,7 +62,7 @@ impl Drop for Setup {
 fn setup(name: &str) -> Setup {
     let f = ScreenFixture::new(routes());
     let dir = std::env::temp_dir().join(format!("acr-{name}-{}", std::process::id()));
-    let cache = DiskCache::new(dir);
+    let cache = Arc::new(DiskCache::new(dir));
     with_store(|s| s.cache = Some(cache.clone()));
     let replies =
         Arc::new(Mutex::new(Replies { runtime: RUNTIMES.into(), provider: PROVIDERS.into(), provider_status: 200 }));
