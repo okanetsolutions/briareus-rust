@@ -526,6 +526,8 @@ pub fn open(kind: ScreenKind) -> ScreenRef {
         ScreenKind::Placeholder => placeholder_screen_new(),
         ScreenKind::Pairing => pairing::new(),
         ScreenKind::Projects => projects::new(),
+        ScreenKind::Settings => settings::new(),
+        ScreenKind::SshServers => ssh_servers::new(),
         other => placeholder(other, None),
     }
 }
