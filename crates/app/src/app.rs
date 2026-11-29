@@ -1116,7 +1116,12 @@ pub fn run() -> i32 {
         let _ = InitCommonControlsEx(&icc);
     }
     theme_init();
-    // TODO(port): app::sftp_session (sftp_askpass_main: started by ssh as its SSH_ASKPASS, the prompt alone).
+    // Started by ssh as its SSH_ASKPASS, for an SFTP session's password or host key: the prompt alone, no window.
+    if let Some(code) = crate::sftp_session::askpass_main() {
+        // SAFETY: balances the CoInitializeEx above.
+        unsafe { CoUninitialize() };
+        return code;
+    }
     // SAFETY: registering and creating the main window; its procedure is main_proc.
     let hwnd = unsafe {
         let icon = LoadIconW(Some(instance.into()), PCWSTR(IDI_APP as usize as *const u16)).unwrap_or_default();
