@@ -72,6 +72,33 @@ fn project_sidebar_says_when_there_are_none_or_it_failed() {
 }
 
 #[test]
+fn project_sidebar_opens_on_the_saved_list_and_saves_what_the_server_answers() {
+    use briareus_core::cache::DiskCache;
+    use briareus_core::json::Json;
+    use std::sync::Arc;
+    let mut f = ScreenFixture::new(routes());
+    let dir = std::env::temp_dir().join(format!("briareus-projects-cache-{}", std::process::id()));
+    let cache = Arc::new(DiskCache::new(&dir));
+    cache.store(&Json::parse_str(r#"[{"id":1,"repo":"o/saved","name":"Saved"}]"#).unwrap(), "projects");
+    with_store(|s| s.cache = Some(cache.clone()));
+    // The server is slow to answer: the saved list shows meanwhile.
+    f.state().read_response = Some(r#"[{"id":2,"repo":"o/fresh","name":"Fresh"}]"#.to_string());
+    let s = projects::new();
+    f.mount(&s);
+    s.with(|s, cx| s.refresh(cx));
+    let doc = testing::draw(&s);
+    assert!(testing::find(&doc, "o/saved").is_some());
+    assert!(testing::find(&doc, "Loading projects\u{2026}").is_none());
+    f.pump(1);
+    let doc = testing::draw(&s);
+    assert!(testing::find(&doc, "o/fresh").is_some() && testing::find(&doc, "o/saved").is_none());
+    let saved = cache.value("projects").expect("the answer is saved");
+    assert_eq!(saved.items().first().and_then(|p| p.get("repo").str()), Some("o/fresh"));
+    cache.remove_all();
+    with_store(|s| s.cache = None);
+}
+
+#[test]
 fn a_read_only_token_is_told_so() {
     let mut f = ScreenFixture::new(routes());
     with_store(|s| s.device.permission = "read".to_string());
