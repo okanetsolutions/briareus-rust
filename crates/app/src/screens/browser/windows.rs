@@ -7,7 +7,7 @@ use crate::pane::Pane;
 use crate::{app, detached, store};
 use briareus_core::models::Session;
 use windows::Win32::Foundation::{HWND, RECT};
-use windows::Win32::UI::WindowsAndMessaging::{DestroyWindow, GA_ROOT, GetAncestor, GetWindowRect, SetForegroundWindow};
+use windows::Win32::UI::WindowsAndMessaging::{DestroyWindow, GA_ROOT, GetAncestor, GetWindowRect};
 
 /// A move asked for by the browser screen, done once the click that asked for it is over.
 struct Move {
@@ -70,7 +70,7 @@ fn do_move(m: Move) {
             close_window(&w);
             app::set_browser(Some(browser_new(&m.session_id, &m.title, m.on, m.running, false)));
             // SAFETY: our own main window.
-            let _ = unsafe { SetForegroundWindow(app::window()) };
+            app::bring_forward(app::window());
         }
         _ => {}
     }

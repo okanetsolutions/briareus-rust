@@ -738,7 +738,7 @@ fn message_box(text: &str, title: &str, style: MESSAGEBOX_STYLE) -> MESSAGEBOX_R
     let owner = dialog_owner();
     modal_begin(owner);
     // SAFETY: the strings live for the call.
-    let r = unsafe { MessageBoxW(Some(owner), PCWSTR(wm.as_ptr()), PCWSTR(wt.as_ptr()), style) };
+    let r = unsafe { MessageBoxW(Some(owner), PCWSTR(wm.as_ptr()), PCWSTR(wt.as_ptr()), quiet_style(style)) };
     modal_end();
     r
 }
@@ -763,6 +763,23 @@ pub fn choose(title: &str, message: &str, choices: &[&str]) -> Option<usize> {
 }
 pub fn alert(title: &str, message: &str) {
     message_box(message, title, MB_OK | MB_ICONINFORMATION);
+}
+
+/// C `SetForegroundWindow` on one of our windows. Tests never take the foreground: they run on a desktop of their own
+/// (`testing::headless`), and this skips the call there too.
+pub fn bring_forward(hwnd: HWND) {
+    #[cfg(not(test))]
+    // SAFETY: a plain call; a stale handle only fails.
+    unsafe {
+        let _ = SetForegroundWindow(hwnd);
+    }
+    #[cfg(test)]
+    let _ = hwnd;
+}
+
+/// A message box's style as shown: tests drop the icon, which is what makes a message box play its sound.
+pub fn quiet_style(style: MESSAGEBOX_STYLE) -> MESSAGEBOX_STYLE {
+    if cfg!(test) { MESSAGEBOX_STYLE(style.0 & !0xF0) } else { style }
 }
 
 // MARK: - Window

@@ -1337,7 +1337,7 @@ fn write_stdout(text: &str) {
 fn message_box(text: &str, title: &str, style: windows::Win32::UI::WindowsAndMessaging::MESSAGEBOX_STYLE) -> bool {
     let (wt, wm) = (utf8_to_wide(title), utf8_to_wide(text));
     // SAFETY: the strings live for the call.
-    unsafe { MessageBoxW(None, PCWSTR(wm.as_ptr()), PCWSTR(wt.as_ptr()), style) == IDYES }
+    unsafe { MessageBoxW(None, PCWSTR(wm.as_ptr()), PCWSTR(wt.as_ptr()), crate::app::quiet_style(style)) == IDYES }
 }
 
 /// Briareus.exe as ssh's SSH_ASKPASS: when the environment says so, asks the prompt on the command line in a dialog,

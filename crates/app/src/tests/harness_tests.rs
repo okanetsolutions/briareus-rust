@@ -147,3 +147,45 @@ fn a_mounted_placeholder_draws_its_title() {
     let _pane = f.mount(&screen);
     assert!(find(&draw(&screen), "Status").is_some());
 }
+
+#[test]
+fn test_threads_run_on_a_desktop_of_their_own() {
+    if std::env::var("BRIAREUS_TEST_DESKTOP").is_ok_and(|v| v == "0") {
+        return;
+    }
+    assert!(crate::testing::headless(), "the tests' desktop could not be made");
+    // This test thread was moved there before it made a window, and so are the threads it starts.
+    use windows::Win32::System::Threading::GetCurrentThreadId;
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetThreadDesktop(thread: u32) -> isize;
+        fn OpenInputDesktop(flags: u32, inherit: i32, access: u32) -> isize;
+        fn CloseDesktop(desktop: isize) -> i32;
+    }
+    // SAFETY: plain queries; the input desktop handle is closed below.
+    unsafe {
+        let mine = GetThreadDesktop(GetCurrentThreadId());
+        let worker = std::thread::spawn(|| GetThreadDesktop(GetCurrentThreadId())).join().unwrap();
+        assert_ne!(mine, 0);
+        assert_eq!(mine, worker);
+        let input = OpenInputDesktop(0, 0, 0x0001);
+        if input != 0 {
+            // Handles differ even for one desktop, so compare by name.
+            assert_ne!(desktop_name(input), desktop_name(mine));
+            CloseDesktop(input);
+        }
+    }
+}
+
+fn desktop_name(desktop: isize) -> String {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetUserObjectInformationW(object: isize, index: i32, info: *mut u16, length: u32, needed: *mut u32) -> i32;
+    }
+    let mut name = [0u16; 256];
+    let mut needed = 0u32;
+    // SAFETY: the buffer is valid for its byte length; UOI_NAME is 2.
+    unsafe { GetUserObjectInformationW(desktop, 2, name.as_mut_ptr(), 512, &mut needed) };
+    let end = name.iter().position(|&c| c == 0).unwrap_or(0);
+    String::from_utf16_lossy(&name[..end])
+}

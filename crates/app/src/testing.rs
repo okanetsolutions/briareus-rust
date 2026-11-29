@@ -88,6 +88,88 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, PCWSTR, w};
 
+// MARK: - A desktop of their own
+
+/// The tests run headless: every thread of the test process is put on a desktop of its own before it makes a window,
+/// so the panes, detached windows, dialogs and message boxes the tests open are real (visible, painted, answered) on
+/// that desktop but never reach the user's screen, never activate and never take the foreground there. A desktop
+/// that is not the input desktop cannot take the foreground at all. Set `BRIAREUS_TEST_DESKTOP=0` to watch them on
+/// the user's own desktop instead.
+mod headless {
+    use std::ffi::c_void;
+    use std::sync::atomic::{AtomicIsize, Ordering};
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn CreateDesktopW(
+            desktop: *const u16,
+            device: *const u16,
+            devmode: *const c_void,
+            flags: u32,
+            access: u32,
+            attributes: *const c_void,
+        ) -> isize;
+        fn SetThreadDesktop(desktop: isize) -> i32;
+    }
+
+    const GENERIC_ALL: u32 = 0x1000_0000;
+    const DLL_THREAD_ATTACH: u32 = 2;
+
+    /// The tests' desktop, 0 until made (or when turned off).
+    static DESKTOP: AtomicIsize = AtomicIsize::new(0);
+
+    /// Runs from the CRT's initializers, on the main thread, before `main`: makes the desktop and moves onto it.
+    extern "C" fn init() {
+        if std::env::var("BRIAREUS_TEST_DESKTOP").is_ok_and(|v| v == "0") {
+            return;
+        }
+        let name: Vec<u16> = format!("BriareusTests-{}\0", std::process::id()).encode_utf16().collect();
+        // SAFETY: a NUL-terminated name and no optional arguments; the handle lives as long as the process.
+        let desktop = unsafe { CreateDesktopW(name.as_ptr(), std::ptr::null(), std::ptr::null(), 0, GENERIC_ALL, std::ptr::null()) };
+        if desktop == 0 {
+            return;
+        }
+        DESKTOP.store(desktop, Ordering::SeqCst);
+        // SAFETY: the main thread has no window or hook yet.
+        unsafe {
+            SetThreadDesktop(desktop);
+        }
+    }
+
+    /// The TLS callback every new thread runs before its own code: test threads, workers and helpers alike start on
+    /// the tests' desktop, while they have no window or hook (`SetThreadDesktop` refuses a thread that has).
+    unsafe extern "system" fn thread_attach(_module: *mut c_void, reason: u32, _reserved: *mut c_void) {
+        if reason != DLL_THREAD_ATTACH {
+            return;
+        }
+        let desktop = DESKTOP.load(Ordering::SeqCst);
+        if desktop != 0 {
+            // SAFETY: a desktop handle this process holds; a new thread has no window or hook.
+            unsafe {
+                SetThreadDesktop(desktop);
+            }
+        }
+    }
+
+    #[used]
+    #[unsafe(link_section = ".CRT$XCU")]
+    static INIT: extern "C" fn() = init;
+
+    #[used]
+    #[unsafe(link_section = ".CRT$XLB")]
+    static THREAD_ATTACH: unsafe extern "system" fn(*mut c_void, u32, *mut c_void) = thread_attach;
+
+    /// Whether the tests run on their own desktop.
+    pub fn active() -> bool {
+        DESKTOP.load(Ordering::SeqCst) != 0
+    }
+}
+
+/// Whether this test process runs on a desktop of its own (see `headless`).
+pub fn headless() -> bool {
+    headless::active()
+}
+
 /// The token every fixture client carries.
 pub const FIXTURE_TOKEN: &str = "brm_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 

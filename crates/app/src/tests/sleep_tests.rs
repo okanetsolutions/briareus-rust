@@ -16,7 +16,7 @@ use windows::Win32::Graphics::Gdi::{RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow}
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, CreateWindowExW, GetCursorPos, GetWindowTextW, MSG, PM_REMOVE, PeekMessageW, PostMessageW, SW_SHOWNA,
+    CallNextHookEx, CreateWindowExW, GetWindowTextW, MSG, PM_REMOVE, PeekMessageW, PostMessageW, SW_SHOWNA,
     SetWindowsHookExW, ShowWindow, UnhookWindowsHookEx, WH_GETMESSAGE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CHAR, WM_KEYDOWN,
     WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCMOUSEMOVE, WM_NULL, WS_CHILD, WS_POPUP,
 };
@@ -69,7 +69,12 @@ const HOOKS: Hooks = Hooks {
         bump(&FOLLOWED);
         Some(Box::new(FakeFollow) as Box<dyn Follow>)
     },
+    cursor: || Some(CURSOR),
 };
+
+/// Where the pointer rests. Tests never read the machine's own pointer, which the user may be moving, and which a
+/// desktop other than the input desktop cannot read.
+const CURSOR: POINT = POINT { x: 321, y: 123 };
 
 fn route(path: &str) -> Route {
     Route { method: "GET".into(), path: path.into(), access: "read".into() }
@@ -402,10 +407,7 @@ unsafe extern "system" fn inject_mouse_position(code: i32, wp: WPARAM, lp: LPARA
 }
 
 fn capture_cursor() {
-    let mut pt = POINT::default();
-    // SAFETY: a plain query into a local.
-    assert!(unsafe { GetCursorPos(&mut pt) }.is_ok());
-    NATIVE_POINT.with(|p| p.set(pt));
+    NATIVE_POINT.with(|p| p.set(CURSOR));
 }
 
 /// sleep stationary native mouse moves survive overlay activation

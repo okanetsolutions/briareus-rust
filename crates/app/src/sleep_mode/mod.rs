@@ -41,6 +41,8 @@ pub(crate) struct Hooks {
     pub read_sleep: fn() -> i32,
     pub write_sleep: fn(i32),
     pub follow_new: fn() -> Option<Box<dyn Follow>>,
+    /// The pointer's screen position (`GetCursorPos`), `None` when it cannot be read.
+    pub cursor: fn() -> Option<POINT>,
 }
 
 fn real_follow_new() -> Option<Box<dyn Follow>> {
@@ -52,8 +54,19 @@ fn real_now() -> u64 {
     unsafe { GetTickCount64() }
 }
 
-const REAL_HOOKS: Hooks =
-    Hooks { now: real_now, read_sleep: settings_read_sleep, write_sleep: settings_write_sleep, follow_new: real_follow_new };
+fn real_cursor() -> Option<POINT> {
+    let mut pt = POINT::default();
+    // SAFETY: a plain query into a local.
+    unsafe { GetCursorPos(&mut pt) }.is_ok().then_some(pt)
+}
+
+const REAL_HOOKS: Hooks = Hooks {
+    now: real_now,
+    read_sleep: settings_read_sleep,
+    write_sleep: settings_write_sleep,
+    follow_new: real_follow_new,
+    cursor: real_cursor,
+};
 
 /// A Win32 call deferred until the state's borrow ends.
 enum Fx {
@@ -193,9 +206,7 @@ impl State {
     }
 
     fn pointer_reset(&mut self) {
-        let mut pt = POINT::default();
-        // SAFETY: a plain query into a local.
-        if unsafe { GetCursorPos(&mut pt) }.is_ok() {
+        if let Some(pt) = (hooks().cursor)() {
             sleep_pointer_reset(&mut self.pointer, pt.x, pt.y);
         } else {
             self.pointer.known = false;

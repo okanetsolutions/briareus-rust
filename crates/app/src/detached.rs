@@ -77,7 +77,7 @@ fn dock(w: &Rc<Detached>) {
         if IsIconic(main).as_bool() {
             let _ = ShowWindow(main, SW_RESTORE);
         }
-        let _ = SetForegroundWindow(main);
+        crate::app::bring_forward(main);
     }
 }
 
@@ -296,7 +296,7 @@ pub fn open(screen: ScreenRef, at: Option<&RECT>, sidebar: bool) -> Option<Pane>
     // SAFETY: showing our own window.
     unsafe {
         let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
-        let _ = SetForegroundWindow(hwnd);
+        crate::app::bring_forward(hwnd);
     }
     Some(pane)
 }
@@ -324,7 +324,7 @@ pub fn raise(pane: &Pane) {
         if IsIconic(hwnd).as_bool() {
             let _ = ShowWindow(hwnd, SW_RESTORE);
         }
-        let _ = SetForegroundWindow(hwnd);
+        crate::app::bring_forward(hwnd);
     }
 }
 /// Closes the pane's window once the message in hand is done, so a screen may close its own.

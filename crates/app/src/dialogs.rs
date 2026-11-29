@@ -30,7 +30,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetFocus, SetFoc
 use windows::Win32::UI::WindowsAndMessaging::{
     DLGPROC, DialogBoxParamW, EndDialog, EnumChildWindows, GWL_STYLE, GetClassNameW, GetClientRect, GetDlgCtrlID, GetDlgItem,
     GetWindowLongPtrW, GetWindowLongW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, HWND_TOPMOST, IsWindowVisible,
-    SW_HIDE, SWP_NOMOVE, SWP_NOSIZE, SendMessageW, SetDlgItemTextW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
+    SW_HIDE, SWP_NOMOVE, SWP_NOSIZE, SendMessageW, SetDlgItemTextW, SetWindowLongPtrW, SetWindowPos,
     SetWindowTextW, ShowWindow, WINDOW_LONG_PTR_INDEX, WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLORDLG,
     WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DRAWITEM, WM_INITDIALOG, WM_PAINT,
     WM_SHOWWINDOW, WM_TIMER,
@@ -478,7 +478,7 @@ unsafe extern "system" fn rename_proc(dialog: HWND, msg: u32, wp: WPARAM, lp: LP
                 // SAFETY: plain window calls on the dialog.
                 unsafe {
                     let _ = SetWindowPos(dialog, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
-                    let _ = SetForegroundWindow(dialog);
+                    crate::app::bring_forward(dialog);
                 }
             }
             send(item(dialog, IDC_TITLE), win::EM_SETSEL, 0, -1);

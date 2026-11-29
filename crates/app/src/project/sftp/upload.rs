@@ -22,7 +22,7 @@ use windows::Win32::UI::Shell::{
     DefSubclassProc, DragAcceptFiles, DragFinish, DragQueryFileW, DragQueryPoint, FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST,
     FOS_PICKFOLDERS, FileOpenDialog, HDROP, IFileOpenDialog, RemoveWindowSubclass, SIGDN_FILESYSPATH, SetWindowSubclass,
 };
-use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, SetForegroundWindow, WM_DROPFILES, WM_NCDESTROY};
+use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, WM_DROPFILES, WM_NCDESTROY};
 use windows::core::{PCWSTR, PWSTR};
 
 /// What the upload code calls out to; the tests put their own in.
@@ -235,7 +235,7 @@ impl ProjectSftp {
         let folder = folder.unwrap_or_else(|| target_folder(s));
         // SAFETY: plain window calls on the pane's own window.
         unsafe {
-            let _ = SetForegroundWindow(GetAncestor(pane.hwnd(), GA_ROOT));
+            crate::app::bring_forward(GetAncestor(pane.hwnd(), GA_ROOT));
         }
         upload_paths(s, &folder, paths);
     }
