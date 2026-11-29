@@ -1,13 +1,45 @@
 //! Port of core/mail_reply.c: owned, connection-lifetime, memory-only reply drafts. No message bodies or credentials
 //! are persisted.
-//!
-//! TODO(port): remainder owned by mail agent. `mail_reply_same_account`, `mail_account_writable` and `mail_reply_key`
-//! need `MailAccount`, `MailAccounts`, `MailMessage`, `mail_account_find` and `mail_provider_available` from mail.rs;
-//! port them here once mail.rs has those types. Everything below has no dependency on mail.
 
 use crate::api::ApiError;
 use crate::json::Json;
+use crate::mail::{MailAccount, MailAccounts, MailMessage};
 use crate::saved_prompt::js_space;
+
+/// Whether `after` is still the account `before` was: same id, creation time, provider and address.
+pub fn mail_reply_same_account(before: Option<&MailAccount>, after: Option<&MailAccount>) -> bool {
+    let (Some(before), Some(after)) = (before, after) else { return false };
+    before.id == after.id && before.created_at == after.created_at && before.provider == after.provider && before.email == after.email
+}
+
+/// A connected, non-read-only account of an offered provider whose access is omitted or `manage`.
+pub fn mail_account_writable(accounts: &MailAccounts, id: i32) -> bool {
+    let Some(a) = accounts.find(id) else { return false };
+    if a.status.as_deref() != Some("connected") || a.read_only || !accounts.provider_available(&a.provider) {
+        return false;
+    }
+    a.access.as_deref().is_none_or(|access| access == "manage")
+}
+
+/// A stable draft identity: account, creation timestamp, provider, address and original message id, with lengths so
+/// no two identities collide. `None` for an unknown account or a message without an id.
+pub fn mail_reply_key(accounts: &MailAccounts, message: Option<&MailMessage>) -> Option<String> {
+    let m = message?;
+    let a = accounts.find(m.account_id)?;
+    if m.id.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "{}:{:.0}:{}:{}:{}:{}:{}",
+        a.id,
+        a.created_at,
+        a.provider.len(),
+        a.provider,
+        a.email.len(),
+        a.email,
+        m.id
+    ))
+}
 
 /// The most UTF-16 units a reply may have.
 pub const REPLY_LIMIT: usize = 100000;
