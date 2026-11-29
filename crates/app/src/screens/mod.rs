@@ -528,6 +528,9 @@ pub fn open(kind: ScreenKind) -> ScreenRef {
         ScreenKind::Projects => projects::new(),
         ScreenKind::Mail => mail::new(),
         ScreenKind::MailInbox => mail_inbox::new(),
+        ScreenKind::Dashboard => dashboard::new(),
+        ScreenKind::Findings => findings::new(),
+        ScreenKind::Status => status::new(),
         other => placeholder(other, None),
     }
 }
