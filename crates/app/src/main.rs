@@ -40,6 +40,7 @@ pub mod theme;
 pub mod tokens;
 pub mod updater;
 pub mod voice;
+pub mod webview;
 
 #[cfg(test)]
 pub mod testing;
