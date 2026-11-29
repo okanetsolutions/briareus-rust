@@ -17,28 +17,19 @@ mod leave_tests;
 mod panel_tests;
 mod pictures_tests;
 mod project_files_tests;
-<<<<<<< HEAD
-<<<<<<< HEAD
+mod project_forge_tests;
+mod project_run_tests;
 mod projects_tests;
 mod saved_prompt_tests;
 mod sftp_picker_tests;
 mod sftp_session_tests;
-=======
-mod project_run_tests;
->>>>>>> port/project-3
-=======
-mod project_forge_tests;
->>>>>>> port/project-4
 mod sidebar_tests;
-<<<<<<< HEAD
 mod sleep_stream_tests;
 mod sleep_tests;
+mod sql_tests;
 mod ssh_approval_tests;
 mod ssh_tests;
 mod status_approvals_tests;
 mod status_tests;
-=======
-mod sql_tests;
->>>>>>> port/project-2
 mod store_tests;
 mod voice_tests;

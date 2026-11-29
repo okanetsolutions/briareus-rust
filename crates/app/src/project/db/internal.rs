@@ -1,10 +1,10 @@
-//! Port of app/project_db_internal.h. A project's Database tab, beside its SSH and SFTP sessions, laid out as a
+﻿//! Port of app/project_db_internal.h. A project's Database tab, beside its SSH and SFTP sessions, laid out as a
 //! database browser: the project's SSH servers down the left as a tree (a server opens to its databases, a database to
 //! its tables), and the table clicked on the right as a grid of its first rows. Nothing goes through the Briareus
-//! server but the database login stored with the SSH server (GET …/db-credentials): every query is the server's own
+//! server but the database login stored with the SSH server (GET â€¦/db-credentials): every query is the server's own
 //! `mysql` client run over SSH from this PC (`ssh_query`).
 
-use super::ssh_query::SqlTable;
+use crate::ssh_query::SqlTable;
 use crate::project::TabHost;
 use crate::store::Slot;
 use briareus_core::json::Json;

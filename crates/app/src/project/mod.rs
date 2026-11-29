@@ -139,6 +139,7 @@ pub struct TabScreen<T: ProjectTab> {
 
 impl<T: ProjectTab> TabScreen<T> {
     /// The host of the tab `make` builds from its [`TabHost`]; `id` as for [`ScreenRef::new`].
+    #[allow(clippy::new_ret_no_self)]
     pub fn new(id: Option<&str>, title: &str, make: impl FnOnce(TabHost<T>) -> T) -> ScreenRef {
         let host = TabHost::new(|s: &mut dyn Screen| s.as_any_mut().downcast_mut::<TabScreen<T>>().map(|h| &mut h.tab));
         let tab = make(host);
@@ -202,6 +203,68 @@ impl<T: ProjectTab> Screen for TabScreen<T> {
     fn drag(&mut self, cx: &Cx, action: i32, arg: isize, pt: POINT, phase: DragPhase) {
         self.tab.drag(cx, action, arg, pt, phase);
     }
+}
+
+// MARK: - The SSH and SFTP session tabs (the `remote` family), as project tabs
+
+/// The SSH sessions tab hosted like the others: `ssh::ProjectSsh::new(Some(repo), locate, base)` with
+/// `ssh::PROJECT_SSH_ACTIONS` actions; its tab label counts `ssh::session_count(repo)`.
+impl ProjectTab for ssh::ProjectSsh {
+    fn open(&mut self, cx: &Cx) {
+        self.load(cx);
+    }
+    fn refresh(&mut self, cx: &Cx) {
+        ssh::ProjectSsh::refresh(self, cx);
+    }
+    fn layout(&mut self, cx: &Cx, doc: &mut Doc, w: i32) {
+        ssh::ProjectSsh::layout(self, cx, doc, w);
+    }
+    fn header(&mut self, cx: &Cx, info: &mut HeaderInfo) {
+        ssh::ProjectSsh::header(self, cx, info);
+    }
+    fn place(&mut self, cx: &Cx, content: &RECT, scroll_y: i32, shown: bool) {
+        ssh::ProjectSsh::place(self, cx, Some(content), scroll_y, shown);
+    }
+    fn action(&mut self, cx: &Cx, action: i32, arg: isize, pt: POINT) -> bool {
+        ssh::ProjectSsh::action(self, cx, action, arg, pt)
+    }
+    fn destroy(&mut self, cx: &Cx) {
+        ssh::ProjectSsh::destroy(self, cx);
+    }
+}
+
+/// The SFTP sessions tab hosted like the others: `sftp::ProjectSftp::new(repo, locate, base)` with
+/// `sftp::PROJECT_SFTP_ACTIONS` actions; its tab label counts `sftp::session_count(repo)`.
+impl ProjectTab for sftp::ProjectSftp {
+    fn open(&mut self, cx: &Cx) {
+        self.load(cx);
+    }
+    fn refresh(&mut self, cx: &Cx) {
+        sftp::ProjectSftp::refresh(self, cx);
+    }
+    fn layout(&mut self, cx: &Cx, doc: &mut Doc, w: i32) {
+        sftp::ProjectSftp::layout(self, cx, doc, w);
+    }
+    fn header(&mut self, cx: &Cx, info: &mut HeaderInfo) {
+        sftp::ProjectSftp::header(self, cx, info);
+    }
+    fn place(&mut self, cx: &Cx, content: &RECT, scroll_y: i32, shown: bool) {
+        sftp::ProjectSftp::place(self, cx, content, scroll_y, shown);
+    }
+    fn action(&mut self, cx: &Cx, action: i32, arg: isize, pt: POINT) -> bool {
+        sftp::ProjectSftp::action(self, cx, action, arg, pt)
+    }
+    fn context(&mut self, cx: &Cx, action: i32, arg: isize, pt: POINT) -> bool {
+        sftp::ProjectSftp::context(self, cx, action, arg, pt)
+    }
+    fn destroy(&mut self, cx: &Cx) {
+        sftp::ProjectSftp::destroy(self, cx);
+    }
+}
+
+/// A `locate` for the remote tabs' constructors from a [`TabHost`]-style closure (they take the closure itself).
+pub fn locate_in<S: Screen, T: 'static>(field: fn(&mut S) -> Option<&mut T>) -> impl Fn(&mut dyn Screen) -> Option<&mut T> + 'static {
+    move |s: &mut dyn Screen| s.as_any_mut().downcast_mut::<S>().and_then(field)
 }
 
 // MARK: - The saved-response cache, as the tabs use it

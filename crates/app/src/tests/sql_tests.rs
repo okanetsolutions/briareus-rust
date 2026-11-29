@@ -1,7 +1,7 @@
 //! The Database tab's SQL over SSH (tests/app_sql_tests.c): mysql --batch output split into cells, and the quoting
 //! around names and logins.
 
-use crate::project::db::ssh_query::{SqlLogin, sh_quote, sql_ident, sql_table_parse, ssh_query_remote_command};
+use crate::ssh_query::{SqlLogin, remote_command, sh_quote, sql_ident, sql_table_parse};
 
 #[test]
 fn batch_output_splits_into_header_and_rows() {
@@ -38,8 +38,8 @@ fn short_rows_are_padded_and_empty_output_has_no_rows() {
 fn names_and_logins_are_quoted() {
     assert_eq!(sql_ident("my`table"), "`my``table`");
     assert_eq!(sh_quote("it's"), "'it'\"'\"'s'");
-    let login = SqlLogin { host: Some(String::new()), port: 0, user: Some("o'neil".into()), password: Some("secret".into()) };
-    let cmd = ssh_query_remote_command(&login);
+    let login = SqlLogin { host: String::new(), port: 0, user: "o'neil".into(), password: "secret".into() };
+    let cmd = remote_command(&login);
     assert!(cmd.contains("-h '127.0.0.1' -P 3306 -u 'o'\"'\"'neil'"), "{cmd}");
     // No backslash, which Git's msys ssh.exe would read its own way.
     assert!(!cmd.contains('\\'));

@@ -1,8 +1,8 @@
-//! Port of app/project_db_view.c: the tree of servers, databases and tables, and the grid of the table chosen.
+﻿//! Port of app/project_db_view.c: the tree of servers, databases and tables, and the grid of the table chosen.
 
 use super::internal::*;
 use super::offered;
-use super::ssh_query::SqlTable;
+use crate::ssh_query::SqlTable;
 use crate::canvas::{Canvas, text_width};
 use crate::doc::{ButtonStyle, Doc, Paint};
 use crate::screens::Cx;

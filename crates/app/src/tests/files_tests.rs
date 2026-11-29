@@ -250,12 +250,12 @@ fn database_tab_lists_the_projects_ssh_servers() {
     assert_eq!(f.reads(), 1);
     assert!(contains(&draw(&s), "No database login is stored for this server."));
 
-    // One with a login reads it, then lists its databases over SSH, which cannot start yet.
+    // One with a login reads it, then lists its databases over SSH, which tests never start (`ssh_query::run`).
     f.state().read_response = Some(r#"{"credentials":{"host":"127.0.0.1","port":3306,"username":"u","password":"p"}}"#.into());
     click(&s, "Prod");
     f.pump(1);
     assert!(last(&seen).contains("servers/1700000000000/db-credentials"), "{}", last(&seen));
-    assert!(contains(&draw(&s), "Could not start the query"));
+    assert!(contains(&draw(&s), "Tests do not start ssh.exe."));
 }
 
 #[test]

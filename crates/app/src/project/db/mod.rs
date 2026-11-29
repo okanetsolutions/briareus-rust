@@ -2,7 +2,6 @@
 //! Settings and every query run over SSH (`ssh_query`). `view` lays out the tree and the grid.
 
 pub(crate) mod internal;
-pub(crate) mod ssh_query;
 mod view;
 
 pub use internal::ProjectDb;
@@ -13,8 +12,8 @@ use crate::screens::Cx;
 use crate::store::{self, Request, request_error_into};
 use briareus_core::json::Json;
 use internal::*;
-use ssh_query::{SqlLogin, SqlTable, TermTarget, sql_ident, sql_table_parse, ssh_query_cancel, ssh_query_run};
-use std::cell::Cell;
+use crate::ssh_query::{self, SqlLogin, SqlTable, sql_ident, sql_table_parse};
+use crate::terminal::TermTarget;
 use std::rc::Rc;
 use windows::Win32::Foundation::POINT;
 
@@ -24,10 +23,6 @@ pub const ACTIONS: i32 = 4;
 /// Whether this token may use the tab (C `project_db_offered`).
 pub fn offered() -> bool {
     store::supports("settings_ssh_servers") && store::supports("ssh_db_credentials")
-}
-
-thread_local! {
-    static NEXT_CTX: Cell<usize> = const { Cell::new(1) };
 }
 
 /// The first column of every row after the header: the names SHOW DATABASES and SHOW TABLES answer with.
@@ -42,7 +37,7 @@ impl ProjectDb {
 
     /// C `project_db_new`: the tab for `repo`, its actions from `action_base` up.
     pub fn new(repo: &str, host: TabHost<ProjectDb>, action_base: i32) -> ProjectDb {
-        let ctx = NEXT_CTX.with(|c| c.replace(c.get() + 1));
+        let ctx = ssh_query::new_owner();
         ProjectDb {
             repo: repo.to_string(),
             host,
@@ -87,7 +82,7 @@ impl ProjectDb {
     }
 
     fn servers_clear(&mut self) {
-        ssh_query_cancel(self.ctx);
+        ssh_query::cancel(self.ctx);
         // Dropping the nodes cancels their login reads.
         self.servers.clear();
         self.sel_server = -1;
@@ -101,22 +96,23 @@ impl ProjectDb {
         let Some(n) = self.server_at(s) else { return Err("The server is gone.".to_string()) };
         let row = &n.row;
         let login = n.login.clone().unwrap_or_default();
+        let text = |v: &Json| v.str().unwrap_or("").to_string();
         let target = TermTarget {
             key: format!("db:{:.0}", server_id(row)),
             group: self.repo.clone(),
             label: server_name(row),
-            user: row.get("username").dup_str(),
-            host: row.get("host").dup_str(),
+            user: text(row.get("username")),
+            host: text(row.get("host")),
             port: server_port(row),
         };
         let sl = SqlLogin {
-            host: login.get("host").dup_str(),
+            host: text(login.get("host")),
             port: login.get("port").int_or(3306),
-            user: login.get("username").dup_str(),
-            password: login.get("password").dup_str(),
+            user: text(login.get("username")),
+            password: text(login.get("password")),
         };
-        let done = self.host.deliver(cx, |p: &mut ProjectDb, cx, (tag, ok, out): (i64, bool, String)| p.query_done(cx, tag, ok, &out));
-        ssh_query_run(&target, &sl, sql, Box::new(move |tag, ok, out| done((tag, ok, out))), self.ctx, tag)
+        let done = self.host.deliver(cx, |p: &mut ProjectDb, cx, (tag, ok, out): (isize, bool, String)| p.query_done(cx, tag as i64, ok, &out));
+        ssh_query::run(&target, &sl, sql, self.ctx, tag as isize, move |tag, ok, out| done((tag, ok, out)))
     }
 
     /// The server's databases, once its login is known.
