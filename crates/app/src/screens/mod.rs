@@ -526,11 +526,8 @@ pub fn open(kind: ScreenKind) -> ScreenRef {
         ScreenKind::Placeholder => placeholder_screen_new(),
         ScreenKind::Pairing => pairing::new(),
         ScreenKind::Projects => projects::new(),
-<<<<<<< f5a889138f13e68c3e9409add504c54303089c45
-        ScreenKind::ProviderSettings => provider_settings::new(None, None),
-=======
         ScreenKind::HomeAssistant => home_assistant::new(),
->>>>>>> port/admin-2
+        ScreenKind::ProviderSettings => provider_settings::new(None, None),
         other => placeholder(other, None),
     }
 }
