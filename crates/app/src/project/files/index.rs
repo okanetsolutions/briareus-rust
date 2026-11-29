@@ -80,8 +80,7 @@ impl ProjectFiles {
         self.index_dirty = false;
         let Some(cache) = store::with_store(|s| s.cache.clone()) else { return };
         // Writing it, off the UI thread too; the bytes are the index as it was when asked.
-        // TODO(wire): core::cache takes `store_bytes(data, key)`; flip the arguments when the store's cache becomes core's.
-        store::async_run_cache(move || cache.store_bytes(&key, &bytes), |_| {});
+        store::async_run_cache(move || cache.store_bytes(&bytes, &key), |_| {});
     }
 
     pub(crate) fn symbols_refresh(&mut self) {

@@ -214,7 +214,6 @@ pub(crate) fn cache_value(key: &str) -> Option<Json> {
 /// C `cache_store(g_store.cache, value, key)`.
 pub(crate) fn cache_store(key: &str, value: &Json) {
     if let Some(cache) = store::with_store(|s| s.cache.clone()) {
-        // TODO(wire): core::cache takes `(value, key)`; flip the arguments when the store's cache becomes core's.
-        cache.store(key, value);
+        cache.store(value, key);
     }
 }
