@@ -38,6 +38,7 @@ pub mod store;
 pub mod terminal;
 pub mod theme;
 pub mod tokens;
+pub mod updater;
 pub mod voice;
 
 #[cfg(test)]
