@@ -171,8 +171,12 @@ pub enum FontId {
     Emoji,
     EmojiLarge,
     EmojiHuge,
+    /// 20px semibold: a project's name in its header.
+    Title2,
+    /// 16px icons: the content pane's tabs, row glyphs and status badges.
+    IconMedium,
 }
-pub const FONT_COUNT: usize = FontId::EmojiHuge as usize + 1;
+pub const FONT_COUNT: usize = FontId::IconMedium as usize + 1;
 
 impl FontId {
     pub const ALL: [FontId; FONT_COUNT] = [
@@ -208,6 +212,8 @@ impl FontId {
         FontId::Emoji,
         FontId::EmojiLarge,
         FontId::EmojiHuge,
+        FontId::Title2,
+        FontId::IconMedium,
     ];
 }
 
@@ -398,6 +404,8 @@ pub fn theme_set_dpi(dpi: i32) {
     set_font(F::Emoji, emoji, 13, 400, false);
     set_font(F::EmojiLarge, emoji, 15, 400, false);
     set_font(F::EmojiHuge, emoji, 26, 400, false);
+    set_font(F::Title2, ui, 20, 600, false);
+    set_font(F::IconMedium, icons, 16, 400, false);
 }
 /// The current DPI (96 until `theme_set_dpi`).
 pub fn theme_dpi() -> i32 {
@@ -439,12 +447,13 @@ pub fn edit_line_height(id: FontId) -> i32 {
     }
     height.max(font_height(id))
 }
-/// The `.dot` colours: running/queued in the accent, idle green, waiting amber, failed red, the rest grey.
+/// The `.dot` colours, as the refreshed sidebar shows them: running/queued green, waiting amber, failed red, idle and
+/// the rest the muted dot grey.
 pub fn theme_status_color(status: &str) -> Color {
     let t = theme();
     match tokens::status_role(Some(status)) {
-        tokens::StatusRole::Active => t.accent,
-        tokens::StatusRole::Idle => t.ok,
+        tokens::StatusRole::Active => t.ok,
+        tokens::StatusRole::Idle => t.dot,
         tokens::StatusRole::Attention => t.warn,
         tokens::StatusRole::Failed => t.danger,
         tokens::StatusRole::Inactive => t.dot,
@@ -494,6 +503,260 @@ impl Canvas {
         let color = theme_status_color(status);
         let r = px(tokens::LAYOUT_STATUS_DOT) / 2;
         self.fill_circle(cx, cy, r, color);
+    }
+}
+
+// MARK: - Cards, rows, pills, tabs and status badges
+// The refreshed content pane's pieces: one raise-coloured card holding hairline-separated rows, 8px pill buttons,
+// tabs with an outline icon and an accent underline, and a check status as an icon and a word. Screens lay them out
+// with the doc and paint them through these, so every list looks the same.
+
+/// How a [`Canvas::pill_button`] is filled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PillStyle {
+    /// The accent fill with on-accent text: the one action a row or page suggests ("Code review", "New session").
+    Accent,
+    /// The raise fill with a hairline border and ink text: pickers and secondary actions ("All authors ▾").
+    Bordered,
+    /// No fill until hovered, muted text: quiet controls such as a row's "…".
+    Ghost,
+}
+
+/// What a [`Canvas::status_badge`] says about a pull request's checks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StatusKind {
+    /// A green check in a filled circle, "Checks passed".
+    Passed,
+    /// An amber ring, "Checks running".
+    Running,
+    /// A red ✕ in a filled circle, "Checks failing".
+    Failing,
+    /// A grey ring, "Draft".
+    Draft,
+}
+
+impl StatusKind {
+    /// The word drawn after the icon.
+    pub fn text(self) -> &'static str {
+        match self {
+            StatusKind::Passed => "Checks passed",
+            StatusKind::Running => "Checks running",
+            StatusKind::Failing => "Checks failing",
+            StatusKind::Draft => "Draft",
+        }
+    }
+    /// The colour of the icon.
+    pub fn color(self) -> Color {
+        let t = theme();
+        match self {
+            StatusKind::Passed => t.ok,
+            StatusKind::Running => t.warn,
+            StatusKind::Failing => t.danger,
+            StatusKind::Draft => t.muted,
+        }
+    }
+}
+
+/// The icon of a [`Canvas::status_badge`] and the gap after it.
+const STATUS_ICON: i32 = 16;
+const STATUS_GAP: i32 = 8;
+
+/// How wide [`Canvas::status_badge`] draws `kind`; with `label` false, the icon alone.
+pub fn status_badge_width(kind: StatusKind, label: bool) -> i32 {
+    if label { px(STATUS_ICON + STATUS_GAP) + text_width(kind.text(), FontId::Footnote) + 2 } else { px(STATUS_ICON) }
+}
+
+/// How wide [`Canvas::pill_button`] draws `text`: 14px of padding each side of 13px text.
+pub fn pill_button_width(text: &str) -> i32 {
+    px(14) * 2 + text_width(text, FontId::FootnoteSemibold) + 2
+}
+
+/// An outline icon of the content pane: a Segoe Fluent Icons glyph, or one drawn in strokes where the font has none
+/// that matches GitHub's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Icon {
+    Glyph(char),
+    /// [`Canvas::pull_request_glyph`].
+    PullRequest,
+    /// [`Canvas::issue_glyph`].
+    Issue,
+}
+
+/// How wide [`Canvas::tab`] draws a tab: the 18px icon, the label at its selected weight (so selecting does not
+/// move its neighbours) and the count's bubble.
+pub fn tab_width(icon: Option<Icon>, label: &str, count: Option<&str>) -> i32 {
+    let mut w = px(10) * 2 + text_width(label, FontId::SubheadlineSemibold) + 2;
+    if icon.is_some() {
+        w += px(18) + px(8);
+    }
+    if let Some(count) = count {
+        w += px(6) + text_width(count, FontId::Caption) + px(12);
+    }
+    w
+}
+
+/// The fill of a hovered or selected list row: the accent over the raise, strong enough to read as picked in the
+/// dark palette and soft on paper.
+pub fn row_tint() -> Color {
+    let t = theme();
+    blend(t.accent, t.raise, if t.dark { 0.35 } else { 0.16 })
+}
+
+impl Canvas {
+    /// A list's card: the raise colour in a 10px rounded rectangle with a hairline border. The rows go inside it,
+    /// separated by [`Canvas::list_row_separator`].
+    pub fn card(&mut self, rc: &RECT) {
+        let t = theme();
+        self.fill_round_rect(rc, px(tokens::RADIUS_XL), t.raise, t.line);
+    }
+
+    /// The hairline between two rows of a card, from `left` to `right` at `y`.
+    pub fn list_row_separator(&mut self, left: i32, right: i32, y: i32) {
+        self.draw_line(left, y, right, y, theme().line);
+    }
+
+    /// A hovered or selected row's fill inside a card ([`row_tint`] in an 8px rounded rectangle).
+    pub fn list_row_highlight(&mut self, rc: &RECT) {
+        let tint = row_tint();
+        self.fill_round_rect(rc, px(tokens::RADIUS_LG), tint, tint);
+    }
+
+    /// An 8px rounded button with its text centred: `style` picks the fill, `hovered` brightens it. Size it with
+    /// [`pill_button_width`] and a 30–32px height.
+    pub fn pill_button(&mut self, rc: &RECT, text: &str, style: PillStyle, hovered: bool) {
+        let t = theme();
+        let (fill, border, ink, f) = match style {
+            PillStyle::Accent => {
+                let c = if hovered { blend(t.accent, t.white, 0.88) } else { t.accent };
+                (Some(c), c, t.on_accent, FontId::FootnoteSemibold)
+            }
+            PillStyle::Bordered => (Some(t.raise), if hovered { t.accent_dim } else { t.line }, t.ink, FontId::Footnote),
+            PillStyle::Ghost => {
+                let c = blend(t.ink, t.raise, 0.08);
+                (hovered.then_some(c), c, if hovered { t.ink } else { t.muted }, FontId::Footnote)
+            }
+        };
+        if let Some(fill) = fill {
+            self.fill_round_rect(rc, px(tokens::RADIUS_LG), fill, border);
+        }
+        let mut tr = *rc;
+        self.draw_text(text, &mut tr, f, ink, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    }
+
+    /// A square ghost button holding one glyph, such as a row's "…" (`'\u{E712}'`): muted, on a soft fill when
+    /// hovered.
+    pub fn icon_button(&mut self, rc: &RECT, glyph: char, hovered: bool) {
+        let t = theme();
+        if hovered {
+            let c = blend(t.ink, t.raise, 0.08);
+            self.fill_round_rect(rc, px(tokens::RADIUS_LG), c, c);
+        }
+        self.draw_glyph(glyph, rc, FontId::IconMedium, if hovered { t.ink } else { t.muted });
+    }
+
+    /// `icon` in `color`, 16px, centred in `rc`.
+    pub fn icon(&mut self, rc: &RECT, icon: Icon, color: Color) {
+        match icon {
+            Icon::Glyph(g) => self.draw_glyph(g, rc, FontId::IconMedium, color),
+            Icon::PullRequest => self.pull_request_glyph(rc, color),
+            Icon::Issue => self.issue_glyph(rc, color),
+        }
+    }
+
+    /// One tab of a tab bar: an outline `icon` in an 18px slot (`None` for none), the label and an optional count
+    /// bubble. The selected tab is ink and semibold over a 3px accent underline along `rc`'s bottom; the others are
+    /// muted, ink when hovered. The hairline under the whole bar is the caller's. Size it with [`tab_width`].
+    pub fn tab(&mut self, rc: &RECT, icon: Option<Icon>, label: &str, count: Option<&str>, selected: bool, hovered: bool) {
+        let t = theme();
+        let ink = if selected || hovered { t.ink } else { t.muted };
+        let mut x = rc.left + px(10);
+        let body = RECT { bottom: rc.bottom - px(3), ..*rc };
+        if let Some(icon) = icon {
+            let g = RECT { left: x, top: body.top, right: x + px(18), bottom: body.bottom };
+            self.icon(&g, icon, ink);
+            x += px(18) + px(8);
+        }
+        let f = if selected { FontId::SubheadlineSemibold } else { FontId::Subheadline };
+        let lw = text_width(label, f) + 2;
+        let mut tr = RECT { left: x, right: x + lw, ..body };
+        self.draw_text(label, &mut tr, f, ink, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        x += lw + px(6);
+        if let Some(count) = count {
+            let cw = text_width(count, FontId::Caption) + px(12);
+            let ch = font_height(FontId::Caption) + px(4);
+            let cy = body.top + (body.bottom - body.top - ch) / 2;
+            let mut b = RECT { left: x, top: cy, right: x + cw, bottom: cy + ch };
+            let fill = blend(t.ink, t.canvas, 0.1);
+            self.fill_round_rect(&b, ch / 2, fill, fill);
+            self.draw_text(count, &mut b, FontId::Caption, ink, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        }
+        if selected {
+            let u = RECT { left: rc.left + px(4), top: rc.bottom - px(3), right: rc.right - px(4), bottom: rc.bottom };
+            self.fill_round_rect(&u, px(1), t.accent, t.accent);
+        }
+    }
+
+    /// A check status as an icon and a word ([`StatusKind::text`]), left-aligned in `rc` and centred on its height;
+    /// with `label` false, the icon alone. Measure it with [`status_badge_width`].
+    pub fn status_badge(&mut self, rc: &RECT, kind: StatusKind, label: bool) {
+        let t = theme();
+        let r = px(STATUS_ICON) / 2;
+        let (cx, cy) = (rc.left + r, (rc.top + rc.bottom) / 2);
+        let color = kind.color();
+        match kind {
+            StatusKind::Passed => {
+                self.fill_circle(cx, cy, r, color);
+                let m = RECT { left: cx - r + 1, top: cy - r + 1, right: cx + r, bottom: cy + r };
+                self.draw_check_mark(&m, t.raise);
+            }
+            StatusKind::Failing => {
+                self.fill_circle(cx, cy, r, color);
+                let d = r * 2 / 5;
+                self.draw_thick_line(cx - d, cy - d, cx + d, cy + d, t.raise, px(2));
+                self.draw_thick_line(cx - d, cy + d, cx + d, cy - d, t.raise, px(2));
+            }
+            StatusKind::Running => {
+                self.stroke_circle(cx, cy, r, color, px(2).max(2) * 3 / 4 + 1);
+                // A clock's hands: the checks are under way.
+                self.draw_thick_line(cx, cy - r / 2, cx, cy, color, px(2) * 3 / 4 + 1);
+                self.draw_thick_line(cx, cy, cx + r / 2, cy, color, px(2) * 3 / 4 + 1);
+            }
+            StatusKind::Draft => {
+                self.stroke_circle(cx, cy, r, color, px(2) * 3 / 4 + 1);
+            }
+        }
+        if label {
+            let left = rc.left + px(STATUS_ICON + STATUS_GAP);
+            let mut tr = RECT { left, ..*rc };
+            self.draw_text(kind.text(), &mut tr, FontId::Footnote, t.ink, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        }
+    }
+
+    /// GitHub's pull request glyph as outline strokes, 16px, centred in `rc`: a branch from the base on the left and
+    /// the head on the right with an arrow into it.
+    pub fn pull_request_glyph(&mut self, rc: &RECT, color: Color) {
+        let s = px(16);
+        let (x, y) = (rc.left + (rc.right - rc.left - s) / 2, rc.top + (rc.bottom - rc.top - s) / 2);
+        let w = px(2) * 3 / 4 + 1;
+        let r = px(2) + 1;
+        let (lx, rx) = (x + px(4), x + px(12));
+        let (top, bottom) = (y + px(3), y + px(13));
+        self.stroke_circle(lx, top, r, color, w);
+        self.stroke_circle(lx, bottom, r, color, w);
+        self.draw_thick_line(lx, top + r, lx, bottom - r, color, w);
+        self.stroke_circle(rx, bottom, r, color, w);
+        self.draw_thick_line(rx, bottom - r, rx, top + px(2), color, w);
+        self.draw_thick_line(rx, top + px(2), rx - px(2), top, color, w);
+        self.draw_thick_line(rx - px(2), top, rx - px(5), top, color, w);
+        self.draw_thick_line(rx - px(5), top, rx - px(3), top - px(2), color, w);
+        self.draw_thick_line(rx - px(5), top, rx - px(3), top + px(2), color, w);
+    }
+
+    /// GitHub's issue glyph as outline strokes, 16px, centred in `rc`: a ring with a dot.
+    pub fn issue_glyph(&mut self, rc: &RECT, color: Color) {
+        let (cx, cy) = ((rc.left + rc.right) / 2, (rc.top + rc.bottom) / 2);
+        self.stroke_circle(cx, cy, px(7), color, px(2) * 3 / 4 + 1);
+        self.fill_circle(cx, cy, px(1) + 1, color);
     }
 }
 

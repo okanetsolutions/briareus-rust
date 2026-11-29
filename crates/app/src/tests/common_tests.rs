@@ -7,7 +7,7 @@ use crate::canvas::font_height;
 use crate::common::*;
 use crate::doc::{BadgeSpec, ButtonSpec, ButtonStyle, Doc};
 use crate::store::with_store;
-use crate::theme::{FontId, Palette, draw_chip, rgb, set_theme, theme};
+use crate::theme::{FontId, Palette, StatusKind, draw_chip, rgb, set_theme, theme};
 use briareus_core::board::{BoardLink, IssueSummary, PullLabel, PullSummary, ReviewStatus};
 use briareus_core::api::{ApiError, ApiErrorKind};
 use briareus_core::json::Json;
@@ -279,34 +279,92 @@ fn pull(number: i32, title: &str) -> PullSummary {
 
 #[test]
 fn pull_row_with_a_run_keeps_the_accent_border() {
-    // #11: a pull request being worked on is drawn with the hover border.
+    // #11: a pull request being worked on is outlined in the accent; the others sit borderless in their card.
     ensure_theme();
     let p = pull(12, "Make it faster");
+    let none = PullRowControls::default();
     let mut doc = Doc::new();
     doc.begin(600);
-    doc_pull_row(&mut doc, 0, 600, &p, None, "o/r", None, 9, 12, &[], true);
+    doc_pull_row(&mut doc, 0, 600, &p, None, "o/r", None, 9, 12, &none, true);
     assert_eq!(doc.items[0].border, theme().accent_dim);
     assert_eq!(doc.items[0].fill, theme().raise);
     assert_eq!((doc.items[0].action, doc.items[0].arg), (9, 12));
     assert_eq!(doc.items[0].rc.bottom, doc.height());
     assert!(item_with_text(&doc, "Make it faster").unwrap() > 0);
+    assert!(item_with_text(&doc, "#12").unwrap() > 0);
     doc.begin(600);
-    doc_pull_row(&mut doc, 0, 600, &p, None, "o/r", None, 9, 12, &[], false);
-    assert_eq!(doc.items[0].border, theme().line);
+    doc_pull_row(&mut doc, 0, 600, &p, None, "o/r", None, 9, 12, &none, false);
+    assert_eq!(doc.items[0].border, theme().raise);
 }
 
 #[test]
-fn pull_row_grows_with_labels_and_buttons() {
+fn pull_row_controls_carry_their_actions() {
+    // The pill, "…" and the runs link each fire their own action over the row's; a busy pill fires nothing.
+    ensure_theme();
+    let p = pull(7, "T");
+    let spec = |text: &str, action: i32, enabled: bool| ButtonSpec {
+        glyph: '\0',
+        text: text.into(),
+        style: ButtonStyle::Prominent,
+        action,
+        arg: 70,
+        enabled,
+    };
+    let controls = PullRowControls {
+        review: Some(spec("Code review", 5, true)),
+        more: Some((6, 7)),
+        runs: Some(spec("1 run \u{203A}", 8, true)),
+        note: None,
+    };
+    let mut doc = Doc::new();
+    doc.begin(900);
+    doc_pull_row(&mut doc, 0, 900, &p, None, "o/r", None, 1, 7, &controls, false);
+    let fires = |doc: &Doc, action: i32| doc.items.iter().filter(|i| i.action == action).count();
+    assert_eq!(fires(&doc, 5), 1);
+    assert_eq!(fires(&doc, 6), 1);
+    assert_eq!(fires(&doc, 8), 1);
+    // Each control is inside the row and topmost under its own centre.
+    for action in [5, 6, 8] {
+        let it = doc.items.iter().find(|i| i.action == action).unwrap();
+        assert!(it.rc.top >= doc.items[0].rc.top && it.rc.bottom <= doc.items[0].rc.bottom);
+        let hit = doc.hit((it.rc.left + it.rc.right) / 2, (it.rc.top + it.rc.bottom) / 2).unwrap();
+        assert_eq!(doc.items[hit].action, action);
+    }
+    let busy = PullRowControls { review: Some(spec("Code review", 5, false)), ..controls };
+    doc.begin(900);
+    doc_pull_row(&mut doc, 0, 900, &p, None, "o/r", None, 1, 7, &busy, false);
+    assert_eq!(fires(&doc, 5), 0);
+}
+
+#[test]
+fn pull_status_says_draft_before_the_checks() {
+    let mut p = pull(1, "T");
+    assert_eq!(pull_status(&p), None);
+    for (checks, kind) in [("success", StatusKind::Passed), ("failure", StatusKind::Failing), ("error", StatusKind::Failing), ("pending", StatusKind::Running)] {
+        p.checks = Some(checks.into());
+        assert_eq!(pull_status(&p), Some(kind), "{checks}");
+    }
+    p.draft = true;
+    assert_eq!(pull_status(&p), Some(StatusKind::Draft));
+}
+
+#[test]
+fn pull_row_keeps_labels_on_its_title_line_and_grows_with_linked_issues() {
     ensure_theme();
     let mut p = pull(3, "T");
+    let none = PullRowControls::default();
     let mut doc = Doc::new();
     doc.begin(600);
-    doc_pull_row(&mut doc, 0, 600, &p, None, "o/r", None, 1, 0, &[], false);
-    let bare = doc.height();
+    doc_pull_row(&mut doc, 0, 600, &p, None, "o/r", None, 1, 0, &none, false);
+    let (bare, items) = (doc.height(), doc.count());
     p.labels = vec![label("bug", Some("d73a4a")), label("ui", Some("00ff00"))];
-    let button = ButtonSpec { glyph: '\u{E768}', text: "Run".into(), style: ButtonStyle::Bordered, action: 5, arg: 0, enabled: true };
     doc.begin(600);
-    doc_pull_row(&mut doc, 0, 600, &p, None, "o/r", None, 1, 0, &[button], false);
+    doc_pull_row(&mut doc, 0, 600, &p, None, "o/r", None, 1, 0, &none, false);
+    assert_eq!(doc.height(), bare);
+    assert_eq!(doc.count(), items + 1);
+    p.issues = vec![BoardLink { number: 11, title: "Rates".into(), state: Some("open".into()), ..Default::default() }];
+    doc.begin(600);
+    doc_pull_row(&mut doc, 0, 600, &p, None, "o/r", None, 1, 0, &none, false);
     assert!(doc.height() > bare);
 }
 
@@ -318,11 +376,11 @@ fn pull_row_keeps_an_issue_status_on_its_line() {
     p.issues = vec![BoardLink { number: 11, title: "Rates resubmit".into(), state: Some("open".into()), ..Default::default() }];
     let mut doc = Doc::new();
     doc.begin(600);
-    doc_pull_row(&mut doc, 0, 600, &p, None, "o/r", None, 1, 0, &[], false);
+    doc_pull_row(&mut doc, 0, 600, &p, None, "o/r", None, 1, 0, &PullRowControls::default(), false);
     let (plain, items) = (doc.height(), doc.count());
     let status = [Some("In Review")];
     doc.begin(600);
-    doc_pull_row(&mut doc, 0, 600, &p, None, "o/r", Some(&status), 1, 0, &[], false);
+    doc_pull_row(&mut doc, 0, 600, &p, None, "o/r", Some(&status), 1, 0, &PullRowControls::default(), false);
     assert_eq!(doc.height(), plain);
     assert_eq!(doc.count(), items);
 }

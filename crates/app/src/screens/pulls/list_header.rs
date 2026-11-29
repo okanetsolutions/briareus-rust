@@ -126,7 +126,10 @@ fn list_refresh_button(s: &PullsScreen) -> HeaderButton {
 
 /// C `screen_pulls_pulls_header`.
 pub(crate) fn pulls_header(s: &mut PullsScreen, cx: &Cx, info: &mut HeaderInfo) {
+    // The project's folder and its name at 20px, over the repository and what the board holds.
     info.title = s.project.title().to_string();
+    info.large = true;
+    info.icon = '\u{E8B7}';
     let mut sub = s.project.repo.clone();
     if s.loaded && s.tab == TAB_REVIEW {
         let n = review_rows(s).len();
@@ -134,6 +137,10 @@ pub(crate) fn pulls_header(s: &mut PullsScreen, cx: &Cx, info: &mut HeaderInfo) 
     } else if s.loaded {
         let n = s.pulls.len();
         sub.push_str(&format!(" \u{B7} {n} open pull request{}", if n == 1 { "" } else { "s" }));
+    }
+    if !s.runs.is_empty() {
+        let n = s.runs.len();
+        sub.push_str(&format!(" \u{B7} {n} session{}", if n == 1 { "" } else { "s" }));
     }
     if s.synced_at != 0 {
         sub.push_str(&format!(" \u{B7} synced {}", format_relative(s.synced_at)));

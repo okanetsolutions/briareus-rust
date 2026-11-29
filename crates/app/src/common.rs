@@ -6,12 +6,12 @@
 //! it in `item->data`). C's `set_string` is plain assignment in Rust.
 
 use crate::canvas::{font_height, text_width};
-use crate::doc::{BadgeSpec, ButtonSpec, Doc, Item, Paint};
+use crate::doc::{BadgeSpec, ButtonSpec, ButtonStyle, Doc, Item, Paint};
 use crate::pane::{Pane, WeakPane};
 use crate::store;
 use crate::theme::{
-    Color, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, FontId, blend, draw_chip, format_relative,
-    rgb, theme,
+    Color, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, FontId, PillStyle, StatusKind, blend,
+    draw_chip, format_relative, pill_button_width, rgb, row_tint, status_badge_width, theme,
 };
 use briareus_core::board::{
     BoardLink, IssueSummary, PullLabel, PullSummary, ReviewStatus, StackPosition, board_link_not_planned, board_link_reference,
@@ -508,9 +508,203 @@ fn doc_meta(doc: &mut Doc, x: i32, w: i32, d: Meta) {
     doc.custom(x, w, crate::theme::px(20), Box::new(move |_doc, _item, cv, rc| paint_meta(&d, cv, rc)), 0, 0);
 }
 
-/// A board pull request: its title, a line of facts (number, draft, conflicts, checks, review, stack, people, age),
-/// its labels, the issues it closes (each with its project Status from `issue_status`, parallel to `pull.issues`),
-/// and its errand buttons. `running` keeps the accent border of a pull request being worked on.
+/// How wide [`paint_meta`] draws the facts, without the right-hand one.
+fn meta_width(d: &Meta) -> i32 {
+    let px = crate::theme::px;
+    let separator_w = text_width(d.separator.unwrap_or("\u{B7}"), FontId::Caption);
+    d.parts
+        .iter()
+        .enumerate()
+        .map(|(i, (text, _, mono))| {
+            let f = if *mono { FontId::MonoCaption2 } else { FontId::Caption };
+            text_width(text, f) + if i > 0 { px(6) * 2 + separator_w } else { 0 }
+        })
+        .sum()
+}
+
+// MARK: - Cards and rows
+
+/// How far a card's rows sit inside its edges, so a highlighted row's 8px corners stay within the card's 10px ones.
+pub const CARD_ROW_INSET: i32 = 6;
+
+/// A list card opened at the cursor ([`Canvas::card`]: the raise colour, a hairline border, 10px corners) with a 56px
+/// header: `title` in 17px semibold ("Pull requests (5)") and a hairline under it. Returns the card's index and the
+/// header's free rectangle right of the title, for the caller's own controls. Lay the rows within [`card_rows`],
+/// separated by [`doc_row_separator`], and close the card with [`doc_card_end`].
+///
+/// [`Canvas::card`]: crate::canvas::Canvas::card
+pub fn doc_card_begin(doc: &mut Doc, x: i32, w: i32, title: &str) -> (usize, RECT) {
+    let px = crate::theme::px;
+    let top = doc.y;
+    let card = doc.custom(x, w, 0, Box::new(|_doc, _item, cv, rc| cv.card(rc)), 0, 0);
+    let h = px(56);
+    let tr = RECT { left: x + px(20), top, right: x + w - px(20), bottom: top + h };
+    doc.text_at(&tr, title, FontId::Title3, theme().ink, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    let free = RECT { left: (tr.left + text_width(title, FontId::Title3) + px(16)).min(tr.right), ..tr };
+    doc.y = top + h;
+    doc.rule(x + 1, w - 2);
+    doc.space(px(CARD_ROW_INSET));
+    (card, free)
+}
+
+/// The left edge and width of a card's rows, given the card's.
+pub fn card_rows(x: i32, w: i32) -> (i32, i32) {
+    let inset = crate::theme::px(CARD_ROW_INSET);
+    (x + inset, w - inset * 2)
+}
+
+/// Closes a card [`doc_card_begin`] opened, below its last row.
+pub fn doc_card_end(doc: &mut Doc, card: usize) {
+    doc.space(crate::theme::px(CARD_ROW_INSET));
+    let bottom = doc.y;
+    if let Some(it) = doc.item_mut(card) {
+        it.rc.bottom = bottom;
+    }
+}
+
+/// The 1px hairline between two rows of a card ([`Canvas::list_row_separator`]), 12px in from the rows' edges.
+///
+/// [`Canvas::list_row_separator`]: crate::canvas::Canvas::list_row_separator
+pub fn doc_row_separator(doc: &mut Doc, x: i32, w: i32) {
+    let px = crate::theme::px;
+    doc.custom(x, w, 1, Box::new(move |_doc, _item, cv, rc| cv.list_row_separator(rc.left + px(12), rc.right - px(12), rc.top)), 0, 0);
+}
+
+/// Whether the row at `row` (content coordinates) is hot: the pointer is on it or on one of its controls.
+pub fn row_hot(doc: &Doc, row: &RECT) -> bool {
+    doc.hover.and_then(|h| doc.items.get(h)).is_some_and(|h| {
+        h.rc.left >= row.left && h.rc.right <= row.right && h.rc.top >= row.top && h.rc.bottom <= row.bottom
+    })
+}
+
+/// Opens a card row at the cursor: an item under the row's content that fills it with [`row_tint`] while it is hot
+/// ([`row_hot`]), and outlines it in `border` when that is not the card's raise (a pull request being worked on).
+/// Close it with [`doc_row_end`].
+fn doc_row_begin(doc: &mut Doc, x: i32, w: i32, border: Color) -> usize {
+    let t = theme();
+    let paint = |doc: &Doc, item: &Item, cv: &mut crate::canvas::Canvas, rc: &RECT| {
+        let radius = crate::theme::px(8);
+        let outlined = item.border != item.fill;
+        // The outline is softened toward the card so a few rows under way do not shout over the hovered one.
+        let border = blend(item.border, item.fill, 0.6);
+        if row_hot(doc, &item.rc) {
+            let tint = row_tint();
+            cv.fill_round_rect(rc, radius, tint, if outlined { border } else { tint });
+        } else if outlined {
+            cv.fill_round_rect(rc, radius, item.fill, border);
+        }
+    };
+    let row = doc.custom(x, w, 0, Box::new(paint), 0, 0);
+    if let Some(it) = doc.item_mut(row) {
+        it.fill = t.raise;
+        it.border = border;
+        it.radius = crate::theme::px(8);
+    }
+    row
+}
+
+/// Closes a row [`doc_row_begin`] opened at the cursor and makes it open `action` with `arg` as a whole.
+fn doc_row_end(doc: &mut Doc, row: usize, action: i32, arg: isize) {
+    let bottom = doc.y;
+    if let Some(it) = doc.item_mut(row) {
+        it.rc.bottom = bottom;
+        it.action = action;
+        it.arg = arg;
+        it.hand = action != 0;
+    }
+}
+
+/// How wide [`doc_title_labels`] draws `labels`, gaps included; 0 for none.
+fn labels_width(labels: &[PullLabel]) -> i32 {
+    let px = crate::theme::px;
+    labels.iter().map(|l| draw_chip(None, 0, 0, &l.name, 0, 0).0 + px(6)).sum::<i32>()
+}
+
+/// A row's labels as small rounded pills in their GitHub colours, left to right in `rc` and centred on its height,
+/// as many as fit.
+fn doc_title_labels(doc: &mut Doc, rc: &RECT, labels: &[PullLabel]) {
+    if labels.is_empty() || rc.right <= rc.left {
+        return;
+    }
+    let chips: Vec<(String, Color)> = labels.iter().map(|l| (l.name.clone(), label_color(l))).collect();
+    let paint = move |_doc: &Doc, _item: &Item, cv: &mut crate::canvas::Canvas, rc: &RECT| {
+        let px = crate::theme::px;
+        let mut x = rc.left;
+        for (name, color) in &chips {
+            let (w, h) = draw_chip(None, 0, 0, name, *color, 0);
+            if x + w > rc.right {
+                break;
+            }
+            draw_chip(Some(cv), x, rc.top + (rc.bottom - rc.top - h) / 2, name, *color, blend(*color, theme().raise, 0.12));
+            x += w + px(6);
+        }
+    };
+    doc.add(rc, Paint::Custom(Box::new(paint)));
+}
+
+/// A row's first line: "#482" and the title in semibold ink (each its own text item, so the title reads alone),
+/// then the labels as pills in what is left of `w`. `title` is drawn from `title_x` when the number is `None`.
+fn doc_row_title(doc: &mut Doc, x: i32, w: i32, number: Option<&str>, title: &str, labels: &[PullLabel], h: i32) {
+    let px = crate::theme::px;
+    let t = theme();
+    let flags = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
+    let top = doc.y;
+    let mut left = x;
+    if let Some(number) = number {
+        let nw = text_width(number, FontId::BodySemibold) + px(6);
+        doc.text_at(&RECT { left, top, right: left + nw, bottom: top + h }, number, FontId::BodySemibold, t.ink, flags);
+        left += nw;
+    }
+    let room = x + w - left;
+    let labels_w = labels_width(labels);
+    let wanted = text_width(title, FontId::BodySemibold) + 2;
+    let title_w = if labels_w > 0 { wanted.min((room - labels_w - px(8)).max(room / 2)) } else { wanted.min(room) }.max(0);
+    doc.text_at(&RECT { left, top, right: left + title_w, bottom: top + h }, title, FontId::BodySemibold, t.ink, flags);
+    let chips = RECT { left: left + title_w + px(8), top, right: x + w, bottom: top + h };
+    doc_title_labels(doc, &chips, labels);
+    doc.y = top + h;
+}
+
+/// What a pull request's row offers besides opening it.
+#[derive(Clone, Debug, Default)]
+pub struct PullRowControls {
+    /// The accent pill ("Code review") shown while the row is hot, before the "…"; greyed when not `enabled`.
+    pub review: Option<ButtonSpec>,
+    /// The "…" button's action and arg: the row's other actions, in a menu.
+    pub more: Option<(i32, isize)>,
+    /// "1 run ›", small, after the line of facts.
+    pub runs: Option<ButtonSpec>,
+    /// What the row is busy with ("Starting Code review…", "Merging…"), in the accent before the facts.
+    pub note: Option<String>,
+}
+
+/// The check status a pull request's row shows on its right: Draft for a draft, else its checks; `None` for none.
+pub fn pull_status(pull: &PullSummary) -> Option<StatusKind> {
+    if pull.draft {
+        return Some(StatusKind::Draft);
+    }
+    match pull.checks.as_deref() {
+        Some("success") => Some(StatusKind::Passed),
+        Some("failure" | "error") => Some(StatusKind::Failing),
+        Some(_) => Some(StatusKind::Running),
+        None => None,
+    }
+}
+
+/// The widest [`status_badge_width`], so the statuses of a card's rows line up in one column.
+fn status_column() -> i32 {
+    [StatusKind::Passed, StatusKind::Running, StatusKind::Failing, StatusKind::Draft]
+        .into_iter()
+        .map(|k| status_badge_width(k, true))
+        .max()
+        .unwrap_or(0)
+}
+
+/// A board pull request as a card row: the PR glyph; "#482 Title" in semibold with its labels as pills; a muted line
+/// of facts (busy note, branch, author, age, conflicts, the checks of a draft, review, stack, assignees, reviewers)
+/// and its runs; the issues it closes (each with its project Status from `issue_status`, parallel to `pull.issues`).
+/// On the right, the check status ([`pull_status`]), the "Code review" pill while hot, and "…". `running` keeps the
+/// accent outline of a pull request being worked on. Clicking the row elsewhere fires `action` with `arg`.
 pub fn doc_pull_row(
     doc: &mut Doc,
     x: i32,
@@ -521,29 +715,52 @@ pub fn doc_pull_row(
     issue_status: Option<&[Option<&str>]>,
     action: i32,
     arg: isize,
-    buttons: &[ButtonSpec],
+    controls: &PullRowControls,
     running: bool,
 ) {
     let t = theme();
     let px = crate::theme::px;
-    let bx = doc.box_begin(x, w, px(10), t.raise, if running { t.accent_dim } else { t.line }, px(12));
-    let ix = x + px(12);
-    let iw = w - px(24);
-    doc.text(ix, iw, &pull.title, FontId::BodySemibold, t.ink, DT_SINGLELINE | DT_END_ELLIPSIS);
-    doc.space(px(4));
-    let mut d = Meta { separator: Some("|"), ..Default::default() };
-    d.add(&format!("#{}", pull.number), t.muted, false);
-    if pull.draft {
-        d.add("draft", t.muted, false);
+    let row = doc_row_begin(doc, x, w, if running { t.accent_dim } else { t.raise });
+    let top = doc.y;
+    let pad = px(10);
+    // The right side, from the edge in: "…", the pill, the status column. A narrow pane keeps the status's icon.
+    let compact = w < px(720);
+    let more_w = if controls.more.is_some() { px(32) } else { 0 };
+    let review_w = controls.review.as_ref().map_or(0, |b| pill_button_width(&b.text));
+    let status_w = if compact { px(16) } else { status_column() };
+    let gap = px(12);
+    let right_w = px(10) + more_w + if review_w > 0 { review_w + gap } else { 0 } + status_w + px(24);
+    let tx = x + px(48);
+    let tw = (x + w - right_w - tx).max(px(80));
+    doc.y = top + pad;
+    let block_top = doc.y;
+    doc_row_title(doc, tx, tw, Some(&format!("#{}", pull.number)), &pull.title, &pull.labels, px(24));
+    doc.space(px(2));
+    // The facts, after what the row is busy with.
+    let mut d = Meta { separator: Some("\u{B7}"), ..Default::default() };
+    if let Some(note) = &controls.note {
+        d.add(note, t.accent, false);
+    }
+    if !pull.branch.is_empty() {
+        d.add(&pull.branch, t.muted, false);
+    }
+    if let Some(author) = &pull.author {
+        d.add(&format!("by {author}"), t.muted, false);
+    }
+    if let Some(at) = pull.updated_at {
+        d.add(&format_relative(at), t.muted, false);
     }
     if pull_has_conflicts(pull) {
         d.add("\u{26A0} conflicts", t.danger, false);
     }
-    match pull.checks.as_deref() {
-        Some("success") => d.add("\u{2713} checks", t.ok, false),
-        Some("failure" | "error") => d.add("\u{2717} checks", t.danger, false),
-        Some(_) => d.add("\u{2026} checks", t.warn, false),
-        None => {}
+    if pull.draft {
+        // The status column says Draft; the checks are still told.
+        match pull.checks.as_deref() {
+            Some("success") => d.add("\u{2713} checks", t.ok, false),
+            Some("failure" | "error") => d.add("\u{2717} checks", t.danger, false),
+            Some(_) => d.add("\u{2026} checks", t.warn, false),
+            None => {}
+        }
     }
     let review = review_status_of_reviewers(pull.review_decision.as_deref(), &pull.reviewers);
     if review != ReviewStatus::None {
@@ -557,30 +774,71 @@ pub fn doc_pull_row(
     } else {
         d.add(&format!("assignee {}", people(&pull.assignees, 2)), t.muted, false);
     }
-    if let Some(author) = &pull.author {
-        d.add(&format!("author @{author}"), t.muted, false);
-    }
     let reviewers: Vec<String> = pull.reviewers.iter().filter(|r| !r.user.is_empty()).map(|r| format!("@{}", r.user)).collect();
     if !reviewers.is_empty() {
         d.add(&format!("reviewers {}", reviewers.join(", ")), t.muted, false);
     }
-    d.right = pull.updated_at.map(format_relative);
-    doc_meta(doc, ix, iw, d);
-    if !pull.labels.is_empty() {
-        doc.space(px(6));
-        doc_label_chips(doc, ix, iw, &pull.labels, t.raise);
+    let meta_top = doc.y;
+    let line2 = px(20);
+    let mut meta_right = tx + tw;
+    if let Some(runs) = &controls.runs {
+        let lw = text_width(&runs.text, FontId::Caption) + px(2);
+        let lx = (tx + meta_width(&d) + px(14)).min(tx + tw - lw).max(tx);
+        meta_right = lx - px(8);
+        doc.y = meta_top + (line2 - (font_height(FontId::Caption) + px(6))) / 2;
+        doc.button(lx, 0, &runs.text, ButtonStyle::Plain, runs.action, runs.arg, runs.enabled);
     }
+    doc.y = meta_top;
+    doc_meta(doc, tx, (meta_right - tx).max(0), d);
+    let block_bottom = doc.y;
     for (i, issue) in pull.issues.iter().enumerate() {
-        doc.space(px(4));
+        doc.space(px(2));
         let status = issue_status.and_then(|s| s.get(i).copied().flatten());
-        doc_linked_row_status(doc, ix, iw, issue, repo, status, 0, 0);
+        doc_linked_row_status(doc, tx, tw, issue, repo, status, 0, 0);
     }
-    if !buttons.is_empty() {
-        doc.space(px(8));
-        doc.button_row(ix, iw, buttons);
+    doc.space(pad);
+    let bottom = doc.y;
+    let row_rc = RECT { left: x, top, right: x + w, bottom };
+    let cy = (block_top + block_bottom) / 2;
+    let glyph = RECT { left: x + px(12), top: cy - px(12), right: x + px(36), bottom: cy + px(12) };
+    doc.add(&glyph, Paint::Custom(Box::new(|_doc, _item, cv, rc| cv.pull_request_glyph(rc, theme().muted))));
+    let mut right = x + w - px(10);
+    if let Some((more_action, more_arg)) = controls.more {
+        let r = RECT { left: right - more_w, top: cy - px(16), right, bottom: cy + px(16) };
+        let paint = |doc: &Doc, item: &Item, cv: &mut crate::canvas::Canvas, rc: &RECT| cv.icon_button(rc, '\u{E712}', doc.item_hovered(item));
+        let i = doc.add(&r, Paint::Custom(Box::new(paint)));
+        if let Some(it) = doc.item_mut(i) {
+            (it.action, it.arg, it.hand) = (more_action, more_arg, true);
+            it.tip = Some("More actions".to_string());
+        }
+        right -= more_w + gap;
     }
-    doc.box_end(bx, px(10));
-    doc.box_action(bx, action, arg);
+    if let Some(review) = &controls.review {
+        let r = RECT { left: right - review_w, top: cy - px(16), right, bottom: cy + px(16) };
+        let (text, enabled) = (review.text.clone(), review.enabled);
+        let paint = move |doc: &Doc, item: &Item, cv: &mut crate::canvas::Canvas, rc: &RECT| {
+            if row_hot(doc, &row_rc) {
+                let style = if enabled { PillStyle::Accent } else { PillStyle::Bordered };
+                cv.pill_button(rc, &text, style, enabled && doc.item_hovered(item));
+            }
+        };
+        let i = doc.add(&r, Paint::Custom(Box::new(paint)));
+        if let Some(it) = doc.item_mut(i)
+            && review.enabled
+        {
+            (it.action, it.arg, it.hand) = (review.action, review.arg, true);
+        }
+        right -= review_w + gap;
+    }
+    if let Some(kind) = pull_status(pull) {
+        let r = RECT { left: right - status_w - px(12), top: cy - px(12), right: right - px(12), bottom: cy + px(12) };
+        let i = doc.add(&r, Paint::Custom(Box::new(move |_doc, _item, cv, rc| cv.status_badge(rc, kind, !compact))));
+        if let Some(it) = doc.item_mut(i) {
+            it.tip = compact.then(|| kind.text().to_string());
+        }
+    }
+    doc.y = bottom;
+    doc_row_end(doc, row, action, arg);
 }
 
 /// An epic's sub-issues done, as a bar and "1/4 done".
@@ -606,9 +864,10 @@ pub fn doc_epic_progress(doc: &mut Doc, x: i32, w: i32, issue: &IssueSummary) {
     doc.custom(x, w, font_height(FontId::Caption2) + px(4), Box::new(paint), 0, 0);
 }
 
-/// A board issue: its title (◎ for an epic), a line of facts, the epic's progress, its labels, the epic it is part of
-/// unless `nested` under it, and the pull requests that close it. With `fold_action`, a chevron before the title
-/// carries `fold_action` and the issue number, showing or hiding the sub-issues (`folded`).
+/// A board issue as a card row: the issue glyph (or, with `fold_action`, a chevron that carries `fold_action` and the
+/// issue number, showing or hiding the sub-issues as `folded` says); "#12 Title" in semibold (◎ before an epic's)
+/// with its labels as pills; a muted line of facts; the epic's progress; the epic it is part of unless `nested` under
+/// it; and the pull requests that close it. Clicking the row elsewhere fires `action` with `arg`.
 pub fn doc_issue_row_foldable(
     doc: &mut Doc,
     x: i32,
@@ -623,34 +882,22 @@ pub fn doc_issue_row_foldable(
 ) {
     let t = theme();
     let px = crate::theme::px;
-    let bx = doc.box_begin(x, w, px(10), t.raise, t.line, px(12));
-    let ix = x + px(12);
-    let iw = w - px(24);
-    let (mut title_x, mut title_w, mut title_bottom) = (ix, iw, doc.y);
-    if fold_action != 0 {
-        let top = doc.y;
-        let paint = move |doc: &Doc, item: &Item, cv: &mut crate::canvas::Canvas, rc: &RECT| {
-            let t = theme();
-            let ink = if doc.item_hovered(item) { t.ink } else { t.muted };
-            cv.draw_glyph(if folded { '\u{E76C}' } else { '\u{E70D}' }, rc, FontId::IconSmall, ink);
-        };
-        let at = doc.custom(ix, px(24), px(24), Box::new(paint), fold_action, issue.number as isize);
-        if let Some(it) = doc.item_mut(at) {
-            it.tip = Some(if folded { "Show sub-issues" } else { "Hide sub-issues" }.to_string());
-            title_x = it.rc.right + px(6);
-            title_w = ix + iw - title_x;
-            title_bottom = it.rc.bottom;
-        }
-        doc.y = top;
-    }
+    let row = doc_row_begin(doc, x, w, t.raise);
+    let top = doc.y;
+    let pad = px(10);
+    let tx = x + px(48);
+    let tw = (x + w - px(16) - tx).max(px(80));
+    doc.y = top + pad;
+    let block_top = doc.y;
     let title = format!("{}{}", if issue_is_epic(issue) { "\u{25CE} " } else { "" }, issue.title);
-    doc.text(title_x, title_w, &title, FontId::BodySemibold, t.ink, DT_SINGLELINE | DT_END_ELLIPSIS);
-    doc.y = doc.y.max(title_bottom);
-    doc.space(px(4));
-    let mut d = Meta::default();
-    d.add(&format!("#{}", issue.number), t.muted, false);
+    doc_row_title(doc, tx, tw, Some(&format!("#{}", issue.number)), &title, &issue.labels, px(24));
+    doc.space(px(2));
+    let mut d = Meta { separator: Some("\u{B7}"), ..Default::default() };
     if let Some(author) = &issue.author {
-        d.add(&format!("@{author}"), t.muted, false);
+        d.add(&format!("by {author}"), t.muted, false);
+    }
+    if let Some(at) = issue.updated_at {
+        d.add(&format_relative(at), t.muted, false);
     }
     if issue.assignees.is_empty() {
         d.add("unassigned", t.tertiary, false);
@@ -666,27 +913,39 @@ pub fn doc_issue_row_foldable(
     if !issue.pulls.is_empty() {
         d.add(if issue.pulls.len() == 1 { "1 pull request" } else { "pull requests" }, t.ok, false);
     }
-    d.right = issue.updated_at.map(format_relative);
-    doc_meta(doc, ix, iw, d);
+    doc_meta(doc, tx, tw, d);
+    let block_bottom = doc.y;
     if issue_is_epic(issue) {
         doc.space(px(4));
-        doc_epic_progress(doc, ix, iw, issue);
-    }
-    if !issue.labels.is_empty() {
-        doc.space(px(6));
-        doc_label_chips(doc, ix, iw, &issue.labels, t.raise);
+        doc_epic_progress(doc, tx, tw, issue);
     }
     if !nested && let Some(parent) = &issue.parent {
         let text = format!("Part of {} {}", board_link_reference(parent, repo), parent.title);
-        doc.space(px(4));
-        doc.text(ix, iw, &text, FontId::Caption, t.muted, DT_SINGLELINE | DT_END_ELLIPSIS);
+        doc.space(px(2));
+        doc.text(tx, tw, &text, FontId::Caption, t.muted, DT_SINGLELINE | DT_END_ELLIPSIS);
     }
     for pull in &issue.pulls {
-        doc.space(px(4));
-        doc_linked_row(doc, ix, iw, pull, repo, 0, 0);
+        doc.space(px(2));
+        doc_linked_row(doc, tx, tw, pull, repo, 0, 0);
     }
-    doc.box_end(bx, px(10));
-    doc.box_action(bx, action, arg);
+    doc.space(pad);
+    let bottom = doc.y;
+    let cy = (block_top + block_bottom) / 2;
+    let slot = RECT { left: x + px(12), top: cy - px(12), right: x + px(36), bottom: cy + px(12) };
+    if fold_action != 0 {
+        let paint = move |doc: &Doc, item: &Item, cv: &mut crate::canvas::Canvas, rc: &RECT| {
+            cv.icon_button(rc, if folded { '\u{E76C}' } else { '\u{E70D}' }, doc.item_hovered(item));
+        };
+        let at = doc.add(&slot, Paint::Custom(Box::new(paint)));
+        if let Some(it) = doc.item_mut(at) {
+            (it.action, it.arg, it.hand) = (fold_action, issue.number as isize, true);
+            it.tip = Some(if folded { "Show sub-issues" } else { "Hide sub-issues" }.to_string());
+        }
+    } else {
+        doc.add(&slot, Paint::Custom(Box::new(|_doc, _item, cv, rc| cv.issue_glyph(rc, theme().muted))));
+    }
+    doc.y = bottom;
+    doc_row_end(doc, row, action, arg);
 }
 
 /// [`doc_issue_row_foldable`] without the fold chevron.

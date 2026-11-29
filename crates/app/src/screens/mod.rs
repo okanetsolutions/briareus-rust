@@ -79,8 +79,10 @@ pub struct HeaderInfo {
     pub status: String,
     /// At most [`HEADER_BUTTONS`]; the pane ignores the rest.
     pub buttons: Vec<HeaderButton>,
-    /// Unused: the dashboard has one title size.
+    /// The larger 20px title, as a project's header shows its name; the rest keep the dashboard's 15px.
     pub large: bool,
+    /// A Segoe Fluent Icons glyph drawn muted before the title (a project's folder); '\0' for none.
+    pub icon: char,
     /// When nonzero, a ✎ after the title fires this action (the dashboard's Edit session title).
     pub title_action: i32,
 }

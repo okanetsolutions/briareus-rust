@@ -6,7 +6,8 @@
 use super::internal::*;
 use super::list_header::current_filter_ref;
 use super::list_loading::{current_client, same_client};
-use crate::common::doc_issue_row_foldable;
+use crate::common::{card_rows, doc_card_begin, doc_card_end, doc_issue_row_foldable, doc_row_separator};
+use super::list_view::doc_filter_note;
 use crate::doc::{ButtonStyle, Doc};
 use crate::pane::Pane;
 use crate::screens::Cx;
@@ -97,12 +98,13 @@ fn layout_more(s: &PullsScreen, doc: &mut Doc, w: i32) {
     }
 }
 
-/// The Issues tab: the listed issues the filters keep, nested under their epics and folded as the board keeps them
-/// (C `screen_pulls_issues_layout`; it counts the rows the filters keep itself).
-pub(crate) fn issues_layout(s: &PullsScreen, doc: &mut Doc, w: i32) {
+/// The Issues tab: one card, "Issues (n)" with the filters' `note` in its header, holding the listed issues the
+/// filters keep, nested under their epics and folded as the board keeps them, then Load more (C
+/// `screen_pulls_issues_layout`; it counts the rows the filters keep itself).
+pub(crate) fn issues_layout(s: &PullsScreen, doc: &mut Doc, w: i32, note: Option<String>) {
     let t = theme();
     if let Some(refused) = s.board.get("issuesError").str() {
-        let bx = doc.box_begin(0, w, px(10), t.raise, t.line, px(12));
+        let bx = doc.box_begin(0, w, px(10), t.raise, t.line, px(10));
         if let Some(it) = doc.item_mut(bx) {
             it.hover_fill = false;
         }
@@ -119,18 +121,30 @@ pub(crate) fn issues_layout(s: &PullsScreen, doc: &mut Doc, w: i32) {
     let visible: Vec<IssueSummary> = map.iter().map(|&i| listed[i].clone()).collect();
     let mut nested = issues_nested(&visible, &s.project.repo);
     issues_folded(&mut nested, &visible, &s.issue_folds);
-    for row in &nested {
+    let (card, header) = doc_card_begin(doc, 0, w, &format!("Issues ({})", map.len()));
+    doc_filter_note(doc, &header, note);
+    let (rx, rw) = card_rows(0, w);
+    for (n, row) in nested.iter().enumerate() {
+        if n > 0 {
+            doc_row_separator(doc, rx, rw);
+        }
         let depth = row.depth.min(4);
-        let indent = depth * px(18);
+        let indent = depth * px(24);
         let at = map[row.index];
         let fold_action = if row.children > 0 { ACT_FOLD_ISSUE } else { 0 };
         let folded = issue_folds_contains(&s.issue_folds, visible[row.index].number);
-        doc_issue_row_foldable(doc, indent, w - indent, &listed[at], &s.project.repo, depth > 0, ACT_OPEN_ISSUE, at as isize, fold_action, folded);
-        doc.space(px(8));
+        doc_issue_row_foldable(doc, rx + indent, rw - indent, &listed[at], &s.project.repo, depth > 0, ACT_OPEN_ISSUE, at as isize, fold_action, folded);
     }
-    layout_more(s, doc, w);
     if s.loaded && map.is_empty() && s.error.is_none() {
         let text = if listed.is_empty() { "No open issues." } else { "No issues match the filters." };
-        doc.text(0, w, text, FontId::Footnote, t.muted, DT_LEFT);
+        doc.space(px(10));
+        doc.text(rx + px(14), rw - px(28), text, FontId::Footnote, t.muted, DT_LEFT);
+        doc.space(px(10));
     }
+    if !s.loaded {
+        doc.loading(rx, rw, Some("Loading pull requests\u{2026}"));
+    }
+    doc_card_end(doc, card);
+    doc.space(px(10));
+    layout_more(s, doc, w);
 }

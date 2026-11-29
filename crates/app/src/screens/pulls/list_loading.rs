@@ -303,6 +303,8 @@ fn runs_done(s: &mut PullsScreen, cx: &Cx, req: Request, client: &Option<Arc<Api
     let Some(all) = req.result.as_ref().and_then(sessions_parse) else { return };
     s.runs = all;
     cx.relayout();
+    // The header counts the project's sessions.
+    cx.header_changed();
 }
 
 fn runs_load(s: &mut PullsScreen, cx: &Cx) {
