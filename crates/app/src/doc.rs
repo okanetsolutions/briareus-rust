@@ -825,6 +825,18 @@ impl Doc {
     pub fn sticky_view(&self) -> RECT {
         self.sticky_view
     }
+    /// The sticky group's own scroll inside its window (C `doc->sticky_scroll`); it survives layouts.
+    pub fn sticky_scroll(&self) -> i32 {
+        self.sticky_scroll
+    }
+    /// Sets the sticky group's own scroll; the next `set_view` clamps it (C `doc->sticky_scroll = ..`).
+    pub fn set_sticky_scroll(&mut self, scroll: i32) {
+        self.sticky_scroll = scroll;
+    }
+    /// The sticky group's items, `[first, last)` (C `doc->sticky_first`, `sticky_last`).
+    pub fn sticky_range(&self) -> (usize, usize) {
+        (self.sticky_first, self.sticky_last)
+    }
     /// How many regions the previous layout had, whose scroll this one keeps (C `doc->regions_kept`).
     pub fn regions_kept(&self) -> usize {
         self.kept_regions.len()
