@@ -2,6 +2,7 @@
 
 mod action_runtime_tests;
 mod attach_tests;
+mod browser_tests;
 mod common_tests;
 mod contract_tests;
 mod conversation_tests;
@@ -13,6 +14,9 @@ mod image_cache_tests;
 mod leave_tests;
 mod pictures_tests;
 mod saved_prompt_tests;
+mod sftp_picker_tests;
+mod sftp_session_tests;
 mod sidebar_tests;
+mod ssh_tests;
 mod store_tests;
 mod voice_tests;

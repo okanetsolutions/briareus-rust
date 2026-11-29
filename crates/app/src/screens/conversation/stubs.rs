@@ -2,7 +2,6 @@
 //! minimal stand-in until its family lands; replace the body with a call to the real one.
 
 use crate::screens::{ScreenKind, ScreenRef, placeholder};
-use crate::store;
 use briareus_core::models::{Project, Session};
 
 /// C `pull_files_screen_new`. TODO(wave3): screens::pulls (`pulls` agent).
@@ -30,16 +29,14 @@ pub fn webhook_screen_new(session: &Session) -> ScreenRef {
     placeholder(ScreenKind::Webhook, Some(&format!("webhook:{}", session.id())))
 }
 
-/// C `browser_offered` (screen_browser.c): the server has the shared browser and this token may read it.
+/// C `browser_offered`: the server has the shared browser and this token may read it.
 pub fn browser_offered() -> bool {
-    store::supports("browser")
+    crate::screens::browser::offered()
 }
 
 /// C `browser_open`: docks the session's browser beside the conversation, or closes it when it already is.
-/// TODO(wave3): screens::browser (`remote` agent); until then it docks the placeholder.
 pub fn browser_open(session: &Session) {
-    let _ = session;
-    crate::app::set_browser(Some(placeholder(ScreenKind::Browser, None)));
+    crate::screens::browser::open(session);
 }
 
 /// C `session_panel_wanted`. TODO(wave3): screens::panel (`home` agent); until then no column is wanted.
