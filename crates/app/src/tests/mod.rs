@@ -8,6 +8,7 @@ mod contract_tests;
 mod conversation_tests;
 mod dashboard_tests;
 mod doc_tests;
+mod files_tests;
 mod find_tests;
 mod format_tests;
 mod harness_tests;
@@ -21,11 +22,15 @@ mod saved_prompt_tests;
 mod sftp_picker_tests;
 mod sftp_session_tests;
 mod sidebar_tests;
+<<<<<<< HEAD
 mod sleep_stream_tests;
 mod sleep_tests;
 mod ssh_approval_tests;
 mod ssh_tests;
 mod status_approvals_tests;
 mod status_tests;
+=======
+mod sql_tests;
+>>>>>>> port/project-2
 mod store_tests;
 mod voice_tests;
