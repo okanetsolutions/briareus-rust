@@ -25,6 +25,7 @@ pub mod screens;
 pub mod session_cache;
 pub mod sidebar_footer_controls;
 pub mod sleep_mode;
+pub mod ssh_approvals;
 pub mod stat_components;
 pub mod store;
 pub mod theme;

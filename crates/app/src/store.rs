@@ -61,8 +61,8 @@ pub struct Store {
     pub active: bool,
     /// The saved-response cache of this connection. TODO(wire): core::cache (`DiskCache`).
     pub cache: Option<crate::wire::cache::DiskCache>,
-    /// Memory-only SSH decision interlocks and shared cooldowns. TODO(wire): core::ssh_approval.
-    pub ssh_approvals: crate::wire::ssh_approval::SshApprovalQueue,
+    /// Memory-only SSH decision interlocks and shared cooldowns: one queue per device/project scope.
+    pub ssh_approvals: Vec<briareus_core::ssh_approval::SshApprovalQueue>,
     /// Inbox cooldown (GetTickCount64 ms) surviving navigation.
     pub mail_retry_until: u64,
     pub mail_failures: i32,
