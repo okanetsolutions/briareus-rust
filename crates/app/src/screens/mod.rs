@@ -528,6 +528,7 @@ pub fn open(kind: ScreenKind) -> ScreenRef {
         ScreenKind::Projects => projects::new(),
         ScreenKind::HomeAssistant => home_assistant::new(),
         ScreenKind::ProviderSettings => provider_settings::new(None, None),
+        ScreenKind::ServerResources => server_resources::new(),
         other => placeholder(other, None),
     }
 }
