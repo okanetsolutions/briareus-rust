@@ -530,6 +530,7 @@ pub fn open(kind: ScreenKind) -> ScreenRef {
         ScreenKind::ProviderSettings => provider_settings::new(None, None),
         ScreenKind::ServerResources => server_resources::new(),
         ScreenKind::WebApp => web_app::new(web_app::WebApp::WhatsApp),
+        ScreenKind::Ci => ci::new(),
         other => placeholder(other, None),
     }
 }
