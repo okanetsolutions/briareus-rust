@@ -9,10 +9,15 @@ use crate::common::*;
 use crate::doc::{BadgeSpec, ButtonSpec, ButtonStyle, Doc};
 use crate::store::with_store;
 use crate::theme::{FontId, Palette, draw_chip, rgb, set_theme, theme};
-use crate::wire::board::{BoardLink, IssueSummary, PullLabel, PullSummary, ReviewStatus};
+use briareus_core::board::{BoardLink, IssueSummary, PullLabel, PullSummary, ReviewStatus};
 use briareus_core::api::{ApiError, ApiErrorKind};
 use briareus_core::json::Json;
 use briareus_core::models::Session;
+
+/// A label as GitHub sends one.
+fn label(name: &str, color: Option<&str>) -> PullLabel {
+    PullLabel { name: name.to_string(), color: color.map(str::to_string) }
+}
 
 /// A palette whose colours differ, so a test can tell which one a row took (`theme_init` belongs to theme.rs).
 fn ensure_theme() {
@@ -98,10 +103,10 @@ fn people_lists_logins_up_to_a_limit() {
 #[test]
 fn label_colour_is_githubs_hex_or_secondary() {
     ensure_theme();
-    assert_eq!(label_color(&PullLabel::new("bug", Some("d73a4a"))), rgb(0xd7, 0x3a, 0x4a));
-    assert_eq!(label_color(&PullLabel::new("x", Some("00FF7f"))), rgb(0x00, 0xff, 0x7f));
+    assert_eq!(label_color(&label("bug", Some("d73a4a"))), rgb(0xd7, 0x3a, 0x4a));
+    assert_eq!(label_color(&label("x", Some("00FF7f"))), rgb(0x00, 0xff, 0x7f));
     for color in [None, Some("#d73a4a"), Some("fff"), Some("zzzzzz")] {
-        assert_eq!(label_color(&PullLabel::new("n", color)), theme().secondary);
+        assert_eq!(label_color(&label("n", color)), theme().secondary);
     }
 }
 
@@ -185,6 +190,27 @@ fn failed_deadline_write_keeps_account_repository_cooldown() {
     assert_eq!(pulls_retry_deadline("slow/repo"), now + 60);
     pulls_note_success("slow/repo");
     assert_eq!(pulls_retry_deadline("slow/repo"), now + 60);
+}
+
+#[test]
+fn pull_list_cooldowns_are_saved_with_the_connection() {
+    use briareus_core::cache::DiskCache;
+    use std::sync::Arc;
+    account("https://c.example", "d1");
+    let dir = std::env::temp_dir().join(format!("briareus-pulls-retry-{}", std::process::id()));
+    let cache = Arc::new(DiskCache::new(&dir));
+    with_store(|s| s.cache = Some(cache.clone()));
+    let now = now_seconds();
+    pulls_note_failure("o/r", &ApiError::new(ApiErrorKind::Http, 503, Some("Unavailable"), 120.0), now);
+    let key = "pulls-retry:https://c.example:d1:o/r";
+    assert_eq!(cache.value(key).and_then(|v| v.get("until").num()), Some((now + 120) as f64));
+    // A deadline saved by an earlier run counts without a live one.
+    let mut saved = Json::object();
+    saved.set_num("until", (now + 900) as f64);
+    cache.store(&saved, "pulls-retry:https://c.example:d1:saved/repo");
+    assert_eq!(pulls_retry_deadline("saved/repo"), now + 900);
+    cache.remove_all();
+    with_store(|s| s.cache = None);
 }
 
 #[test]
@@ -278,7 +304,7 @@ fn pull_row_grows_with_labels_and_buttons() {
     doc.begin(600);
     doc_pull_row(&mut doc, 0, 600, &p, None, "o/r", None, 1, 0, &[], false);
     let bare = doc.height();
-    p.labels = vec![PullLabel::new("bug", Some("d73a4a")), PullLabel::new("ui", Some("00ff00"))];
+    p.labels = vec![label("bug", Some("d73a4a")), label("ui", Some("00ff00"))];
     let button = ButtonSpec { glyph: '\u{E768}', text: "Run".into(), style: ButtonStyle::Bordered, action: 5, arg: 0, enabled: true };
     doc.begin(600);
     doc_pull_row(&mut doc, 0, 600, &p, None, "o/r", None, 1, 0, &[button], false);
@@ -342,7 +368,7 @@ fn epic_issue_title_has_the_target_mark() {
 #[test]
 fn label_chips_wrap_within_the_width() {
     ensure_theme();
-    let labels = [PullLabel::new("a-rather-long-label", Some("d73a4a")), PullLabel::new("another-long-label", Some("00ff00"))];
+    let labels = [label("a-rather-long-label", Some("d73a4a")), label("another-long-label", Some("00ff00"))];
     let mut doc = Doc::new();
     doc.begin(600);
     doc_label_chips(&mut doc, 0, 600, &labels[..0], theme().raise);

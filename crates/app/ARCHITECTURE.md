@@ -34,8 +34,8 @@ defaults to the C's NULL slot. Callbacks get `&mut self` and `cx: &Cx`:
 3. Open pages with `app::show_detail`, `push_detail`, `push_from(cx.screen(), ..)` or `set_overlay`. Use
    `app::confirm`, `choose` and `alert` for questions, and `dialogs::*` for text input.
 4. Use action numbers from 1000 up; doc.rs reserves 1..3. Header buttons and items share that action space.
-5. Domain parsing belongs in core. Where a core module is not ported yet, use or extend its `wire/` shim
-   (`// TODO(wire): core::<module>`). Mark calls into unported app modules with `// TODO(port): app::<module>`.
+5. Domain parsing belongs in core: call `briareus_core::<module>` directly. Mark calls into unported app modules
+   with `// TODO(port): app::<module>`.
 
 ## Doc (`doc.rs`): layout once per width, paint, hit-test
 `layout(cx, doc)` receives a doc already begun at the content width (`doc.width`). Items are stacked at the cursor

@@ -95,7 +95,7 @@ impl GithubForm {
         self.error = None;
         self.id = ssh_row_id(&self.row);
         self.form_id = github_form_id(self.id);
-        // TODO(settings): set_id — the C renames the screen's id here (settings-github:new -> settings-github:<id>).
+        cx.screen().set_id(&self.form_id);
         settings_select_id(Some(&self.form_id));
         self.fill();
         cx.relayout();

@@ -67,5 +67,7 @@ pub fn project_github_offered() -> bool {
     store::supports("github_account")
 }
 
-// TODO(wave3): project::ssh (`servers_ssh_changed`: every open SSH list reads its servers again).
-pub fn servers_ssh_changed() {}
+/// Every open SSH list and SFTP tab reads its servers again (C `servers_ssh_changed`).
+pub fn servers_ssh_changed() {
+    crate::project::ssh::servers_ssh_changed();
+}

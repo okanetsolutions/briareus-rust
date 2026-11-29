@@ -100,11 +100,12 @@ pub struct FormScreen {
 }
 
 impl FormScreen {
-    fn form_set_id(&mut self, id: i32) {
+    fn form_set_id(&mut self, cx: &Cx, id: i32) {
         self.id = id;
-        // The C renames the screen (`s->base.id`); a `ScreenRef`'s id is fixed when it is made, so only the sidebar's
-        // highlight follows the new id here.
-        settings_select_id(Some(&form_id(id)));
+        // The screen takes its saved identity (C renames `s->base.id`), and the sidebar's highlight follows it.
+        let id = form_id(id);
+        cx.screen().set_id(&id);
+        settings_select_id(Some(&id));
     }
 
     fn save_done(&mut self, cx: &Cx, req: Request) {
@@ -119,7 +120,7 @@ impl FormScreen {
         // The server's word on what was saved: it may have tidied a value, and a new project now has an id.
         self.row = row;
         self.error = None;
-        self.form_set_id(row_id(&self.row));
+        self.form_set_id(cx, row_id(&self.row));
         self.form_fill(Some(cx));
         self.github.clear();
         self.github = ProjectGithub::init(self.row.get("repo").str());

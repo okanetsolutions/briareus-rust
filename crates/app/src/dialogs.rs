@@ -14,8 +14,8 @@ use crate::screens::ScreenRef;
 use crate::theme::{
     Color, DT_CENTER, DT_SINGLELINE, DT_VCENTER, FontId, blend, px, theme, theme_apply_control, theme_apply_window,
 };
-use crate::wire::board::BoardAction;
-use crate::wire::usage::UsageRange;
+use briareus_core::board::BoardAction;
+use briareus_core::usage::{UsageRange, usage_range_make};
 use briareus_core::mail_reply::mail_reply_body;
 use briareus_core::strutil::{utf8_to_wide, wide_to_utf8};
 use std::cell::{Cell, RefCell};
@@ -768,7 +768,7 @@ struct UsageRangeState {
 }
 
 fn usage_range_read(dialog: HWND) -> Option<UsageRange> {
-    UsageRange::make(&control_text(dialog, IDC_USAGE_FROM), &control_text(dialog, IDC_USAGE_TO))
+    usage_range_make(&control_text(dialog, IDC_USAGE_FROM), &control_text(dialog, IDC_USAGE_TO))
 }
 
 fn usage_range_update(dialog: HWND) {

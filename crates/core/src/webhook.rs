@@ -1,6 +1,7 @@
 //! Port of core/webhook.c: a session webhook's switches and delivery caps.
 
 use crate::json::Json;
+use crate::mail_wake::whole_number;
 use crate::strutil;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,16 +52,6 @@ impl WebhookField {
 pub fn webhook_field_text(hook: &Json, field: WebhookField) -> String {
     let def = field.def();
     hook.get(def.key).int_or(def.fallback).to_string()
-}
-
-/// C's `strtol` over the whole (already trimmed) text: an optional sign and decimal digits, nothing else.
-// TODO(dedupe): mail_wake
-fn whole_number(text: &str) -> Option<i64> {
-    let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
-    if digits.is_empty() || !digits.bytes().all(|c| c.is_ascii_digit()) {
-        return None;
-    }
-    text.strip_prefix('+').unwrap_or(text).parse().ok()
 }
 
 /// The PUT body, or the first invalid field. An explicit zero is unlimited turns. `None` caps read as empty.
