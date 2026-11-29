@@ -17,6 +17,17 @@ Requires the MSVC Rust toolchain (`x86_64-pc-windows-msvc`). The CRT is linked s
 `crates/app/build.rs` compiles `crates/app/res/briareus.rc` (icon, manifest, dialogs, version) with the Windows SDK's
 `rc.exe` when it finds one (set `RC` to point at it), and otherwise builds without resources and prints a warning.
 
+## Releases and versions
+
+Every push to `main` publishes a release, as the C client does: `.github/workflows/release.yml` bumps the minor
+version of the workspace `Cargo.toml`, commits it as "Version x.y.0", tags `vx.y.0`, builds, runs the tests and
+publishes `Briareus.exe` and `Briareus-windows-x64.zip`. The Rust client's versions start at 2.0.0, above the C
+client's 1.x, and `Cargo.toml` is their one source: `build.rs` writes the executable's version resource from it. The app
+updates itself from this repository's releases, never from the C client's.
+
+**Tracing.** With `BRIAREUS_TRACE=1` set, the app writes request and screen timings (names only, never arguments or
+tokens) to `%TEMP%\briareus-trace.log`.
+
 **Long paths.** A checkout under a long path pushes build-script and test-binary paths past Windows' 260-character
 limit, and link.exe fails (`LNK1104: cannot open file`). Point `CARGO_TARGET_DIR` at a short directory:
 

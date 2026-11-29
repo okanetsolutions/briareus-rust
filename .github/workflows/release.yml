@@ -1,0 +1,91 @@
+name: Release
+
+# Every push to main (each merged pull request) cuts a release, as the C client's workflow does: the minor version in
+# the workspace Cargo.toml is bumped, committed as "Version x.y.z" and tagged vx.y.z, then the app is built, tested and
+# published with the executable and a zip. The first release (no v* tag yet) publishes Cargo.toml's version as it is
+# (2.0.0). Pushing a v* tag by hand still releases that tag as it is, without a bump.
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  # A short target directory keeps build-script and test-binary paths under Windows' 260-character limit.
+  CARGO_TARGET_DIR: C:\t
+
+jobs:
+  release:
+    name: Build and publish
+    runs-on: windows-latest
+    timeout-minutes: 60
+    # The version bump commit the job pushes must not release again (the token's own pushes do not trigger
+    # workflows anyway, but keep the guard explicit).
+    if: github.ref_type == 'tag' || !startsWith(github.event.head_commit.message, 'Version ')
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Install the stable toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - name: Bump the version, commit and tag
+        id: version
+        if: github.ref_type == 'branch'
+        run: |
+          set -euo pipefail
+          current=$(sed -n -E 's/^version = "([0-9]+\.[0-9]+\.[0-9]+)"$/\1/p' Cargo.toml | head -n 1)
+          last=$(git tag --list 'v*' --sort=-v:refname | head -n 1)
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [ -z "$last" ]; then
+            # The first release of the Rust client: Cargo.toml's version as it is.
+            next="$current"
+          else
+            last=${last#v}
+            IFS=. read -r major minor patch <<< "$last"
+            next="$major.$((minor + 1)).0"
+            sed -i -E "0,/^version = \"[^\"]*\"/s//version = \"$next\"/" Cargo.toml
+            grep -q "^version = \"$next\"" Cargo.toml
+            # Refreshes the workspace packages' versions in Cargo.lock.
+            cargo metadata --format-version 1 > /dev/null
+            git commit -am "Version $next"
+          fi
+          git tag -a "v$next" -m "Briareus for Windows $next"
+          git push origin HEAD:main "v$next"
+          echo "tag=v$next" >> "$GITHUB_OUTPUT"
+
+      - name: Build the app
+        run: cargo build --workspace --release --locked
+
+      - name: Run the tests
+        run: cargo test --workspace --locked
+
+      - name: Package
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp "$(cygpath -u "$CARGO_TARGET_DIR")/release/Briareus.exe" dist/Briareus.exe
+          cd dist && 7z a -tzip Briareus-windows-x64.zip Briareus.exe > /dev/null
+
+      - uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        with:
+          tag_name: ${{ steps.version.outputs.tag || github.ref_name }}
+          name: Briareus for Windows ${{ steps.version.outputs.tag || github.ref_name }}
+          generate_release_notes: true
+          files: |
+            dist/Briareus.exe
+            dist/Briareus-windows-x64.zip

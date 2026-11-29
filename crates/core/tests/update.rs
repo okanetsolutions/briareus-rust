@@ -11,12 +11,12 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 const BUILD: &[u8] = b"MZ the new build";
 const BUILD_SHA: &str = "c80137d000014876bbcccd9e5751c407ba713995fdadc10ced290d585800ed03";
-const BUILD_URL: &str = "https://github.com/okanetsolutions/briareus-windows/releases/download/v1.85.0/Briareus.exe";
+const BUILD_URL: &str = "https://github.com/okanetsolutions/briareus-windows-rs/releases/download/v1.85.0/Briareus.exe";
 const ASSET_URL: &str = "https://release-assets.githubusercontent.com/github-production-release-asset/1?sig=abc";
 
 fn release_json() -> String {
     format!(
-        "{{\"tag_name\":\"v1.85.0\",\"html_url\":\"https://github.com/okanetsolutions/briareus-windows/releases/tag/v1.85.0\",\
+        "{{\"tag_name\":\"v1.85.0\",\"html_url\":\"https://github.com/okanetsolutions/briareus-windows-rs/releases/tag/v1.85.0\",\
          \"assets\":[{{\"name\":\"Briareus-windows-x64.zip\",\"size\":9,\"digest\":\"sha256:{BUILD_SHA}\",\"browser_download_url\":\"https://github.com/z.zip\"}},\
          {{\"name\":\"Briareus.exe\",\"size\":16,\"digest\":\"sha256:C80137D000014876BBCCCD9E5751C407BA713995FDADC10CED290D585800ED03\",\
          \"browser_download_url\":\"{BUILD_URL}\"}}]}}"
@@ -86,7 +86,7 @@ fn parsed_release() -> UpdateRelease {
 fn a_release_reads_its_executable_with_size_and_digest() {
     let r = parsed_release();
     assert_eq!(r.version, "1.85.0");
-    assert_eq!(r.page.as_deref(), Some("https://github.com/okanetsolutions/briareus-windows/releases/tag/v1.85.0"));
+    assert_eq!(r.page.as_deref(), Some("https://github.com/okanetsolutions/briareus-windows-rs/releases/tag/v1.85.0"));
     assert_eq!(r.url, BUILD_URL);
     assert_eq!(r.sha256, BUILD_SHA);
     assert_eq!(r.size, 16);

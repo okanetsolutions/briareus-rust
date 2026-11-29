@@ -424,7 +424,7 @@ mod tests {
     use briareus_core::update::{FetchReply, UPDATE_LATEST_URL, update_sha256};
     use std::cell::Cell;
 
-    const DOWNLOAD: &str = "https://github.com/okanetsolutions/briareus-windows/releases/download/v99.0.0/Briareus.exe";
+    const DOWNLOAD: &str = "https://github.com/okanetsolutions/briareus-windows-rs/releases/download/v99.0.0/Briareus.exe";
 
     fn exe_bytes() -> Vec<u8> {
         b"MZ fake executable".to_vec()
@@ -433,7 +433,7 @@ mod tests {
     fn release_json(version: &str) -> String {
         let bytes = exe_bytes();
         format!(
-            r#"{{"tag_name":"v{version}","html_url":"https://github.com/okanetsolutions/briareus-windows/releases/tag/v{version}","assets":[{{"name":"Briareus.exe","browser_download_url":"{DOWNLOAD}","size":{},"digest":"sha256:{}"}}]}}"#,
+            r#"{{"tag_name":"v{version}","html_url":"https://github.com/okanetsolutions/briareus-windows-rs/releases/tag/v{version}","assets":[{{"name":"Briareus.exe","browser_download_url":"{DOWNLOAD}","size":{},"digest":"sha256:{}"}}]}}"#,
             bytes.len(),
             update_sha256(&bytes).unwrap()
         )

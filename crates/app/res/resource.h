@@ -2,9 +2,9 @@
 #ifndef BRIAREUS_RESOURCE_H
 #define BRIAREUS_RESOURCE_H
 
-// The version, once: the resource script reads it for the executable's properties, the app draws it in the sidebar.
-#define APP_VERSION_COMMAS      1,194,0,0
-#define APP_VERSION_STRING      "1.194.0"
+// The version comes from the workspace Cargo.toml: build.rs writes APP_VERSION_COMMAS and APP_VERSION_STRING into
+// version.h in its output directory, which rc.exe finds on its include path.
+#include "version.h"
 
 #define IDI_APP                 101
 #define IDR_MANIFEST            2

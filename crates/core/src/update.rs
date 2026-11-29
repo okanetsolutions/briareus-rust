@@ -18,7 +18,7 @@ use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, GetLastError};
 use windows::Win32::Storage::FileSystem::{MOVE_FILE_FLAGS, MOVEFILE_REPLACE_EXISTING, MoveFileExW};
 use windows::core::PCWSTR;
 
-pub const UPDATE_LATEST_URL: &str = "https://api.github.com/repos/okanetsolutions/briareus-windows/releases/latest";
+pub const UPDATE_LATEST_URL: &str = "https://api.github.com/repos/okanetsolutions/briareus-windows-rs/releases/latest";
 pub const UPDATE_ASSET: &str = "Briareus.exe";
 
 const UPDATE_TIMEOUT_MS: i32 = 120000;
