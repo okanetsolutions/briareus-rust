@@ -31,7 +31,6 @@ pub mod store;
 pub mod terminal;
 pub mod theme;
 pub mod tokens;
-pub mod wire;
 
 #[cfg(test)]
 pub mod testing;

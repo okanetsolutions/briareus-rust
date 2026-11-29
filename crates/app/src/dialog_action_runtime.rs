@@ -10,7 +10,7 @@ use crate::dialogs::{attach_state, dialog_ctl_color, dialog_state, dialog_theme,
 use crate::pane::Pane;
 use crate::screens::ScreenRef;
 use crate::store;
-use crate::wire::board::BoardAction;
+use briareus_core::board::BoardAction;
 use briareus_core::models::RuntimeChoice;
 use briareus_core::strutil::utf8_to_wide;
 use std::cell::{Cell, RefCell};

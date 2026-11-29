@@ -5,7 +5,7 @@
 //! The C swapped the network for tests through a global `update_set_fetch`; here the network is a parameter of
 //! [`update_check_with`] and [`update_download_with`], and [`update_check`] and [`update_download`] use WinHTTP.
 
-use crate::api::{api_winhttp_error_text, api_winhttp_header};
+use crate::api::{api_winhttp_error_text, api_winhttp_header, crack_https_within, win32_code};
 use crate::json::Json;
 use crate::strutil::utf8_to_wide;
 use std::ffi::c_void;
@@ -166,42 +166,15 @@ impl Drop for Handle {
     }
 }
 
-fn win32_code(e: &windows::core::Error) -> u32 {
-    // TODO(dedupe): api (its win32_code is private)
-    let hr = e.code().0 as u32;
-    if hr & 0xFFFF_0000 == 0x8007_0000 { hr & 0xFFFF } else { hr }
-}
-
 fn last_error_text() -> String {
     // SAFETY: reads the calling thread's last error.
     api_winhttp_error_text(unsafe { GetLastError() }.0)
 }
 
-/// The host, port and path with query of an HTTPS URL.
+/// The host, port and path with query of an HTTPS URL, however long: room for the whole URL in each.
 fn crack_https(url: &str) -> Option<(Vec<u16>, u16, Vec<u16>)> {
-    // TODO(dedupe): api (its crack_https is private)
-    use windows::Win32::Networking::WinHttp::*;
-    let wurl = utf8_to_wide(url);
-    let cap = wurl.len();
-    let (mut host, mut path) = (vec![0u16; cap], vec![0u16; cap]);
-    let mut parts = URL_COMPONENTS {
-        dwStructSize: std::mem::size_of::<URL_COMPONENTS>() as u32,
-        lpszHostName: windows::core::PWSTR(host.as_mut_ptr()),
-        dwHostNameLength: cap as u32,
-        lpszUrlPath: windows::core::PWSTR(path.as_mut_ptr()),
-        dwUrlPathLength: cap as u32,
-        ..Default::default()
-    };
-    // SAFETY: the buffers outlive the call and hold the whole URL with its NUL.
-    unsafe { WinHttpCrackUrl(&wurl[..wurl.len() - 1], 0, &mut parts) }.ok()?;
-    if parts.nScheme != WINHTTP_INTERNET_SCHEME_HTTPS {
-        return None;
-    }
-    host.truncate(parts.dwHostNameLength as usize);
-    host.push(0);
-    path.truncate(parts.dwUrlPathLength as usize);
-    path.push(0);
-    Some((host, parts.nPort, path))
+    let cap = url.encode_utf16().count() + 1;
+    crack_https_within(url, cap, cap)
 }
 
 /// # Safety
