@@ -8,6 +8,7 @@ mod find_tests;
 mod format_tests;
 mod harness_tests;
 mod leave_tests;
+mod mail_wake_tests;
 mod pictures_tests;
 mod sidebar_tests;
 mod store_tests;
