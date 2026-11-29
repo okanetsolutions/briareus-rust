@@ -131,8 +131,8 @@ pub fn sidebar_footer_paint(cv: &mut Canvas, rc: &RECT, out: &mut FooterRects, s
         y += px(22);
     }
     let (left, right) = (rc.left + px(16), rc.right - px(10));
-    // TODO(port): app::updater (`updater_label`: the waiting release's version in the accent).
-    let (version, update) = (concat!("v", env!("CARGO_PKG_VERSION")), false);
+    let (version, update) = crate::updater::label();
+    let version = version.as_str();
     let sel = "\u{2611} Select";
     let sw = text_width(sel, FontId::Footnote);
     let vw = text_width(version, FontId::Caption2);
@@ -291,7 +291,13 @@ impl Screen for ProjectsScreen {
 
     fn footer_click(&mut self, cx: &Cx, pt: POINT) {
         let inside = |r: &RECT| pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom;
-        // TODO(port): app::updater (`updater_menu` on the version) and app::media (the player's buttons).
+        if inside(&self.footer.version_rc) {
+            if let Some(pane) = cx.pane() {
+                crate::updater::menu(&pane, pt);
+            }
+            return;
+        }
+        // TODO(port): app::media (the player's buttons).
         for (rc, action) in [(self.footer.ssh_rc, ACT_SSH), (self.footer.settings_rc, ACT_SETTINGS), (self.footer.signout_rc, ACT_SIGN_OUT)] {
             if inside(&rc) {
                 sidebar_common_action(cx, action);
