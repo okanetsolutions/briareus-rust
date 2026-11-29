@@ -133,7 +133,7 @@ pub fn dialog_owner() -> HWND {
 /// screen that asked while its dialog is open. Nested dialogs count. The dialog disables its owner itself, and
 /// enables it again before it hands the foreground back.
 pub fn modal_begin(owner: HWND) {
-    // TODO(port): app::sleep_mode (sleep_modal(true)).
+    crate::sleep_mode::modal(true);
     let first = m(|s| {
         s.modal += 1;
         s.modal == 1
@@ -158,7 +158,7 @@ pub fn modal_begin(owner: HWND) {
     detached::enable(Some(owner), false);
 }
 pub fn modal_end() {
-    // TODO(port): app::sleep_mode (sleep_modal(false)).
+    crate::sleep_mode::modal(false);
     let last = m(|s| {
         s.modal -= 1;
         s.modal == 0
@@ -501,8 +501,8 @@ fn set_root_of(pane: &Option<Pane>, screen: Option<ScreenRef>) {
 }
 
 fn rebuild_for_connection() {
-    // TODO(port): app::sleep_mode (sleep_scope_changed).
-    // TODO(port): app::ssh_servers (servers_ssh_scope_changed).
+    crate::sleep_mode::scope_changed();
+    crate::project::ssh::servers_ssh_scope_changed();
     let connected = store::connected();
     let (layout_was, pairing, sidebar, detail, panel, browser, overlay) = m(|s| {
         (s.connected_layout, s.pairing.clone(), s.sidebar.clone(), s.detail.clone(), s.panel.clone(), s.browser.clone(), s.overlay.clone())
@@ -816,8 +816,8 @@ fn close_requested(hwnd: HWND) {
         return;
     }
     // Open SSH and SFTP sessions end with the app, so it asks first.
-    // TODO(port): app::terminal (term_count/term_running) and app::sftp_session (sftp_live_count); none until then.
-    let (ssh, sftp) = (0usize, 0usize);
+    let ssh = (0..crate::terminal::count()).filter_map(crate::terminal::at).filter(|&t| crate::terminal::running(t)).count();
+    let sftp = crate::sftp_session::live_count();
     let live = ssh + sftp;
     if live > 0 {
         let kind = if sftp == 0 {
@@ -844,10 +844,12 @@ fn close_requested(hwnd: HWND) {
 }
 
 fn teardown() {
-    // TODO(port): app::sleep_mode (sleep_stop).
+    crate::sleep_mode::stop();
     detached::close_all();
-    // TODO(port): app::ssh_servers (servers_ssh_sessions_reset), app::terminal (term_shutdown),
-    // app::sftp_session (sftp_shutdown), app::media (media_stop).
+    crate::project::ssh::servers_ssh_sessions_reset();
+    crate::terminal::shutdown();
+    crate::sftp_session::shutdown();
+    // TODO(port): app::media (media_stop).
     // The overlay goes first, and its handle with it: the board's tab, freed with the detail, closes it.
     if let Some(o) = m(|s| s.overlay.take()) {
         o.destroy();
@@ -871,7 +873,7 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             theme_apply_window(hwnd);
             create_panes(hwnd);
             store::store_init(hwnd);
-            // TODO(port): app::sleep_mode (sleep_start).
+            crate::sleep_mode::start(hwnd);
             m(|s| s.connected_layout = true); // forces the first rebuild
             rebuild_for_connection();
             store::restore();
@@ -918,7 +920,7 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             }
         }
         WM_ACTIVATEAPP => {
-            // TODO(port): app::sleep_mode (sleep_deactivated).
+            crate::sleep_mode::deactivated();
             // SAFETY: a plain query.
             let iconic = unsafe { IsIconic(hwnd) }.as_bool();
             set_active(wp.0 != 0 && (!iconic || detached::any_shown()));
@@ -1117,7 +1119,12 @@ pub fn run() -> i32 {
         let _ = InitCommonControlsEx(&icc);
     }
     theme_init();
-    // TODO(port): app::sftp_session (sftp_askpass_main: started by ssh as its SSH_ASKPASS, the prompt alone).
+    // Started by ssh as its SSH_ASKPASS, for an SFTP session's password or host key: the prompt alone, no window.
+    if let Some(code) = crate::sftp_session::askpass_main() {
+        // SAFETY: balances the CoInitializeEx above.
+        unsafe { CoUninitialize() };
+        return code;
+    }
     // SAFETY: registering and creating the main window; its procedure is main_proc.
     let hwnd = unsafe {
         let icon = LoadIconW(Some(instance.into()), PCWSTR(IDI_APP as usize as *const u16)).unwrap_or_default();
@@ -1172,7 +1179,7 @@ pub fn run() -> i32 {
     // SAFETY: the thread's message loop.
     while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
         if msg.message == WM_KEYDOWN && msg.wParam.0 == 'H' as usize && key_down(VK_CONTROL.0) && key_down(VK_SHIFT.0) {
-            // TODO(port): app::project_ssh (offered() is false until ported): app_show_detail(ssh_servers_screen_new()).
+            // TODO(wave3): settings (screens::ssh_servers is the SSH servers page, app_show_detail(ssh_servers_screen_new())).
             if crate::project::ssh::offered() {
                 show_detail(screens::open(screens::ScreenKind::SshServers));
                 continue;
@@ -1192,8 +1199,10 @@ pub fn run() -> i32 {
             {
                 pane = Some(d);
             }
-            // TODO(port): app::terminal (term_is_window(focus): a terminal keeps Alt+Left).
-            if let Some(pane) = pane {
+            // A terminal keeps Alt+Left.
+            if let Some(pane) = pane
+                && !crate::terminal::is_window(focus)
+            {
                 // SAFETY: a message to our own pane.
                 unsafe {
                     SendMessageW(pane.hwnd(), WM_KEYDOWN, Some(WPARAM(VK_LEFT.0 as usize)), Some(LPARAM(0)));

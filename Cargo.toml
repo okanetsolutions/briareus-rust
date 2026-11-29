@@ -17,6 +17,9 @@ windows-core = "=0.62.2"
 version = "=0.62.2"
 # Generous on purpose: the core and the app share this list, so porting a module should not need to edit it.
 features = [
+    "Foundation",
+    "Media",
+    "Media_Control",
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Graphics_Direct2D",
@@ -30,6 +33,7 @@ features = [
     "Win32_Graphics_Imaging_D2D",
     "Win32_Media",
     "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
     "Win32_Media_MediaFoundation",
     "Win32_Media_Multimedia",
     "Win32_Networking_WinHttp",
@@ -46,6 +50,7 @@ features = [
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_Environment",
     "Win32_System_IO",
+    "Win32_System_JobObjects",
     "Win32_System_Kernel",
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",

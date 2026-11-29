@@ -526,12 +526,18 @@ pub fn open(kind: ScreenKind) -> ScreenRef {
         ScreenKind::Placeholder => placeholder_screen_new(),
         ScreenKind::Pairing => pairing::new(),
         ScreenKind::Projects => projects::new(),
+<<<<<<< efd058a
         ScreenKind::HomeAssistant => home_assistant::new(),
         ScreenKind::ProviderSettings => provider_settings::new(None, None),
         ScreenKind::Security => security::new(),
         ScreenKind::ServerResources => server_resources::new(),
         ScreenKind::WebApp => web_app::new(web_app::WebApp::WhatsApp),
         ScreenKind::Ci => ci::new(),
+=======
+        ScreenKind::Dashboard => dashboard::new(),
+        ScreenKind::Findings => findings::new(),
+        ScreenKind::Status => status::new(),
+>>>>>>> 7ecbc97280bea1d72955f8e05c0ad78a7df07843
         other => placeholder(other, None),
     }
 }
