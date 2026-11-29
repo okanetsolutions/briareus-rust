@@ -19,6 +19,7 @@ pub mod detached;
 pub mod dialog_action_runtime;
 pub mod dialogs;
 pub mod doc;
+pub mod forge_site;
 pub mod image_cache;
 pub mod media;
 pub mod pane;

@@ -1178,7 +1178,7 @@ pub fn run() -> i32 {
     // SAFETY: the thread's message loop.
     while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
         if msg.message == WM_KEYDOWN && msg.wParam.0 == 'H' as usize && key_down(VK_CONTROL.0) && key_down(VK_SHIFT.0) {
-            // TODO(wave3): settings (screens::ssh_servers is the SSH servers page, app_show_detail(ssh_servers_screen_new())).
+            // The SSH servers page (screens::ssh_servers), C `app_show_detail(ssh_servers_screen_new())`.
             if crate::project::ssh::offered() {
                 show_detail(screens::open(screens::ScreenKind::SshServers));
                 continue;
