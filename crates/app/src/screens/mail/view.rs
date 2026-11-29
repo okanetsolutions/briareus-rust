@@ -195,7 +195,7 @@ impl MailScreen {
             return;
         }
         self.filling = true;
-        set_edit_text(edit, &self.saved_label().to_string());
+        set_edit_text(edit, self.saved_label());
         self.filling = false;
         self.dirty = false;
     }

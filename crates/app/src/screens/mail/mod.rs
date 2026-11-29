@@ -6,6 +6,9 @@ pub(crate) mod internal;
 mod sync;
 mod view;
 
+#[cfg(test)]
+pub(crate) use view::edit_text as view_edit_text;
+
 use super::{Cx, HeaderInfo, Screen, ScreenKind, ScreenRef};
 use crate::app;
 use crate::common::epoch_milliseconds;
