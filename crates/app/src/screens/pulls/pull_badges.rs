@@ -272,7 +272,12 @@ pub(crate) fn doc_flow(doc: &mut Doc, x: i32, w: i32, indent: i32, mut d: FlowDa
         cx += r.w + if r.chip { px(5) } else { 0 };
     }
     let rc = RECT { left: x, top: doc.y, right: x + w, bottom: doc.y + cy + d.line_h };
+    // The runs also travel as the item's data (the C's `it->data`), where tests and handlers read them.
+    let data = d.clone();
     let i = doc.add(&rc, Paint::Custom(paint_flow(d)));
+    if let Some(it) = doc.item_mut(i) {
+        it.data = Some(Box::new(data));
+    }
     doc.y = rc.bottom;
     i
 }
