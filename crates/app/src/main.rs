@@ -19,6 +19,7 @@ pub mod detached;
 pub mod dialog_action_runtime;
 pub mod dialogs;
 pub mod doc;
+pub mod forge_site;
 pub mod image_cache;
 pub mod media;
 pub mod pane;
@@ -37,6 +38,7 @@ pub mod store;
 pub mod terminal;
 pub mod theme;
 pub mod tokens;
+pub mod updater;
 pub mod voice;
 pub mod webview;
 

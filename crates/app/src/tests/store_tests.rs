@@ -439,10 +439,72 @@ fn only_a_refusal_leaves_the_outcome_known() {
 }
 
 #[test]
-#[ignore = "needs the mcp_settings screen; un-ignore when screens::mcp_settings is ported (C test_mcp_admin_catalog_and_account_gates)"]
 fn mcp_settings_require_admin_catalog_routes_and_the_same_account() {
-    // Ported with screens::mcp_settings: `mcp_settings_supported` per permission and route set, and the form's header
-    // buttons after the connection is replaced.
+    use crate::screens::HeaderInfo;
+    use crate::screens::mcp_settings::{self, mcp_settings_supported};
+    let mut routes = vec![
+        route("GET", "/settings/mcp/servers", "admin"),
+        route("POST", "/settings/mcp/servers", "admin"),
+        route("PUT", "/settings/mcp/servers/{id}", "admin"),
+        route("DELETE", "/settings/mcp/servers/{id}", "admin"),
+        route("POST", "/settings/mcp/servers/{id}/connect", "admin"),
+        route("POST", "/settings/mcp/servers/{id}/finish-sign-in", "admin"),
+    ];
+    let calls =
+        ["settings_mcp_servers", "create_mcp_server", "update_mcp_server", "delete_mcp_server", "connect_mcp_server", "finish_mcp_sign_in"];
+    for (p, permission) in ["read", "manage", "admin"].into_iter().enumerate() {
+        store_fake(Some(permission), &routes);
+        for call in calls {
+            assert_eq!(mcp_settings_supported(call), p == 2, "{permission} {call}");
+        }
+    }
+    // A mistakenly weakened catalog still cannot expose admin controls.
+    routes[0].access = "read".into();
+    store_fake(Some("manage"), &routes);
+    assert!(!mcp_settings_supported(calls[0]));
+    routes[0].access = "admin".into();
+    store_fake(Some("admin"), &[]);
+    for call in calls {
+        assert!(!mcp_settings_supported(call));
+    }
+    store_fake(Some("admin"), &routes[..1]);
+    assert!(mcp_settings_supported(calls[0]));
+    assert!(!mcp_settings_supported(calls[4]));
+
+    let (first, second) = (client(), client());
+    store_fake(Some("admin"), &routes);
+    with_store(|s| s.client = Some(first.clone()));
+    let mut defaults = Json::parse_str(
+        "{\"name\":\"test\",\"transport\":\"http\",\"url\":\"https://mcp.example\",\"args\":[],\"repos\":[],\"enabled\":true,\"oauthRedirect\":\"callback\"}",
+    )
+    .unwrap();
+    let header = |screen: &crate::screens::ScreenRef| {
+        let mut h = HeaderInfo::default();
+        screen.with(|s, cx| s.header(cx, &mut h)).unwrap();
+        h
+    };
+    let screen = mcp_settings::new(None, Some(&defaults));
+    let h = header(&screen);
+    assert_eq!(screen.id(), Some("settings-mcp:new"));
+    assert_eq!(h.buttons.len(), 1);
+    assert!(h.buttons[0].enabled);
+    // Replaced connection invalidates the open form even with the same server and permission.
+    with_store(|s| s.client = Some(second.clone()));
+    assert_eq!(header(&screen).buttons.len(), 0);
+    screen.with(|s, cx| s.visible(cx, false)).unwrap();
+    screen.destroy();
+
+    with_store(|s| s.client = Some(first.clone()));
+    defaults.set_num("id", 1791403200000.0);
+    let screen = mcp_settings::new(Some(&defaults), None);
+    assert_eq!(screen.id(), Some("settings-mcp:1791403200000"));
+    let h = header(&screen);
+    assert_eq!(h.buttons.len(), 2);
+    assert!(h.buttons[1].enabled);
+    with_store(|s| s.device.permission = "manage".into());
+    assert_eq!(header(&screen).buttons.len(), 0);
+    screen.destroy();
+    store_reset();
 }
 
 #[test]

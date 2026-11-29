@@ -5,7 +5,7 @@
 //! projects with their session counts, and inside a project its conversations; what Spotify plays, ☑ Select,
 //! ⚙ Settings and the ⎋ Sign out button along the foot.
 
-use crate::store::{self, with_store};
+use crate::store::with_store;
 use briareus_core::json::Json;
 use briareus_core::models::permission_rank;
 use std::cell::Cell;
@@ -106,25 +106,20 @@ fn admin_device() -> bool {
     with_store(|s| s.has_device && permission_rank(Some(s.device.permission.as_str())) == 2)
 }
 
-/// C `mail_inbox_offered` (app/screen_mail_inbox.c). TODO(wave3): screens::mail_inbox (the mail agent's port).
-pub(crate) fn mail_inbox_offered() -> bool {
-    admin_device() && store::supports("settings_mail_accounts") && store::supports("mail_messages")
-}
+/// C `mail_inbox_offered` (app/screen_mail_inbox.c).
+pub(crate) use crate::screens::mail_inbox::mail_inbox_offered;
 
-/// C `mail_settings_offered` (app/screen_mail.c). TODO(wave3): screens::mail (the mail agent's port).
-pub(crate) fn mail_settings_offered() -> bool {
-    admin_device() && store::supports("settings_mail_accounts")
-}
+/// C `mail_settings_offered` (app/screen_mail.c).
+pub(crate) use crate::screens::mail::mail_settings_offered;
 
 // The player above the foot (app/media.c).
 pub(crate) use crate::media::{MediaCommand, MediaState, media_command, media_set_volume, media_state};
 
 /// C `updater_label`: the version, and whether a newer release waits (then "↑ v<latest>" in the accent).
-/// TODO(wave3): app::updater (the admin agent's port); until then the running version, never highlighted.
 pub(crate) fn updater_label() -> (String, bool) {
-    (concat!("v", env!("CARGO_PKG_VERSION")).to_string(), false)
+    crate::updater::label()
 }
-/// C `updater_menu`: the updates menu at `pt`. TODO(wave3): app::updater.
+/// C `updater_menu`: the updates menu at `pt`.
 pub(crate) fn updater_menu(pane: &crate::pane::Pane, pt: windows::Win32::Foundation::POINT) {
-    let _ = (pane, pt);
+    crate::updater::menu(pane, pt);
 }

@@ -807,12 +807,12 @@ fn retheme_panes() {
 
 fn close_requested(hwnd: HWND) {
     if !detached::can_leave_all() {
-        // TODO(port): app::updater (updater_restart_cancelled).
+        crate::updater::restart_cancelled();
         return;
     }
     let guarded = [detail_pane(), panel_pane(), overlay_pane()];
     if guarded.iter().flatten().any(|p| !p.can_leave()) {
-        // TODO(port): app::updater (updater_restart_cancelled).
+        crate::updater::restart_cancelled();
         return;
     }
     // Open SSH and SFTP sessions end with the app, so it asks first.
@@ -833,7 +833,7 @@ fn close_requested(hwnd: HWND) {
             if live == 1 { "it" } else { "them" }
         );
         if !confirm("Close Briareus?", &message, Some("Close"), true) {
-            // TODO(port): app::updater (updater_restart_cancelled).
+            crate::updater::restart_cancelled();
             return;
         }
     }
@@ -877,7 +877,8 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             m(|s| s.connected_layout = true); // forces the first rebuild
             rebuild_for_connection();
             store::restore();
-            // TODO(port): app::media (media_start), app::updater (updater_start).
+            // TODO(port): app::media (media_start).
+            crate::updater::start();
             return zero;
         }
         WM_SHOWWINDOW => pane_window_visibility(hwnd, wp.0 != 0),
@@ -1178,7 +1179,7 @@ pub fn run() -> i32 {
     // SAFETY: the thread's message loop.
     while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
         if msg.message == WM_KEYDOWN && msg.wParam.0 == 'H' as usize && key_down(VK_CONTROL.0) && key_down(VK_SHIFT.0) {
-            // TODO(wave3): settings (screens::ssh_servers is the SSH servers page, app_show_detail(ssh_servers_screen_new())).
+            // The SSH servers page (screens::ssh_servers), C `app_show_detail(ssh_servers_screen_new())`.
             if crate::project::ssh::offered() {
                 show_detail(screens::open(screens::ScreenKind::SshServers));
                 continue;
@@ -1215,7 +1216,7 @@ pub fn run() -> i32 {
             DispatchMessageW(&msg);
         }
     }
-    // TODO(port): app::updater (updater_relaunch_if_asked).
+    crate::updater::relaunch_if_asked();
     // SAFETY: balances CoInitializeEx.
     unsafe {
         CoUninitialize();
