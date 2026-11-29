@@ -1,9 +1,9 @@
 //! Port of app/project_forge.c: a project's Forge tab (see `internal` for what it shows). The accounts are read, then
 //! each account's servers page by page, then the picked server's sites; `view` lays it all out, and a site opens in
-//! place of its server's list (`site_stub`, standing in for app/forge_site*.c).
+//! place of its server's list (`site`, app/forge_site*.c).
 
 pub(crate) mod internal;
-pub(crate) mod site_stub;
+pub(crate) mod site;
 pub(crate) mod view;
 
 pub use internal::ProjectForge;
@@ -16,14 +16,14 @@ use crate::theme::open_web_url;
 use briareus_core::board::safe_web_url;
 use briareus_core::json::Json;
 use internal::*;
-use site_stub::ForgeSite;
+use site::ForgeSite;
 use std::collections::HashMap;
 use windows::Win32::Foundation::{POINT, RECT};
 
 /// The action numbers the tab uses from its `action_base` (C `PROJECT_FORGE_ACTIONS`).
 pub const ACTIONS: i32 = 16;
 
-const _: () = assert!(A_SITE_VIEW + site_stub::ACTIONS <= ACTIONS);
+const _: () = assert!(A_SITE_VIEW + site::ACTIONS <= ACTIONS);
 
 /// Whether this token may use the tab (C `project_forge_offered`): the Forge accounts and their servers and sites,
 /// which need an Admin token.
@@ -228,11 +228,6 @@ impl ProjectForge {
         true
     }
 
-    /// The [`TabHost`] of the site opened in this tab.
-    fn site_host(&self) -> TabHost<ForgeSite> {
-        let host = self.host.clone();
-        TabHost::new(move |s| host.locate(s).and_then(|p| p.site.as_mut()))
-    }
 
     fn scroll_to_top(cx: &Cx) {
         if let Some(pane) = cx.pane() {
@@ -247,7 +242,7 @@ impl ProjectTab for ProjectForge {
     }
 
     fn refresh(&mut self, cx: &Cx) {
-        // With a site open, âŸ³ reads the site's open tab again.
+        // With a site open, Ã¢Å¸Â³ reads the site's open tab again.
         if let Some(site) = &mut self.site {
             site.refresh(cx);
             return;
@@ -331,7 +326,7 @@ impl ProjectTab for ProjectForge {
                     return true;
                 }
                 let account = server.get("_account").num_or(0.0);
-                self.site = Some(ForgeSite::new(self.site_host(), self.base + A_SITE_VIEW, account, &server, &site));
+                self.site = Some(ForgeSite::new(cx, self.base + A_SITE_VIEW, account, &server, &site));
                 relayout(cx);
                 Self::scroll_to_top(cx);
             }

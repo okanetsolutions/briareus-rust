@@ -427,7 +427,7 @@ fn a_site_opens_in_place_and_back_returns_to_the_list() {
     // The first card is the project's own site, index 1 in Forge's order.
     action(&s, BASE + A_SITE_PAGE, 1);
     tab(&s, |p, _| {
-        let site = p.site.as_ref().expect("the site is open");
+        let site = p.site.as_ref().expect("the site is open").0.state();
         assert_eq!(site.base, BASE + A_SITE_VIEW);
         assert_eq!(site.account, 1.0);
         assert_eq!(site.server.get("name").str(), Some("web-1"));
@@ -437,11 +437,9 @@ fn a_site_opens_in_place_and_back_returns_to_the_list() {
     assert!(contains(&doc, "\u{2039} All sites on web-1"));
     assert!(!contains(&doc, "2 sites"));
     assert_eq!(header(&s), "Forge web-1 \u{B7} 10.0.0.11 \u{B7} ocean2 \u{B7} ams3");
-    // Refresh with a site open is the site's: nothing of the list is read again.
-    let reads = f.reads();
+    // Refresh with a site open is the site's (it reads the site again): nothing of the list is read again.
     tab(&s, |p, cx| p.refresh(cx));
-    assert_eq!(f.reads(), reads);
-    assert!(tab(&s, |p, _| p.selected_sites().is_some()));
+    assert!(tab(&s, |p, _| p.req.is_none() && p.req_sites.is_none() && p.selected_sites().is_some()));
     action(&s, BASE + A_BACK, 0);
     assert!(tab(&s, |p, _| p.site.is_none()));
     assert!(contains(&draw(&s), "2 sites"));

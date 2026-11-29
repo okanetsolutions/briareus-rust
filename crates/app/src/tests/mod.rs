@@ -26,15 +26,12 @@ mod mail_wake_tests;
 mod mcp_settings_tests;
 mod panel_tests;
 mod pictures_tests;
-<<<<<<< HEAD
 mod project_board_tests;
 mod project_files_tests;
 mod project_forge_tests;
 mod project_github_tests;
 mod project_run_tests;
-=======
 mod project_settings_tests;
->>>>>>> main
 mod projects_tests;
 mod provider_settings_tests;
 mod resources_tests;
