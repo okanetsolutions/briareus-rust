@@ -40,7 +40,7 @@ fn rule_readable(rule: &Json) -> bool {
 }
 
 /// C's `strtol` over the whole (already trimmed) text: an optional sign and decimal digits, nothing else.
-fn whole_number(text: &str) -> Option<i64> {
+pub(crate) fn whole_number(text: &str) -> Option<i64> {
     let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
     if digits.is_empty() || !digits.bytes().all(|c| c.is_ascii_digit()) {
         return None;
