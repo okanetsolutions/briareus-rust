@@ -73,12 +73,12 @@ pub(crate) const LOGIN_WAITS_MS: [i32; 4] = [10000, 30000, 60000, 120000];
 // MARK: Saving, cloning, deleting
 
 impl FormScreen {
-    /// The provider was saved under `id`. The screen's own `ScreenRef` id is fixed when it is wrapped, so the new id
-    /// is kept here and handed to the settings list.
-    fn form_set_id(&mut self, id: i32) {
+    /// The provider was saved under `id`: the screen takes its id, which Settings marks (C `form_set_id`).
+    fn form_set_id(&mut self, cx: &Cx, id: i32) {
         self.id = id;
-        self.screen_id = form_id(id);
-        settings_select_id(&self.screen_id);
+        let screen_id = form_id(id);
+        cx.screen().set_id(&screen_id);
+        settings_select_id(Some(&screen_id));
     }
 
     fn save_done(&mut self, cx: &Cx, req: Request) {
@@ -93,7 +93,7 @@ impl FormScreen {
             return;
         };
         let was_new = self.id == 0;
-        self.form_set_id(row_id(&row));
+        self.form_set_id(cx, row_id(&row));
         self.row = row;
         self.error = None;
         self.form_fill();
@@ -419,12 +419,11 @@ pub fn new(row: Option<&Json>, defaults: Option<&Json>) -> ScreenRef {
         _ => Json::object(),
     };
     let id = row_id(&row);
-    let mut s = FormScreen { row, id, screen_id: form_id(id), ..Default::default() };
+    let mut s = FormScreen { row, id, ..Default::default() };
     if id == 0 {
         s.focus_first = Some(F_LABEL);
         set_g_tab(T_PROVIDER);
     }
     s.form_fill();
-    let screen_id = s.screen_id.clone();
-    ScreenRef::new(Some(&screen_id), s)
+    ScreenRef::new(Some(&form_id(id)), s)
 }

@@ -96,7 +96,7 @@ impl PanelScreen {
     }
 
     fn session_op(&self, operation: &str, extra: Option<Json>) {
-        conversation_session_op(self.session.id(), operation, extra);
+        crate::screens::conversation::conversation_session_op(self.session.id(), operation, extra);
     }
 }
 
@@ -119,7 +119,7 @@ impl Screen for PanelScreen {
     fn action(&mut self, cx: &Cx, action: i32, arg: isize, _pt: POINT) {
         match action {
             ACT_OPEN_PR => open_web_url(self.pr.get("url").str_or("")),
-            ACT_VIEW_PR => app::push_detail(pull_detail_screen_new(&self.project, self.number)),
+            ACT_VIEW_PR => app::push_detail(crate::screens::pulls::pull_detail_new(&self.project, self.number, None, None)),
             ACT_COMMITS => {
                 self.commits_open = !self.commits_open;
                 cx.relayout();

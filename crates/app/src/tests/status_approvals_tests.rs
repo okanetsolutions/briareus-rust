@@ -3,7 +3,7 @@
 
 use crate::doc::Doc;
 use crate::pane::Pane;
-use crate::screens::status::review_cards::{APPROVAL_ACT_APPROVE, APPROVAL_ACT_SEND, APPROVAL_ACTIONS, APPROVAL_FORM_APPROVE};
+use crate::review_approvals_card::{APPROVAL_ACT_APPROVE, APPROVAL_ACT_SEND, APPROVAL_ACTIONS, APPROVAL_FORM_APPROVE};
 use crate::screens::status::{self, StatusScreen, internal::STATUS_APPROVALS_BASE};
 use crate::screens::{Cx, Screen, ScreenRef};
 use crate::store::{self, with_store};
@@ -377,7 +377,7 @@ fn a_pull_leaving_attention_hides_controls_and_reports_the_write() {
             }
             e.act(STATUS_APPROVALS_BASE + APPROVAL_ACT_SEND, 0);
             e.with(|s, cx| {
-                let action = s.approvals[0].form.action_base + APPROVAL_ACT_SEND;
+                let action = s.approvals[0].form.action_base() + APPROVAL_ACT_SEND;
                 s.approval_form_action(cx, 0, action, 0)
             });
             settle();

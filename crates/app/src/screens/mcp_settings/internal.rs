@@ -82,8 +82,6 @@ pub(crate) struct McpForm {
     pub(crate) row: Json,
     pub(crate) repos: Json,
     pub(crate) id: f64,
-    /// What the C kept in `base.id`: "settings-mcp:<id>", or "settings-mcp:new" until the create is known.
-    pub(crate) form_id: String,
     pub(crate) edits: [Option<HWND>; F_COUNT],
     pub(crate) rects: [RECT; F_COUNT],
     pub(crate) laid: [bool; F_COUNT],

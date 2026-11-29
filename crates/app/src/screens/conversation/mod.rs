@@ -7,13 +7,11 @@
 //! - `footer.rs`: screen_conversation_footer.c (the chips, the composer box and its buttons).
 //! - `composer.rs`: screen_conversation_composer.c (text, sending, voice, saved prompts).
 //! - `pictures.rs`: screen_conversation_pictures.c (a reply's pictures).
-//! - `stubs.rs`: the other wave-3 families' entry points this family calls, until they land.
 
 mod composer;
 mod events;
 mod footer;
 mod pictures;
-pub(crate) mod stubs;
 mod view;
 
 pub(crate) use composer::{
@@ -380,7 +378,7 @@ impl ConversationScreen {
         }
         if name == "delete" {
             // The sidebar drops the row now instead of at its next poll; the transcript goes with it.
-            stubs::sessions_forget(self.initial.repo(), self.initial.id());
+            crate::screens::projects::sessions_forget(self.initial.repo(), self.initial.id());
             // Beside the list there is nothing to go back to: the right-hand side empties instead.
             if let Some(pane) = cx.pane() {
                 if pane.depth() > 1 {
@@ -474,9 +472,9 @@ impl ConversationScreen {
         if app::detail_pane().as_ref() != Some(&pane) {
             return;
         }
-        if pane.root().as_ref() == Some(cx.screen()) && stubs::session_panel_wanted(self.session()) {
-            app::set_panel(Some(stubs::session_panel_screen_new(self.session())));
-            stubs::session_panel_update(self.session());
+        if pane.root().as_ref() == Some(cx.screen()) && crate::screens::panel::wanted(self.session()) {
+            app::set_panel(Some(crate::screens::panel::new(self.session())));
+            crate::screens::panel::update(self.session());
         } else {
             app::set_panel(None);
         }

@@ -10,7 +10,7 @@ pub use internal::BoardTab;
 use crate::app;
 use crate::doc::Doc;
 use crate::project::{ProjectTab, TabHost, cache_store, cache_value, relayout};
-use crate::screens::{self, Cx, DragPhase, HeaderInfo, ScreenKind, ScreenRef};
+use crate::screens::{self, Cx, DragPhase, HeaderInfo};
 use crate::store::{self, Request, request_error_into};
 use crate::common::now_seconds;
 use crate::theme::open_web_url;
@@ -37,15 +37,6 @@ pub const ACTIONS: i32 = 8;
 /// Whether the project's board is offered (C `board_tab_offered`): one is named in its settings and the server reads it.
 pub fn offered(project: &Project) -> bool {
     project.has_board && store::supports("project_board")
-}
-
-// TODO(wave3): screens::pulls (`issue_detail_screen_new`, `pull_detail_screen_new`, the `pulls` agent's); a
-// placeholder with the detail's id stands in until then.
-fn issue_detail_screen_new(project: &Project, issue: &IssueSummary) -> ScreenRef {
-    screens::placeholder(ScreenKind::Pulls, Some(&format!("issue:{}#{}", project.repo, issue.number)))
-}
-fn pull_detail_screen_new(project: &Project, number: i32, _pull: Option<&PullSummary>) -> ScreenRef {
-    screens::placeholder(ScreenKind::Pulls, Some(&format!("pull:{}#{}", project.repo, number)))
 }
 
 fn cache_key(repo: &str) -> String {
@@ -235,11 +226,11 @@ impl BoardTab {
                 parent: card.parent.clone(),
                 ..IssueSummary::default()
             };
-            app::set_overlay(Some(issue_detail_screen_new(&self.project, &issue)));
+            app::set_overlay(Some(screens::pulls::issue_detail_new(&self.project, &issue)));
             return;
         }
         if here && card.kind == "pull" && store::supports("pull") {
-            app::set_overlay(Some(pull_detail_screen_new(&self.project, card.number, None)));
+            app::set_overlay(Some(screens::pulls::pull_detail_new(&self.project, card.number, None, None)));
             return;
         }
         if let Some(url) = card.url.as_deref().filter(|u| safe_web_url(u)) {
@@ -252,7 +243,7 @@ impl BoardTab {
         let pulls = self.card_pulls(card);
         let Some(l) = pulls.get(index) else { return };
         if !board_link_is_foreign(l, &self.project.repo) && store::supports("pull") {
-            app::set_overlay(Some(pull_detail_screen_new(&self.project, l.number, pulls_find(&self.pulls, l.number))));
+            app::set_overlay(Some(screens::pulls::pull_detail_new(&self.project, l.number, None, pulls_find(&self.pulls, l.number))));
         } else if let Some(url) = l.url.as_deref().filter(|u| safe_web_url(u)) {
             open_web_url(url);
         }

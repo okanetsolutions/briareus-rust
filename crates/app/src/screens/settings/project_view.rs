@@ -206,7 +206,7 @@ impl FormScreen {
         let t = theme();
         doc.space(px(8));
         if self.read_only || !store::supports("settings_projects") {
-            self.github.layout(cx, doc, x, col);
+            self.github.layout_at(cx, doc, x, col);
             if project_github_offered() {
                 return;
             }
@@ -224,7 +224,7 @@ impl FormScreen {
         }
         match g_tab() {
             T_PROJECT => {
-                self.github.layout(cx, doc, x, col);
+                self.github.layout_at(cx, doc, x, col);
                 let (gap, top) = (px(14), doc.y);
                 let half = (col - gap) / 2;
                 self.field(doc, x, half, F_REPO);

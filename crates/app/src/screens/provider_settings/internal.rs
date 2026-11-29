@@ -90,8 +90,6 @@ pub(crate) struct FormScreen {
     pub row: Json,
     /// 0 until the provider is saved.
     pub id: i32,
-    /// The id the screen shows ("settings-provider:<id>"); see `form_set_id`.
-    pub screen_id: String,
     pub edits: [Option<HWND>; F_COUNT],
     pub rects: [RECT; F_COUNT],
     pub laid: [bool; F_COUNT],
@@ -133,8 +131,7 @@ pub(crate) struct FormScreen {
     pub error: Option<String>,
 }
 
-// TODO(wave3): screens::settings (`settings_providers_changed`, `settings_select_id`); the settings agent owns them.
-/// C `settings_providers_changed`: the settings sidebar reads its providers again (`cleared` after a delete).
-pub(crate) fn settings_providers_changed(_cleared: bool) {}
-/// C `settings_select_id`: the settings sidebar marks the row with this id.
-pub(crate) fn settings_select_id(_id: &str) {}
+/// The Settings sidebar's: it reads the providers again, and marks the row with an id (C `settings_providers_changed`,
+/// `settings_select_id`).
+pub(crate) use crate::screens::settings::loading::settings_providers_changed;
+pub(crate) use crate::screens::settings::settings_select_id;

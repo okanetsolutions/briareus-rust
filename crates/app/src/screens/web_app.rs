@@ -9,7 +9,7 @@ use crate::doc::Doc;
 use crate::theme::{DT_SINGLELINE, DT_WORDBREAK, FontId, open_web_url, px, theme};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use webview::WebView;
+use crate::webview::WebView;
 use windows::Win32::Foundation::{POINT, RECT};
 
 pub const KIND: ScreenKind = ScreenKind::WebApp;
@@ -184,7 +184,7 @@ impl Screen for WebAppScreen {
             }
             None => {
                 let app = self.app;
-                let web = Rc::new(WebView::new(hwnd, app.info().url, Box::new(move || web_changed(app))));
+                let web = Rc::new(WebView::new(hwnd, app.info().url, None, Box::new(move || web_changed(app))));
                 set_web(app, Some(web.clone()));
                 web
             }
@@ -223,38 +223,11 @@ impl Screen for WebAppScreen {
     }
 }
 
-// TODO(wave3): app::webview. A stand-in for the WebView2 browser (C webview.h) until agent `project` ports it: it
-// never becomes ready and reports, as a browser that could not start does, why, so the screen offers the system browser.
-mod webview {
-    use windows::Win32::Foundation::{HWND, RECT};
-
-    pub struct WebView {
-        error: Option<String>,
-    }
-
-    impl WebView {
-        /// C `webview_new`: `changed` hears the browser's state change, on the UI thread, later.
-        pub fn new(_parent: HWND, _url: &str, changed: Box<dyn Fn()>) -> WebView {
-            crate::store::defer(changed);
-            WebView { error: Some("The embedded browser is not available in this build.".to_string()) }
-        }
-        pub fn set_bounds(&self, _rc: &RECT) {}
-        pub fn show(&self, _shown: bool) {}
-        pub fn set_parent(&self, _parent: HWND) {}
-        pub fn reload(&self) {}
-        pub fn ready(&self) -> bool {
-            false
-        }
-        pub fn error(&self) -> Option<&str> {
-            self.error.as_deref()
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    //! No C suite covers app/screen_web_app.c; these check its page, header and browser lifecycle with the stand-in
-    //! browser. ACT_BROWSER is not exercised: it opens the system browser.
+    //! No C suite covers app/screen_web_app.c; these check its page, header and browser lifecycle with the WebView2
+    //! browser as tests have it: it never starts, as without the runtime. ACT_BROWSER is not exercised: it opens the
+    //! system browser.
     use super::*;
     use crate::screens;
     use crate::testing::{ScreenFixture, draw, find};
@@ -307,7 +280,7 @@ mod tests {
         let link = find(&doc, "Open in your browser instead \u{2197}").expect("the browser link");
         assert_eq!(doc.item(link).unwrap().action, ACT_BROWSER);
         assert!(doc.item(link).unwrap().hand);
-        assert!(find(&doc, "The embedded browser is not available in this build.").is_some());
+        assert!(find(&doc, "The Microsoft Edge WebView2 Runtime is not installed.").is_some());
         // A browser that failed is tried again on the next visit.
         s.with(|s, cx| s.visible(cx, false));
         s.with(|s, cx| s.visible(cx, true));

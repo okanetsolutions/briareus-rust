@@ -128,7 +128,7 @@ fn unix_now() -> i64 {
 /// Forgets the client and everything scoped to it.
 fn drop_client() {
     crate::attach_list::attach_lists_disconnect();
-    // TODO(port): app::image_cache (image_cache_reset).
+    crate::image_cache::reset();
     let client = with_store(|s| {
         s.status_detail_retry_until = 0.0;
         s.status_message_retry_until = 0.0;

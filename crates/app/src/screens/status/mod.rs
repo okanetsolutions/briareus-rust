@@ -7,12 +7,10 @@
 //!   interlock kept in the store across reopening.
 //! - `approvals.rs` (screen_status_approvals.c): the approvals asked for in place.
 //! - `view.rs` (screen_status_view.c): the layout and the native reply boxes.
-//! - `review_cards.rs`: TODO(wave3) stand-in for the pulls family's review_outcome_card and review_approvals_card.
 
 mod approvals;
 pub(crate) mod internal;
 mod questions;
-pub(crate) mod review_cards;
 mod view;
 
 pub use internal::{StatusApproval, StatusCard, StatusScreen};
@@ -252,7 +250,7 @@ impl StatusScreen {
         }
         let pull = &self.pulls[index];
         if let Some(project) = self.projects.iter().find(|p| p.repo == pull.repo) {
-            app::push_from(cx.screen(), pull_code_reviews_screen_new(project, pull.number));
+            app::push_from(cx.screen(), screens::pulls::pull_code_reviews_new(project, pull.number));
             return;
         }
         if let Some(href) = &pull.href {
@@ -320,7 +318,7 @@ impl Screen for StatusScreen {
         if current && store::supports("server_stats") {
             info.buttons.push(button(0xE9D9, STATUS_SERVER, "Server resources"));
         }
-        if current && security_supported() {
+        if current && screens::security::security_supported() {
             info.buttons.push(button(0xEA18, STATUS_SECURITY, "Security review of open pull requests"));
         }
         if current && store::supports("ci_stats") {
@@ -341,7 +339,7 @@ impl Screen for StatusScreen {
                 return;
             }
             STATUS_SECURITY => {
-                if self.current() && security_supported() {
+                if self.current() && screens::security::security_supported() {
                     app::push_from(cx.screen(), screens::security::new());
                 }
                 return;

@@ -1,9 +1,9 @@
 //! Port of app/screen_status_internal.h: the Status family's shared state, its action numbers, and the helpers its
 //! parts share (the connection check, the clock, the saved-response cache).
 
-use super::review_cards::ApprovalForm;
+use crate::review_approvals_card::ApprovalForm;
 use crate::common::Poller;
-use crate::screens::{ScreenKind, ScreenRef, placeholder};
+use crate::screens::ScreenRef;
 use crate::store::{self, Slot, with_store};
 use briareus_core::api::ApiClient;
 use briareus_core::json::Json;
@@ -169,13 +169,3 @@ pub(crate) fn conversation_screen_new(session: &Session) -> ScreenRef {
     crate::screens::conversation::new(session)
 }
 
-/// C `pull_code_reviews_screen_new(project, number)`: the pull request on its Code reviews tab. TODO(wave3):
-/// screens::pulls (the pulls agent's port); until then a placeholder with the pull request's id.
-pub(crate) fn pull_code_reviews_screen_new(project: &Project, number: i32) -> ScreenRef {
-    placeholder(ScreenKind::Pulls, Some(&format!("pull:{}#{}", project.repo, number)))
-}
-
-/// C `security_supported` (screen_security.c). TODO(wave3): screens::security owns it once ported.
-pub(crate) fn security_supported() -> bool {
-    store::supports("projects") && store::supports("pulls") && store::supports("code_review_rounds")
-}

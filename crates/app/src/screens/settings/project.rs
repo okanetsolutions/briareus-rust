@@ -7,6 +7,8 @@ use super::project_fields::{is_multiline, line_count};
 use super::rows::project_row_form_id;
 use super::{external, form_id, loading, row_id, set_g_tab, settings_select_id};
 use crate::app;
+use crate::project::TabHost;
+use crate::project::github::{ACT_PROJECT_GITHUB_CHECK, ACT_PROJECT_GITHUB_RELOAD, ProjectGithub};
 use crate::doc::Doc;
 use crate::screens::{Cx, HeaderInfo, Screen, ScreenRef};
 use crate::store::{self, Request, Slot};
@@ -24,33 +26,10 @@ pub(crate) const EN_CHANGE: i32 = 0x0300;
 
 // MARK: - The project's GitHub account
 
-// TODO(wave3): project::github (app/project_github.c, owned by the `project` agent; crate::project::github is a
-// placeholder). Only what the form calls, with the account's identity and access check left out: `layout` draws
-// nothing and `load`/`check` ask nothing until the real component replaces this.
-pub(crate) const ACT_PROJECT_GITHUB_CHECK: i32 = 1190;
-pub(crate) const ACT_PROJECT_GITHUB_RELOAD: i32 = 1191;
-
-/// The project's GitHub account diagnostics (C `ProjectGithub`), for `repo`.
-#[derive(Debug, Default)]
-pub(crate) struct ProjectGithub {
-    pub(crate) repo: Option<String>,
-}
-
-impl ProjectGithub {
-    /// C `project_github_init`.
-    pub(crate) fn init(repo: Option<&str>) -> ProjectGithub {
-        ProjectGithub { repo: repo.map(str::to_string) }
-    }
-    /// C `project_github_clear`: its requests are cancelled.
-    pub(crate) fn clear(&mut self) {
-        *self = ProjectGithub::default();
-    }
-    /// C `project_github_load`.
-    pub(crate) fn load(&mut self, _cx: &Cx, _retry: bool) {}
-    /// C `project_github_check`.
-    pub(crate) fn check(&mut self, _cx: &Cx) {}
-    /// C `project_github_layout`.
-    pub(crate) fn layout(&mut self, _cx: &Cx, _doc: &mut Doc, _x: i32, _w: i32) {}
+/// The form's GitHub account diagnostics, reached from the form screen (C `project_github_init(&s->github, &s->base,
+/// ..)`).
+fn github_new(repo: Option<&str>) -> ProjectGithub {
+    ProjectGithub::new(TabHost::new(|s: &mut dyn Screen| s.as_any_mut().downcast_mut::<FormScreen>().map(|f| &mut f.github)), repo)
 }
 
 /// C `project_github_offered`.
@@ -122,8 +101,7 @@ impl FormScreen {
         self.error = None;
         self.form_set_id(cx, row_id(&self.row));
         self.form_fill(Some(cx));
-        self.github.clear();
-        self.github = ProjectGithub::init(self.row.get("repo").str());
+        self.github.reset(self.row.get("repo").str());
         cx.relayout();
         cx.header_changed();
         loading::settings_projects_changed(self.id);
@@ -242,7 +220,7 @@ impl Screen for FormScreen {
         self.req_save = None;
         self.req_delete = None;
         self.req_runtimes = None;
-        self.github.clear();
+        self.github.reset(None);
         self.destroy_edits();
     }
 
@@ -427,7 +405,7 @@ pub fn project_settings_screen_new(row: Option<&Json>, defaults: Option<&Json>) 
     let id = row_id(&row);
     let read_only = !store::supports("settings_projects");
     let screen_id = if read_only { project_row_form_id(&row) } else { form_id(id) };
-    let github = ProjectGithub::init(if id != 0 || read_only { row.get("repo").str() } else { None });
+    let github = github_new(if id != 0 || read_only { row.get("repo").str() } else { None });
     let mut s = FormScreen {
         row,
         github,

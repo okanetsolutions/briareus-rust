@@ -9,7 +9,7 @@ use crate::app;
 use crate::canvas::Canvas;
 use crate::common::Poller;
 use crate::doc::Doc;
-use crate::screens::{Cx, Screen, ScreenKind, ScreenRef, placeholder};
+use crate::screens::{Cx, Screen, ScreenRef};
 use crate::sidebar_footer_controls::FooterRects;
 use crate::store::{self, Request, Slot};
 use crate::theme::{DT_LEFT, DT_WORDBREAK, FontId, px, theme};
@@ -50,10 +50,9 @@ pub fn new(project: &Project) -> ScreenRef {
     ScreenRef::new(Some(&id), SessionsScreen { project: project.clone(), ..Default::default() })
 }
 
-/// The pull request board of the project (C `screen_projects_board_screen`).
-/// TODO(wave3): screens::pulls (`pulls_screen_new(project)`); a placeholder with its id until then.
+/// The pull request board of the project (C `screen_projects_board_screen`: `pulls_screen_new(project)`).
 pub fn board_screen(project: &Project) -> ScreenRef {
-    placeholder(ScreenKind::Pulls, Some(&format!("pulls:{}", project.repo)))
+    crate::screens::pulls::new(project)
 }
 
 /// C `conversation_screen_new(session)`.

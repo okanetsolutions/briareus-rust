@@ -1157,8 +1157,8 @@ fn pull_requests_waiting_on_a_person_are_listed_and_open_on_code_reviews() {
         let top = window.top().expect("a top screen");
         assert_ne!(top, e.s);
         assert_eq!(top.id(), Some("pull:one/repo#12"));
-        // Skipped: C checked `((PullScreen *)top)->tab == PR_TAB_CODE_REVIEWS`; the pull screen is a placeholder
-        // until the pulls port (TODO(wave3)).
+        let tab = top.with_as::<crate::screens::pulls::internal::PullScreen, _>(|p, _| p.tab);
+        assert_eq!(tab, Some(crate::screens::pulls::internal::PR_TAB_CODE_REVIEWS));
         window.pop();
         assert_eq!(window.top().as_ref(), Some(&e.s));
         // A poll inside 30 seconds does not read again; a refresh does, and a click laid out for the old list does

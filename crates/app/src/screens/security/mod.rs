@@ -43,11 +43,6 @@ pub fn new() -> ScreenRef {
     ScreenRef::new(Some(&id), screen)
 }
 
-// TODO(wave3): screens::pulls (`pull_code_reviews_screen_new`, the pull request on its Code reviews tab).
-fn pull_code_reviews_screen_new(project: &Project, number: i32) -> ScreenRef {
-    super::placeholder(ScreenKind::Pulls, Some(&format!("pull:{}#{number}", project.repo)))
-}
-
 impl SecurityScreen {
     /// C `clear`.
     fn clear(&mut self) {
@@ -223,7 +218,7 @@ impl Screen for SecurityScreen {
             return;
         }
         let p = &self.pulls[index];
-        crate::app::push_from(cx.screen(), pull_code_reviews_screen_new(&p.project, p.number));
+        crate::app::push_from(cx.screen(), super::pulls::pull_code_reviews_new(&p.project, p.number));
     }
     fn visible(&mut self, cx: &Cx, shown: bool) {
         self.shown = shown;

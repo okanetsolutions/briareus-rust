@@ -42,7 +42,7 @@ const TTS_NOPREFIX: u32 = 0x02;
 const TTM_ADDTOOLW: u32 = WM_USER + 50;
 
 /// Where the foot's parts were painted, in pane client coordinates, and its native buttons (C `FooterRects`). The
-/// player's rectangles stay empty until app::media is ported.
+/// player's rectangles stay empty while no media session is open.
 #[derive(Clone, Debug, Default)]
 pub struct FooterRects {
     pub select_rc: RECT,

@@ -4,33 +4,19 @@
 //! pull request with all its approvals leaves.
 
 use super::internal::*;
-use super::review_cards::{APPROVAL_ACTIONS, ApprovalForm, ApprovalSent, FormAction, review_outcome_card};
+use crate::review_approvals_card::{APPROVAL_ACTIONS, ApprovalForm, ApprovalHost, ApprovalSent};
+use crate::review_outcome_card::review_outcome_card;
 use crate::doc::Doc;
-use crate::screens::{Cx, Screen};
+use crate::screens::Cx;
 use crate::store::{self, Request};
 use crate::theme::px;
 use briareus_core::json::Json;
 use briareus_core::pull_attention::{PullAttention, PullAttentionKind};
-use briareus_core::review_outcome::{ReviewApprovals, ReviewOutcomeSource, review_outcome_keep};
-use windows::Win32::Foundation::{HWND, RECT};
+use briareus_core::review_outcome::{ReviewOutcomeSource, review_outcome_keep};
+use windows::Win32::Foundation::RECT;
 
 fn same_pull(a: &StatusApproval, pull: &PullAttention) -> bool {
     a.number == pull.number && a.repo == pull.repo
-}
-
-/// The note box's keys, routed to the approval whose box it is.
-fn box_keys(screen: &mut dyn Screen, cx: &Cx, hwnd: HWND, which: i32) {
-    let Some(s) = screen.as_any_mut().downcast_mut::<StatusScreen>() else { return };
-    let Some(index) = s.approvals.iter().position(|a| a.form.note_box == Some(hwnd)) else { return };
-    let action = s.approvals[index].form.action_base + which;
-    s.approval_form_action(cx, index, action, 0);
-}
-
-impl StatusApproval {
-    /// The approvals the card shows now (the C host's `approvals`): none once attention no longer lists it.
-    fn shown(&self) -> Option<&ReviewApprovals> {
-        if self.listed { self.outcome.as_ref().map(|o| &o.approvals) } else { None }
-    }
 }
 
 impl StatusScreen {
@@ -124,21 +110,16 @@ impl StatusScreen {
 
     /// Runs one of approval `index`'s card actions against what it shows now; false for any other action.
     pub fn approval_form_action(&mut self, cx: &Cx, index: usize, action: i32, arg: isize) -> bool {
-        let a = &mut self.approvals[index];
-        let shown = if a.listed { a.outcome.as_ref().map(|o| o.approvals.clone()) } else { None };
-        match a.form.action(cx, action, arg, shown.as_ref()) {
-            FormAction::NotMine => false,
-            FormAction::Handled => true,
-            FormAction::Send { operation, args } => {
-                // A read under way may predate the write and gives way (the host's `sending`).
-                a.req = None;
-                let id = a.id;
-                let done = cx.deliver(move |s: &mut StatusScreen, cx: &Cx, req: Request| s.approval_done(cx, id, req));
-                a.form.req = Some(store::call(operation, args, 0, done));
-                cx.relayout();
-                true
-            }
-        }
+        let StatusApproval { form, outcome, listed, req, id, .. } = &mut self.approvals[index];
+        let id = *id;
+        // No other write of Status's holds this one back (C `no_other_write`).
+        let host = ApprovalHost { approvals: if *listed { outcome.as_ref().map(|o| &o.approvals) } else { None }, busy: false };
+        form.action(cx, action, arg, host, |operation, args| {
+            // A read under way may predate the write and gives way (the host's `before_write`).
+            *req = None;
+            let done = cx.deliver(move |s: &mut StatusScreen, cx: &Cx, req: Request| s.approval_done(cx, id, req));
+            store::call(operation, args, 0, done)
+        })
     }
 
     /// One kept for `pull`, moved out of the old list, or a new one (C `take`).
@@ -168,7 +149,11 @@ impl StatusScreen {
             stale: true,
             listed: false,
             req: None,
-            form: ApprovalForm::new(&pull.repo, pull.number, STATUS_APPROVALS_BASE, true, box_keys),
+            form: {
+                let mut form = ApprovalForm::default();
+                form.init(&pull.repo, pull.number, STATUS_APPROVALS_BASE, true);
+                form
+            },
         }
     }
 
@@ -194,7 +179,7 @@ impl StatusScreen {
         }
         self.approvals = next;
         for i in 0..self.approvals.len() {
-            self.approvals[i].form.action_base = STATUS_APPROVALS_BASE + i as i32 * APPROVAL_ACTIONS;
+            self.approvals[i].form.set_action_base(STATUS_APPROVALS_BASE + i as i32 * APPROVAL_ACTIONS);
             if self.approvals[i].listed && self.approvals[i].stale {
                 self.read_review(cx, i);
             }
@@ -219,8 +204,8 @@ impl StatusScreen {
         }
         let Some(outcome) = &a.outcome else { return };
         review_outcome_card(doc, x, w, outcome, true);
-        let shown = a.shown().cloned();
-        a.form.layout(doc, x, w, shown.as_ref());
+        let host = ApprovalHost { approvals: if a.listed { Some(&outcome.approvals) } else { None }, busy: false };
+        a.form.layout(doc, x, w, &host);
     }
 
     /// C `status_approvals_place`.

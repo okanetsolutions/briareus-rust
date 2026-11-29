@@ -7,7 +7,7 @@ use crate::app;
 use crate::canvas::{Canvas, text_width};
 use crate::doc::{Doc, Item, Paint};
 use crate::pane::Pane;
-use crate::screens::{self, ScreenKind, placeholder};
+use crate::screens;
 use crate::sidebar_footer_controls::{FOOT_SIGN_OUT_GLYPH, FooterRects};
 use crate::ssh_approvals;
 use crate::store;
@@ -396,7 +396,7 @@ pub fn sidebar_common_action(pane: Option<&Pane>, action: i32) -> bool {
     match action {
         ACT_SSH => {
             if project_ssh_offered() {
-                app::show_detail(screens::open(ScreenKind::SshServers));
+                app::show_detail(screens::ssh_servers::new());
             }
         }
         ACT_MAIL => {
@@ -408,8 +408,7 @@ pub fn sidebar_common_action(pane: Option<&Pane>, action: i32) -> bool {
         }
         ACT_STATUS => app::show_detail(screens::status::new()),
         ACT_DASHBOARD => app::show_detail(screens::dashboard::new()),
-        // TODO(wave3): screens::web_app (`web_app_screen_new(WEB_APP_WHATSAPP)`).
-        ACT_WHATSAPP => app::show_detail(placeholder(ScreenKind::WebApp, Some("whatsapp"))),
+        ACT_WHATSAPP => app::show_detail(screens::web_app::new(screens::web_app::WebApp::WhatsApp)),
         ACT_FINDINGS => {
             if ssh_approvals::offered() {
                 app::show_detail(screens::findings::new());
@@ -418,7 +417,7 @@ pub fn sidebar_common_action(pane: Option<&Pane>, action: i32) -> bool {
         // Settings take the sidebar's place, as the dashboard's settings page has a sidebar of its own.
         ACT_SETTINGS => {
             if let Some(pane) = pane {
-                pane.push(screens::open(ScreenKind::Settings));
+                pane.push(screens::settings::new());
             }
         }
         ACT_SIGN_OUT => sign_out(),

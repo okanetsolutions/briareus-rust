@@ -5,26 +5,15 @@
 use super::internal::{SECURITY_OPEN, SECURITY_PULL_LIMIT, SecurityPull, SecurityScreen};
 use crate::doc::Doc;
 use crate::screens::Cx;
-use crate::theme::{Color, DT_WORDBREAK, FontId, px, theme};
+use crate::review_outcome_card::review_tone_color;
+use crate::theme::{DT_WORDBREAK, FontId, px, theme};
 use briareus_core::review_outcome::{
-    ReviewSecurity, ReviewTone, review_reason_is_note, review_reason_tone, review_security_line, review_security_tone,
+    ReviewSecurity, review_reason_is_note, review_reason_tone, review_security_line, review_security_tone,
 };
 use briareus_core::review_security::{
     SECURITY_RANKS, SecurityRank, review_security_findings_line, review_security_rank, review_security_risk_note,
     review_security_summary,
 };
-
-// TODO(wave3): review_outcome_card (`review_tone_color`).
-fn review_tone_color(tone: ReviewTone) -> Color {
-    let t = theme();
-    match tone {
-        ReviewTone::Running => t.accent,
-        ReviewTone::Ok => t.ok,
-        ReviewTone::Warn => t.warn,
-        ReviewTone::Danger => t.danger,
-        ReviewTone::Muted => t.secondary,
-    }
-}
 
 fn security_of(p: &SecurityPull) -> Option<&ReviewSecurity> {
     p.outcome.as_ref().map(|o| &o.security).filter(|s| s.present)

@@ -33,10 +33,6 @@ pub fn offered() -> bool {
     store::can_manage() && store::supports("serve_branch")
 }
 
-/// TODO(wave3): screens::projects `sessions_forget` (the home agent's): drops a deleted session from the saved
-/// sidebar list and the sidebar on screen. Until it lands the sidebar drops the row at its next poll.
-fn sessions_forget(_repo: &str, _id: &str) {}
-
 impl ProjectRun {
     /// C `PROJECT_RUN_ACTIONS`.
     pub const ACTIONS: i32 = ACTIONS;
@@ -397,7 +393,7 @@ impl ProjectRun {
             }
             // The sidebar drops the row now instead of at its next poll.
             if let Some(id) = &id {
-                sessions_forget(&self.repo, id);
+                crate::screens::projects::sessions_forget(Some(&self.repo), id);
             }
         } else {
             request_error_into(&mut self.delete_error, &req);

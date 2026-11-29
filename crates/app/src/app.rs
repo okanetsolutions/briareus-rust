@@ -788,7 +788,7 @@ fn set_active(active: bool) {
     if store::with_store(|s| std::mem::replace(&mut s.active, active)) == active {
         return;
     }
-    // TODO(port): app::media (media_set_active).
+    crate::media::media_set_active(active);
     pane_activate_all(active);
 }
 
@@ -866,7 +866,7 @@ fn teardown() {
     crate::project::ssh::servers_ssh_sessions_reset();
     crate::terminal::shutdown();
     crate::sftp_session::shutdown();
-    // TODO(port): app::media (media_stop).
+    crate::media::media_stop();
     // The overlay goes first, and its handle with it: the board's tab, freed with the detail, closes it.
     if let Some(o) = m(|s| s.overlay.take()) {
         o.destroy();
@@ -894,7 +894,7 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             m(|s| s.connected_layout = true); // forces the first rebuild
             rebuild_for_connection();
             store::restore();
-            // TODO(port): app::media (media_start).
+            crate::media::media_start(hwnd);
             crate::updater::start();
             return zero;
         }
@@ -975,7 +975,12 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             pop_out_detail();
             return zero;
         }
-        // TODO(port): app::media (WM_APP_MEDIA_CHANGED: the sidebar's footer changed).
+        crate::media::WM_APP_MEDIA_CHANGED => {
+            if let Some(sidebar) = sidebar_pane() {
+                sidebar.footer_changed();
+            }
+            return zero;
+        }
         store::WM_APP_REQUEST_DONE | store::WM_APP_ASYNC_DONE => {
             store::store_handle_message(msg, wp, lp);
             return zero;

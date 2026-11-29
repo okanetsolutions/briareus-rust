@@ -1,12 +1,11 @@
 //! Port of tests/app_mcp_settings_tests.c: the MCP server form over the fixture transport, with its native Edits.
 //!
-//! The C suite also mounts the real Settings sidebar and counts the reads `settings_mcp_changed` makes it do. Settings
-//! is not ported yet (its stand-in is `mcp_settings::settings_stub`), so those reads are counted as calls of the
-//! stand-in instead, and each pump expects one completion fewer. The form's own id is `form_id`: a `ScreenRef`'s id
-//! cannot change, so the C's `screen->id` after a reconciled create is read from the form.
+//! As in the C suite, two cases mount the real Settings sidebar and count the reads `settings_mcp_changed` makes it
+//! do. The C's `screen->id` after a reconciled create is the screen's `current_id`.
 
 use crate::screens::mcp_settings::internal::{ACT_FOCUS, McpForm};
-use crate::screens::mcp_settings::{self, settings_stub};
+use crate::pane::Pane;
+use crate::screens::mcp_settings;
 use crate::screens::{Cx, HeaderButton, HeaderInfo, ScreenRef};
 use crate::testing::{self, ScreenFixture, action, draw, find, modal_answer};
 use briareus_core::json::Json;
@@ -27,10 +26,6 @@ fn routes() -> Vec<Route> {
         r("POST", "/settings/mcp/servers/{id}/connect"),
         r("POST", "/settings/mcp/servers/{id}/finish-sign-in"),
     ]
-}
-
-fn changed() -> usize {
-    settings_stub::CHANGED.with(std::cell::Cell::get)
 }
 
 struct Form {
@@ -60,6 +55,14 @@ impl Form {
             form.f.pump(1);
         }
         form
+    }
+    /// C `settings_sidebar`: the real Settings screen on a sidebar pane of its own, never shown, which the form tells
+    /// when its list changed.
+    fn settings_sidebar(&self) -> (ScreenRef, Pane) {
+        let sidebar = Pane::create(self.f.parent.expect("the form is mounted"), true);
+        let settings = crate::screens::settings::new();
+        settings.set_pane(Some(&sidebar));
+        (settings, sidebar)
     }
     fn registry(&self, listed: bool) {
         let mut reply = Json::object();
@@ -329,7 +332,7 @@ fn mcp_uncertain_and_postcommit_failed_creates_reconcile_names_without_automatic
             f.registry(committed);
             f.f.resume().set();
             f.f.pump(2);
-            let id = f.form(|s, _| s.form_id.clone());
+            let id = f.s.current_id().unwrap_or_default();
             assert_eq!(id, if committed { "settings-mcp:456" } else { "settings-mcp:new" });
             assert_eq!(f.f.writes(), 1);
             f.click("Advanced OAuth");
@@ -383,6 +386,7 @@ fn mcp_detached_writes_complete_safely_after_controls_and_their_form_are_destroy
     for deleting in [false, true] {
         for allowed in [false, true] {
             let f = Form::new(true);
+            let (settings, sidebar) = f.settings_sidebar();
             f.f.state().block_write = true;
             if deleting {
                 let info = f.header();
@@ -401,12 +405,14 @@ fn mcp_detached_writes_complete_safely_after_controls_and_their_form_are_destroy
             if !allowed {
                 f.f.set_permission("read");
             }
-            let (reads, before) = (f.f.reads(), changed());
+            let reads = f.f.reads();
             f.f.resume().set();
-            f.f.pump(1);
+            // The write, and Settings reading its MCP list again when the write may still be made.
+            f.f.pump(if allowed { 2 } else { 1 });
             assert_eq!(f.f.writes(), 1);
-            assert_eq!(f.f.reads(), reads);
-            assert_eq!(changed(), before + usize::from(allowed));
+            assert_eq!(f.f.reads(), reads + usize::from(allowed));
+            settings.destroy();
+            sidebar.destroy();
         }
     }
 }
@@ -414,27 +420,28 @@ fn mcp_detached_writes_complete_safely_after_controls_and_their_form_are_destroy
 #[test]
 fn mcp_polled_status_changes_and_authoritative_deletion_refresh_the_linked_settings_screen() {
     let mut f = Form::new(true);
+    let (settings, sidebar) = f.settings_sidebar();
     f.row.set("status", "ready");
     f.row.set_bool("signedIn", true);
     f.registry(true);
-    let (reads, before) = (f.f.reads(), changed());
+    let reads = f.f.reads();
+    // A changed status reads the form's server and makes Settings read its list again.
     f.s.with(|s, cx| s.refresh(cx)).unwrap();
-    f.f.pump(1);
-    assert_eq!(f.f.reads(), reads + 1);
-    assert_eq!(changed(), before + 1);
-    f.s.with(|s, cx| s.refresh(cx)).unwrap();
-    f.f.pump(1);
+    f.f.pump(2);
     assert_eq!(f.f.reads(), reads + 2);
-    assert_eq!(changed(), before + 1);
-    f.edit("Label", "Unsaved draft");
-    f.registry(false);
     f.s.with(|s, cx| s.refresh(cx)).unwrap();
     f.f.pump(1);
     assert_eq!(f.f.reads(), reads + 3);
-    assert_eq!(changed(), before + 2);
+    f.edit("Label", "Unsaved draft");
+    f.registry(false);
+    f.s.with(|s, cx| s.refresh(cx)).unwrap();
+    f.f.pump(2);
+    assert_eq!(f.f.reads(), reads + 5);
     assert!(!f.save_button().enabled);
     f.save();
     assert_eq!(f.f.writes(), 0);
+    settings.destroy();
+    sidebar.destroy();
 }
 
 #[test]

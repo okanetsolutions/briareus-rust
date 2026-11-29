@@ -27,30 +27,14 @@ pub(crate) use view::{edit_text, set_text};
 
 pub const KIND: ScreenKind = ScreenKind::McpSettings;
 
-// TODO(wave3): screens::settings — `settings_mcp_changed`, `settings_select_id` and `settings_project_rows` belong to
-// the Settings sidebar (app/screen_settings*.c), which is not ported yet. Until it is, these stand in for them.
-pub(crate) mod settings_stub {
-    use briareus_core::json::Json;
+use crate::screens::settings::loading::settings_mcp_changed;
+use crate::screens::settings::settings_select_id;
 
-    #[cfg(test)]
-    thread_local! {
-        /// How often the form told Settings its MCP list changed (where the C suite counts the sidebar's reads).
-        pub(crate) static CHANGED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    }
-
-    /// C `settings_mcp_changed`: the sidebar reads its MCP list again.
-    pub(crate) fn settings_mcp_changed() {
-        #[cfg(test)]
-        CHANGED.with(|c| c.set(c.get() + 1));
-    }
-    /// C `settings_select_id`: the sidebar marks the row with this id.
-    pub(crate) fn settings_select_id(_id: &str) {}
-    /// C `settings_project_rows`: the projects the sidebar loaded, for the repository picker.
-    pub(crate) fn settings_project_rows() -> Json {
-        Json::array()
-    }
+/// The projects the Settings sidebar loaded, for the repository picker; none while it is not up (C
+/// `settings_project_rows`, NULL then).
+pub(crate) fn settings_project_rows() -> Json {
+    crate::screens::settings::settings_project_rows().unwrap_or_else(Json::array)
 }
-use settings_stub::{settings_mcp_changed, settings_project_rows, settings_select_id};
 
 /// Whether this connection may make an MCP registry call: an Admin token on a server offering it.
 pub fn mcp_settings_supported(operation: &str) -> bool {
@@ -89,7 +73,7 @@ fn departed_write_done(client: Option<&Arc<ApiClient>>) {
 /// C `mcp_settings_screen_new`: the form for `row`, or a new server prefilled from `defaults`.
 pub fn new(row: Option<&Json>, defaults: Option<&Json>) -> ScreenRef {
     let form = McpForm::new(row, defaults);
-    let id = form.form_id.clone();
+    let id = form_id(form.id);
     ScreenRef::new(Some(&id), form)
 }
 
@@ -102,7 +86,6 @@ impl McpForm {
             row,
             repos: Json::array(),
             id,
-            form_id: form_id(id),
             edits: [None; F_COUNT],
             rects: [RECT::default(); F_COUNT],
             laid: [false; F_COUNT],
@@ -181,10 +164,13 @@ impl McpForm {
         }
     }
 
-    fn adopt_id(&mut self, id: f64) {
+    /// The form now stands for server `id`: the screen takes its id, which Settings marks (C `free(screen->id);
+    /// screen->id = form_id(id); settings_select_id(screen->id)`).
+    fn adopt_id(&mut self, cx: &Cx, id: f64) {
         self.id = id;
-        self.form_id = form_id(id);
-        settings_select_id(&self.form_id);
+        let id = form_id(id);
+        cx.screen().set_id(&id);
+        settings_select_id(Some(&id));
     }
 
     fn read_done(&mut self, cx: &Cx, req: Request, client: Option<&Arc<ApiClient>>) {
@@ -216,7 +202,7 @@ impl McpForm {
                 }
             }
             if creating {
-                self.adopt_id(mcp_server_id(&row));
+                self.adopt_id(cx, mcp_server_id(&row));
             }
             self.status_update(&row);
             if visible_changed {
@@ -314,7 +300,7 @@ impl McpForm {
             return;
         }
         let draft_name = (req.tag == ACT_SAVE && self.id == 0.0).then(|| edit_text(self.edits[F_NAME]));
-        self.adopt_id(rid);
+        self.adopt_id(cx, rid);
         self.status_update(&row);
         self.uncertain = false;
         self.create_retry = false;

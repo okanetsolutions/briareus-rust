@@ -536,7 +536,10 @@ pub fn placeholder_screen_new() -> ScreenRef {
     ScreenRef::new(Some("placeholder"), Placeholder { kind: ScreenKind::Placeholder })
 }
 
-/// The constructor of each kind with no arguments, as a placeholder or its port: what `app` and tests open.
+/// The constructor of each kind with no arguments: what `app` and tests open. A form's row and defaults may be
+/// absent, as in the C (a new row). The kinds whose C constructor needs a session, project, pull request or URL
+/// (Browser, Conversation, Files, Image, MailWake, NewSession, Panel, Pulls, Resources, Webhook) have no such
+/// constructor and open as a placeholder of their kind; callers make them with their own `new(..)`.
 pub fn open(kind: ScreenKind) -> ScreenRef {
     match kind {
         ScreenKind::Placeholder => placeholder_screen_new(),
@@ -548,6 +551,11 @@ pub fn open(kind: ScreenKind) -> ScreenRef {
         ScreenKind::SshServers => ssh_servers::new(),
         ScreenKind::HomeAssistant => home_assistant::new(),
         ScreenKind::ProviderSettings => provider_settings::new(None, None),
+        ScreenKind::McpSettings => mcp_settings::new(None, None),
+        ScreenKind::SettingsProject => settings::project::project_settings_screen_new(None, None),
+        ScreenKind::SettingsGithub => settings::github::github_settings_screen_new(None, None),
+        ScreenKind::SettingsSsh => settings::ssh::ssh_settings_screen_new(None, None),
+        ScreenKind::SettingsForge => settings::forge::forge_settings_screen_new(None, None),
         ScreenKind::Security => security::new(),
         ScreenKind::ServerResources => server_resources::new(),
         ScreenKind::WebApp => web_app::new(web_app::WebApp::WhatsApp),

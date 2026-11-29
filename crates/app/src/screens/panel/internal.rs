@@ -2,7 +2,6 @@
 //! its pull request, commits and reviews, and under them the session's context usage.
 
 use crate::common::Poller;
-use crate::screens::{ScreenKind, ScreenRef, placeholder};
 use crate::store::{Slot, with_store};
 use briareus_core::json::Json;
 use briareus_core::models::{Project, Session};
@@ -43,16 +42,4 @@ pub(crate) fn cache_store(key: &str, value: &Json) {
     if let Some(cache) = with_store(|s| s.cache.clone()) {
         cache.store(value, key);
     }
-}
-
-/// A pull request's detail page (C `pull_detail_screen_new(project, number, NULL, NULL)`).
-/// TODO(wave3): screens::pulls (pull_detail_screen_new); a placeholder with the detail's id until then.
-pub(crate) fn pull_detail_screen_new(project: &Project, number: i32) -> ScreenRef {
-    placeholder(ScreenKind::Pulls, Some(&format!("pull:{}#{number}", project.repo)))
-}
-
-/// Runs a session operation through the conversation on screen (C `conversation_session_op`).
-/// TODO(wave3): screens::conversation (conversation_session_op); nothing happens until then.
-pub(crate) fn conversation_session_op(session_id: &str, operation: &str, extra: Option<Json>) {
-    let _ = (session_id, operation, extra);
 }
