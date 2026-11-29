@@ -13,4 +13,5 @@ mod pictures_tests;
 mod sftp_picker_tests;
 mod sftp_session_tests;
 mod sidebar_tests;
+mod ssh_tests;
 mod store_tests;

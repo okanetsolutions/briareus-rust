@@ -1,4 +1,4 @@
-﻿//! Briareus for Windows: the main window, its columns, and the navigation between them (port of app/main.c).
+//! Briareus for Windows: the main window, its columns, and the navigation between them (port of app/main.c).
 //!
 //! One module per C file of `app/`. See ARCHITECTURE.md for the Screen trait, the Doc layout API, the pane lifecycle
 //! and the store's request lifecycle.

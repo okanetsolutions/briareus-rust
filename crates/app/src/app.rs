@@ -502,7 +502,7 @@ fn set_root_of(pane: &Option<Pane>, screen: Option<ScreenRef>) {
 
 fn rebuild_for_connection() {
     // TODO(port): app::sleep_mode (sleep_scope_changed).
-    // TODO(port): app::ssh_servers (servers_ssh_scope_changed).
+    crate::project::ssh::servers_ssh_scope_changed();
     let connected = store::connected();
     let (layout_was, pairing, sidebar, detail, panel, browser, overlay) = m(|s| {
         (s.connected_layout, s.pairing.clone(), s.sidebar.clone(), s.detail.clone(), s.panel.clone(), s.browser.clone(), s.overlay.clone())
@@ -816,8 +816,8 @@ fn close_requested(hwnd: HWND) {
         return;
     }
     // Open SSH and SFTP sessions end with the app, so it asks first.
-    // TODO(port): app::terminal (term_count/term_running) and app::sftp_session (sftp_live_count); none until then.
-    let (ssh, sftp) = (0usize, 0usize);
+    let ssh = (0..crate::terminal::count()).filter_map(crate::terminal::at).filter(|&t| crate::terminal::running(t)).count();
+    let sftp = crate::sftp_session::live_count();
     let live = ssh + sftp;
     if live > 0 {
         let kind = if sftp == 0 {
@@ -846,8 +846,10 @@ fn close_requested(hwnd: HWND) {
 fn teardown() {
     // TODO(port): app::sleep_mode (sleep_stop).
     detached::close_all();
-    // TODO(port): app::ssh_servers (servers_ssh_sessions_reset), app::terminal (term_shutdown),
-    // app::sftp_session (sftp_shutdown), app::media (media_stop).
+    crate::project::ssh::servers_ssh_sessions_reset();
+    crate::terminal::shutdown();
+    crate::sftp_session::shutdown();
+    // TODO(port): app::media (media_stop).
     // The overlay goes first, and its handle with it: the board's tab, freed with the detail, closes it.
     if let Some(o) = m(|s| s.overlay.take()) {
         o.destroy();
@@ -1176,7 +1178,7 @@ pub fn run() -> i32 {
     // SAFETY: the thread's message loop.
     while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
         if msg.message == WM_KEYDOWN && msg.wParam.0 == 'H' as usize && key_down(VK_CONTROL.0) && key_down(VK_SHIFT.0) {
-            // TODO(port): app::project_ssh (offered() is false until ported): app_show_detail(ssh_servers_screen_new()).
+            // TODO(wave3): settings (screens::ssh_servers is the SSH servers page, app_show_detail(ssh_servers_screen_new())).
             if crate::project::ssh::offered() {
                 show_detail(screens::open(screens::ScreenKind::SshServers));
                 continue;
@@ -1196,8 +1198,10 @@ pub fn run() -> i32 {
             {
                 pane = Some(d);
             }
-            // TODO(port): app::terminal (term_is_window(focus): a terminal keeps Alt+Left).
-            if let Some(pane) = pane {
+            // A terminal keeps Alt+Left.
+            if let Some(pane) = pane
+                && !crate::terminal::is_window(focus)
+            {
                 // SAFETY: a message to our own pane.
                 unsafe {
                     SendMessageW(pane.hwnd(), WM_KEYDOWN, Some(WPARAM(VK_LEFT.0 as usize)), Some(LPARAM(0)));
