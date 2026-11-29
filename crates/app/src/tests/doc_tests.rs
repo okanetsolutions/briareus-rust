@@ -4,7 +4,7 @@
 use crate::canvas::font_height;
 use crate::doc::{ButtonSpec, ButtonStyle, Doc, DocPos, Paint, ACTION_COPY_CODE, ACTION_OPEN_LINK};
 use crate::theme::{theme, FontId, DT_LEFT, DT_SINGLELINE, DT_WORDBREAK};
-use crate::wire::markdown::MdImage;
+use briareus_core::markdown::MdImage;
 use windows::Win32::Foundation::RECT;
 
 fn begun(width: i32) -> Doc {

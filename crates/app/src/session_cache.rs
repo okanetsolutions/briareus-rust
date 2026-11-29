@@ -7,6 +7,7 @@
 use crate::store::with_store;
 use briareus_core::json::Json;
 use briareus_core::models::{Project, Session, sessions_parse};
+use briareus_core::session_overview::session_overview;
 
 fn key(project: &Project) -> String {
     format!("sessions:{}", project.repo)
@@ -34,28 +35,21 @@ pub fn save(projects: &[Project], sessions: &[Session]) {
     for project in projects {
         let list: Vec<Json> =
             sessions.iter().filter(|s| s.repo() == Some(project.repo.as_str())).map(|s| s.raw.clone()).collect();
-        cache.store(&key(project), &Json::Array(list));
+        cache.store(&Json::Array(list), &key(project));
     }
 }
 
 /// How many saved sessions of `projects` wait on their person, as Status counts them.
 pub fn status_waiting(projects: &[Project]) -> usize {
     let (items, _) = read(projects);
-    items.iter().filter(|s| needs_you(s)).count()
-}
-
-/// `session_overview(..).waiting_count`'s test for one session: a top-level session idle on a question.
-/// TODO(wire): core::session_overview (`session_overview`, `session_needs_you`).
-fn needs_you(session: &Session) -> bool {
-    session.raw.get("parentId").str_nonempty().is_none()
-        && session.status() == "idle"
-        && session.raw.get("awaitingAnswer").bool_is(true)
+    session_overview(&items).waiting.len()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wire::cache::DiskCache;
+    use briareus_core::cache::DiskCache;
+    use std::sync::Arc;
 
     fn project(repo: &str) -> Project {
         Project { repo: repo.into(), ..Default::default() }
@@ -67,7 +61,7 @@ mod tests {
     #[test]
     fn snapshots_keep_only_accessible_projects_and_count_missing_lists() {
         let dir = std::env::temp_dir().join(format!("briareus-session-cache-{}", std::process::id()));
-        let cache = DiskCache::new(&dir);
+        let cache = Arc::new(DiskCache::new(&dir));
         with_store(|s| s.cache = Some(cache.clone()));
         let projects = [project("o/a"), project("o/b")];
         let sessions = [
@@ -82,7 +76,7 @@ mod tests {
         assert_eq!(read_back.iter().map(|s| s.id().to_string()).collect::<Vec<_>>(), ["1", "2", "4"]);
         assert_eq!(status_waiting(&projects), 1);
         // A list saved under a project that holds another project's session is filtered on read.
-        cache.store("sessions:o/b", &Json::parse_str(r#"[{"id":"5","repo":"o/c"}]"#).unwrap());
+        cache.store(&Json::parse_str(r#"[{"id":"5","repo":"o/c"}]"#).unwrap(), "sessions:o/b");
         let (read_back, missing) = read(&projects);
         assert_eq!((read_back.len(), missing), (3, 0));
         cache.remove_all();

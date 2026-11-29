@@ -3,6 +3,7 @@
 //! Accounts and sign-ins never retain credentials; messages never retain `body.html`, and summaries keep no body at
 //! all. Strings the C kept as nullable `char *` are `Option<String>` where NULL had its own meaning.
 
+use crate::board;
 use crate::json::Json;
 use crate::strutil;
 
@@ -14,13 +15,9 @@ fn timestamp(j: &Json) -> f64 {
     }
 }
 
-/// `safe_web_url`: an https URL with a nonempty authority and no userinfo.
-// TODO(dedupe): board
+/// `safe_web_url` of a value that may be missing.
 fn safe_web_url(value: Option<&str>) -> bool {
-    let Some(value) = value else { return false };
-    let Some(host) = value.strip_prefix("https://") else { return false };
-    let end = host.find(['/', '?', '#']).unwrap_or(host.len());
-    end != 0 && !host[..end].contains('@')
+    value.is_some_and(board::safe_web_url)
 }
 
 // MARK: - Accounts
