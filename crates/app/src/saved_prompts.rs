@@ -16,13 +16,14 @@ use briareus_core::api::ApiClient;
 use briareus_core::json::Json;
 use briareus_core::saved_prompt::{saved_prompt_create, saved_prompt_edit, saved_prompt_insert, saved_prompt_list, saved_prompt_scope_allowed};
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, HMENU, MF_GRAYED, MF_SEPARATOR, MF_STRING, TPM_LEFTALIGN,
-    TPM_RETURNCMD, TPM_TOPALIGN, TrackPopupMenu,
+    AppendMenuW, CreatePopupMenu, DestroyMenu, GA_ROOT, GetAncestor, GetCursorPos, GetForegroundWindow, HMENU, KillTimer,
+    MF_GRAYED, MF_SEPARATOR, MF_STRING, SetTimer, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_TOPALIGN, TrackPopupMenu,
 };
 use windows::core::PCWSTR;
 
@@ -93,17 +94,38 @@ struct Inner {
     generation: u32,
     visibility_generation: u32,
     epoch: f64,
-    /// A 📚 click that started the library's read: where and when, so the menu opens once the rows arrive instead of
-    /// showing "Loading" and needing a second click.
-    open_at: Option<(POINT, f64)>,
+    /// Where and when 📚 was clicked, and the timer for its Loading fallback.
+    open_at: Option<(POINT, f64, usize)>,
 }
 
-/// How long a click may wait for its read before the menu no longer opens by itself.
-const OPEN_WAIT: f64 = 10.0;
+const OPEN_WAIT_MS: u32 = 500;
+
+thread_local! {
+    static OPEN_TIMERS: RefCell<HashMap<usize, PromptPicker>> = RefCell::new(HashMap::new());
+}
 
 /// A composer's prompt library (C `PromptPicker`). Clones are the same picker.
 #[derive(Clone)]
 pub struct PromptPicker(Rc<RefCell<Inner>>);
+
+unsafe extern "system" fn open_timeout(_hwnd: HWND, _msg: u32, id: usize, _tick: u32) {
+    // SAFETY: a thread timer this module set.
+    let _ = unsafe { KillTimer(None, id) };
+    let picker = OPEN_TIMERS.with(|timers| timers.borrow_mut().remove(&id));
+    if let Some(picker) = picker {
+        picker.with_owner(move |p, o| {
+            let open_at = p.0.borrow().open_at;
+            if let Some((pt, _, timer)) = open_at
+                && timer == id
+            {
+                p.0.borrow_mut().open_at = None;
+                if p.foreground() {
+                    p.open_menu(o, pt, false);
+                }
+            }
+        });
+    }
+}
 
 fn now() -> f64 {
     // SAFETY: plain query.
@@ -438,11 +460,13 @@ impl PromptPicker {
             p.generation += 1;
         }
         self.changed(o);
-        // The click that asked for this list now gets its menu.
-        if let Some((pt, at)) = open_at
-            && now() - at <= OPEN_WAIT
-        {
-            self.open(o, pt);
+        if let Some((pt, at, _)) = open_at {
+            if now() - at > f64::from(OPEN_WAIT_MS) / 1000.0 {
+                // A read completion can be dispatched ahead of a timer that's already due.
+                self.0.borrow_mut().open_at = open_at;
+            } else if self.foreground() {
+                self.open_menu(o, pt, false);
+            }
         }
     }
 
@@ -538,6 +562,12 @@ impl PromptPicker {
     fn popup_owner(&self) -> HWND {
         let p = self.0.borrow();
         p.window.or_else(|| p.link.screen().and_then(|s| s.pane()).map(|pane| pane.hwnd())).unwrap_or_default()
+    }
+
+    fn foreground(&self) -> bool {
+        // SAFETY: plain window queries.
+        let root = unsafe { GetAncestor(self.popup_owner(), GA_ROOT) };
+        !root.is_invalid() && root == unsafe { GetForegroundWindow() }
     }
 
     fn dialog_owner(&self) -> HWND {
@@ -797,6 +827,10 @@ impl PromptPicker {
 
     /// The 📚 menu at `pt` (screen coordinates) (C `prompt_picker_open`).
     pub fn open(&self, o: &mut dyn PromptOwner, pt: POINT) {
+        self.open_menu(o, pt, true);
+    }
+
+    fn open_menu(&self, o: &mut dyn PromptOwner, pt: POINT, wait: bool) {
         if self.0.borrow().modal || !self.current(o) {
             return;
         }
@@ -807,11 +841,15 @@ impl PromptPicker {
         if !self.0.borrow().loaded && !self.reading() {
             self.read(o);
         }
-        // The popup is modal: a read completing while it shows cannot reach it, so it would say "Loading" until opened
-        // again. It opens when the rows arrive instead.
-        if self.reading() {
-            self.0.borrow_mut().open_at = Some((pt, now()));
-            return;
+        // Give the read a short head start before showing the modal Loading menu.
+        if wait && self.reading() {
+            // SAFETY: this thread owns the timer, and the callback kills it on first dispatch.
+            let timer = unsafe { SetTimer(None, 0, OPEN_WAIT_MS, Some(open_timeout)) };
+            if timer != 0 {
+                OPEN_TIMERS.with(|timers| timers.borrow_mut().insert(timer, self.clone()));
+                self.0.borrow_mut().open_at = Some((pt, now(), timer));
+                return;
+            }
         }
         self.0.borrow_mut().open_at = None;
         let (generation, visibility, rows, notice, error, loaded, editing) = {
