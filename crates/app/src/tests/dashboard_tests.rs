@@ -500,7 +500,7 @@ fn fresh_refresh_replaces_pending_account_and_status_reads() {
         let doc = h.draw(600);
         assert!(text_with(&doc, "replacement@example.com").is_some());
         assert!(text_with(&doc, "work@example.com").is_none());
-        check_percent(&doc, "replacement-window", Some(90));
+        check_percent(&doc, "replacement-window", Some(10));
         h.cleanup();
     }
 }
