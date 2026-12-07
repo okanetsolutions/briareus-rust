@@ -39,7 +39,7 @@ use briareus_core::models::{Session, Transcript};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use windows::Win32::Foundation::{HWND, POINT, RECT};
-use windows::Win32::UI::WindowsAndMessaging::{DestroyWindow, GetParent, KillTimer, SW_HIDE, SetParent, SetTimer, ShowWindow};
+use windows::Win32::UI::WindowsAndMessaging::{DestroyWindow, GetParent, KillTimer, SW_HIDE, SW_SHOWNA, SetParent, SetTimer, ShowWindow};
 
 pub const KIND: ScreenKind = ScreenKind::Conversation;
 
@@ -625,6 +625,18 @@ impl Screen for ConversationScreen {
                     let _ = SetParent(c, Some(hwnd));
                 }
             }
+            // Back from a page pushed over the conversation (a picture, Changes, the pull request), the composer hidden
+            // on the way out comes back now rather than waiting on a footer layout that may already have run.
+            if let Some(c) = self.composer
+                && self.can_compose()
+            {
+                // SAFETY: this screen's control.
+                unsafe {
+                    let _ = ShowWindow(c, SW_SHOWNA);
+                }
+            }
+            crate::trace!("conversation {} visible(true): composer {:?}, can_compose={}", self.initial.id(), self.composer.map(|c| c.0), self.can_compose());
+            pane.relayout();
             self.show_panel(cx);
             pane.stick_to_bottom(true);
             pane.show_bottom_button(true);
@@ -651,6 +663,7 @@ impl Screen for ConversationScreen {
             if let Some(v) = &self.voice {
                 v.drop_note();
             }
+            crate::trace!("conversation {} visible(false): composer hidden", self.initial.id());
             if let Some(c) = self.composer {
                 // SAFETY: this screen's control.
                 unsafe {

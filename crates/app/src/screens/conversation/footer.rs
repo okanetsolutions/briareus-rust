@@ -88,6 +88,7 @@ impl ConversationScreen {
     pub(crate) fn footer_layout_at(&mut self, cx: &Cx, rc: &RECT) {
         let Some(composer) = self.composer else { return };
         if !self.can_compose() {
+            crate::trace!("conversation {} footer: composer hidden, cannot compose", self.initial.id());
             // SAFETY: this screen's control.
             unsafe {
                 let _ = ShowWindow(composer, SW_HIDE);
