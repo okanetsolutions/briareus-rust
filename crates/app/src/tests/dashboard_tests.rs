@@ -366,11 +366,11 @@ fn quota_percentages_distinguish_missing_data_from_full_allowance() {
     let h = setup(stub, "admin", 3, "remaining");
     h.pump(3);
     let doc = h.draw(600);
-    check_percent(&doc, "partial-fixture", Some(75));
-    check_percent(&doc, "exhausted-fixture", Some(0));
-    check_percent(&doc, "unused-fixture", Some(100));
-    check_percent(&doc, "over-fixture", Some(0));
-    check_percent(&doc, "under-fixture", Some(100));
+    check_percent(&doc, "partial-fixture", Some(25));
+    check_percent(&doc, "exhausted-fixture", Some(100));
+    check_percent(&doc, "unused-fixture", Some(0));
+    check_percent(&doc, "over-fixture", Some(100));
+    check_percent(&doc, "under-fixture", Some(0));
     check_percent(&doc, "null-fixture", None);
     check_percent(&doc, "string-fixture", None);
     check_percent(&doc, "missing-fixture", None);
@@ -403,7 +403,7 @@ fn reads_each_valid_account_once_while_ledger_polls_continue() {
         let doc = h.draw(width);
         assert!(text_with(&doc, "work@example.com").is_some());
         assert!(text_with(&doc, "Personal").is_some());
-        check_percent(&doc, "fixture-window", Some(75));
+        check_percent(&doc, "fixture-window", Some(25));
     }
     h.cleanup();
 }
@@ -472,7 +472,7 @@ fn hiding_discards_in_flight_account_and_status_responses() {
         h.pump(3);
         let doc = h.draw(600);
         assert!(text_with(&doc, "work@example.com").is_some());
-        check_percent(&doc, "fixture-window", Some(75));
+        check_percent(&doc, "fixture-window", Some(25));
         h.cleanup();
     }
 }
@@ -581,7 +581,7 @@ fn quota_reads_resume_when_retry_after_expires() {
     h.pump(3);
     assert_eq!(h.count(ACCOUNTS_READ), 2);
     assert_eq!(h.count(STATUS_READ), 1);
-    check_percent(&h.draw(600), "fixture-window", Some(75));
+    check_percent(&h.draw(600), "fixture-window", Some(25));
     h.cleanup();
 }
 

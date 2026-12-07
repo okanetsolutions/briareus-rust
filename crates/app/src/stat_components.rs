@@ -3,7 +3,7 @@
 //!
 //! These are `Doc` methods (C `doc_stat_tiles(doc, ..)` is `doc.stat_tiles(..)`), defined here beside their painters.
 
-use crate::canvas::Canvas;
+use crate::canvas::{Canvas, font_height, text_width};
 use crate::doc::Doc;
 use crate::theme::{Color, DT_END_ELLIPSIS, DT_LEFT, DT_RIGHT, DT_SINGLELINE, DT_WORDBREAK, FontId, px, rgb_hex, theme};
 use crate::tokens::chart_series_color;
@@ -74,6 +74,41 @@ fn paint_series(s: &StatsSeries, cv: &mut Canvas, rc: &RECT) {
 }
 
 impl Doc {
+    /// A quota window's bar (the Mac app's `QuotaBar`): its label and `right` above a 5px track filled to `pct` used,
+    /// green, amber from 70% and red from 90%. The item carries "label: right" for find, copy and tests. Advances.
+    pub fn quota_bar(&mut self, x: i32, w: i32, label: String, right: String, pct: f64) {
+        let h = font_height(FontId::Caption) + px(9);
+        let text = format!("{label}: {right}");
+        let paint: crate::doc::ItemPaint = Box::new(move |_doc, _item, cv, rc| {
+            let t = theme();
+            let th = font_height(FontId::Caption);
+            let rw = text_width(&right, FontId::Caption) + 2;
+            let mut r = RECT { left: (rc.right - rw).max(rc.left), top: rc.top, right: rc.right, bottom: rc.top + th };
+            cv.draw_text(&right, &mut r, FontId::Caption, t.muted, DT_RIGHT | DT_SINGLELINE | DT_END_ELLIPSIS);
+            let lr = (rc.right - rw - px(8)).max(rc.left);
+            let mut l = RECT { left: rc.left, top: rc.top, right: lr, bottom: rc.top + th };
+            cv.draw_text(&label, &mut l, FontId::Caption, t.muted, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+            let top = rc.top + th + px(4);
+            let track = RECT { left: rc.left, top, right: rc.right, bottom: top + px(5) };
+            cv.fill_round_rect(&track, px(3), t.sunken, t.sunken);
+            let pct = pct.clamp(0.0, 100.0);
+            let mut fill = track;
+            fill.right = track.left + ((track.right - track.left) as f64 * pct / 100.0) as i32;
+            let c = if pct >= 90.0 {
+                t.danger
+            } else if pct >= 70.0 {
+                t.warn
+            } else {
+                t.ok
+            };
+            if fill.right > fill.left {
+                cv.fill_round_rect(&fill, px(3), c, c);
+            }
+        });
+        let i = self.custom(x, w, h, paint, 0, 0);
+        self.items[i].text = Some(text);
+    }
+
     /// A thin gauge of a fraction (0...1) in its tone; nothing when the fraction is unknown.
     pub fn stat_gauge(&mut self, x: i32, w: i32, fraction: StatNumber) {
         if !fraction.present {
