@@ -3,7 +3,7 @@
 //!
 //! These are `Doc` methods (C `doc_stat_tiles(doc, ..)` is `doc.stat_tiles(..)`), defined here beside their painters.
 
-use crate::canvas::Canvas;
+use crate::canvas::{Canvas, font_height, text_width};
 use crate::doc::Doc;
 use crate::theme::{Color, DT_END_ELLIPSIS, DT_LEFT, DT_RIGHT, DT_SINGLELINE, DT_WORDBREAK, FontId, px, rgb_hex, theme};
 use crate::tokens::chart_series_color;
@@ -74,6 +74,36 @@ fn paint_series(s: &StatsSeries, cv: &mut Canvas, rc: &RECT) {
 }
 
 impl Doc {
+    /// A quota window's bar (the Mac app's `QuotaBar`): searchable, selectable text above a 5px track filled to
+    /// `pct` used, green, amber from 70% and red from 90%. Advances.
+    pub fn quota_bar(&mut self, x: i32, w: i32, label: String, right: String, pct: f64) {
+        let font = FontId::Caption;
+        let color = theme().muted;
+        let rw = (text_width(&right, font) + 2).min(w);
+        let label_rect = RECT { left: x, top: self.y, right: x + (w - rw - px(8)).max(0), bottom: self.y + font_height(font) };
+        self.text_at(&label_rect, &label, font, color, DT_LEFT | DT_SINGLELINE);
+        self.text(x + w - rw, rw, &right, font, color, DT_RIGHT | DT_SINGLELINE);
+        self.space(px(4));
+        let paint: crate::doc::ItemPaint = Box::new(move |_doc, _item, cv, rc| {
+            let t = theme();
+            cv.fill_round_rect(rc, px(3), t.sunken, t.sunken);
+            let pct = pct.clamp(0.0, 100.0);
+            let mut fill = *rc;
+            fill.right = rc.left + ((rc.right - rc.left) as f64 * pct / 100.0) as i32;
+            let c = if pct >= 90.0 {
+                t.danger
+            } else if pct >= 70.0 {
+                t.warn
+            } else {
+                t.ok
+            };
+            if fill.right > fill.left {
+                cv.fill_round_rect(&fill, px(3), c, c);
+            }
+        });
+        self.custom(x, w, px(5), paint, 0, 0);
+    }
+
     /// A thin gauge of a fraction (0...1) in its tone; nothing when the fraction is unknown.
     pub fn stat_gauge(&mut self, x: i32, w: i32, fraction: StatNumber) {
         if !fraction.present {
