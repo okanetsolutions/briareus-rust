@@ -10,7 +10,7 @@ use crate::canvas::font_height;
 use crate::doc::{ButtonStyle, Doc};
 use crate::screens::Cx;
 use crate::store::{self, Request, request_error_into};
-use crate::theme::{DT_END_ELLIPSIS, DT_LEFT, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, FontId, open_web_url, px, theme};
+use crate::theme::{DT_END_ELLIPSIS, DT_LEFT, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, FontId, open_web_url, px, theme};
 use briareus_core::json::Json;
 use briareus_core::models::board_date_parse;
 use briareus_core::provider_status::provider_login_landed;
@@ -93,41 +93,6 @@ fn status_row(doc: &mut Doc, x: i32, w: i32, label: &str, value: Option<&str>, m
     doc.space(px(3));
 }
 
-/// A quota window's bar: its label and use above a track filled green, amber past 70%, red past 90%.
-fn bar(doc: &mut Doc, x: i32, w: i32, label: String, right: String, pct: f64) {
-    let h = font_height(FontId::Caption) + px(9);
-    doc.custom(
-        x,
-        w,
-        h,
-        Box::new(move |_doc, _item, cv, rc| {
-            let t = theme();
-            let th = font_height(FontId::Caption);
-            let mut l = RECT { left: rc.left, top: rc.top, right: rc.right, bottom: rc.top + th };
-            cv.draw_text(&label, &mut l, FontId::Caption, t.muted, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
-            let mut l2 = l;
-            cv.draw_text(&right, &mut l2, FontId::Caption, t.muted, DT_RIGHT | DT_SINGLELINE);
-            let track = RECT { left: rc.left, top: l.bottom + px(4), right: rc.right, bottom: l.bottom + px(9) };
-            cv.fill_round_rect(&track, px(3), t.sunken, t.sunken);
-            let pct = pct.clamp(0.0, 100.0);
-            let mut fill = track;
-            fill.right = track.left + ((track.right - track.left) as f64 * pct / 100.0) as i32;
-            let c = if pct >= 90.0 {
-                t.danger
-            } else if pct >= 70.0 {
-                t.warn
-            } else {
-                t.ok
-            };
-            if fill.right > fill.left {
-                cv.fill_round_rect(&fill, px(3), c, c);
-            }
-        }),
-        0,
-        0,
-    );
-}
-
 impl FormScreen {
     pub(crate) fn headline(&self, doc: &mut Doc, x: i32, w: i32) {
         let t = theme();
@@ -194,7 +159,7 @@ impl FormScreen {
                     None => format!("{pct:.0}% used"),
                 };
                 doc.space(px(8));
-                bar(doc, x, w, label, right, pct);
+                doc.quota_bar(x, w, label, right, pct);
             }
             if windows.count() == 0 {
                 let why = status.get("usage").get("error").str_nonempty();

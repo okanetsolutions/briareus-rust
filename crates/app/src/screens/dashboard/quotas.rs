@@ -128,7 +128,7 @@ impl DashboardScreen {
         };
         let (mut row_top, mut row_bottom) = (0, 0);
         let flags = DT_LEFT | DT_WORDBREAK;
-        doc.text(ix, iw, "Usage remaining per account", FontId::Body, t.ink, flags);
+        doc.text(ix, iw, "Usage per account", FontId::Body, t.ink, flags);
         let independent = "Current account limits across all projects, independent of the spending filters.";
         doc.text(ix, iw, independent, FontId::Caption, t.muted, flags);
         doc.space(px(8));
@@ -179,7 +179,13 @@ impl DashboardScreen {
                 }
                 for window in windows.items() {
                     let label = window.get("label").str_nonempty().unwrap_or("Quota");
-                    doc.text(cx, cw, &format!("{label}: {}", quota_text(window)), FontId::Footnote, t.ink, flags);
+                    doc.space(px(6));
+                    match quota_used(window) {
+                        Some((used, right)) => doc.quota_bar(cx, cw, label.to_string(), right, used),
+                        None => {
+                            doc.text(cx, cw, &format!("{label}: Usage unavailable"), FontId::Caption, t.muted, flags);
+                        }
+                    }
                 }
                 if windows.count() == 0 {
                     let error = row.get("quotaError").str_nonempty().or_else(|| usage.get("error").str_nonempty());
@@ -201,12 +207,14 @@ impl DashboardScreen {
     }
 }
 
-fn quota_text(window: &Json) -> String {
-    let Some(used) = window.get("usedPct").num().filter(|u| u.is_finite()) else { return "Usage unavailable".to_string() };
-    let remaining = 100.0 - used.clamp(0.0, 100.0);
+/// A window's share used, clamped to 0-100, and what its bar says on the right, as the Mac app words it ("25% used \u{B7}
+/// resets 2:13 PM"); `None` when the server sent no usable percentage.
+fn quota_used(window: &Json) -> Option<(f64, String)> {
+    let used = window.get("usedPct").num().filter(|u| u.is_finite())?.clamp(0.0, 100.0);
     let reset = window.get("resetsAt").str().and_then(board_date_parse).map(format_event_time);
-    match reset {
-        Some(reset) => format!("{remaining:.0}% remaining \u{B7} resets {reset}"),
-        None => format!("{remaining:.0}% remaining"),
-    }
+    let right = match reset {
+        Some(reset) => format!("{used:.0}% used \u{B7} resets {reset}"),
+        None => format!("{used:.0}% used"),
+    };
+    Some((used, right))
 }

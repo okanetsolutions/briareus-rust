@@ -1,7 +1,7 @@
 //! Port of tests/app_dashboard_tests.c: the 📊 Dashboard's ledger reads, custom ranges, and the account quota reads
 //! with their permissions, cancellation and Retry-After cooldowns.
 
-use crate::doc::Doc;
+use crate::doc::{Doc, DocPos};
 use crate::pane::Pane;
 use crate::screens::ScreenRef;
 use crate::screens::dashboard::{self, DashboardScreen};
@@ -218,18 +218,15 @@ fn text_with<'a>(doc: &'a Doc, fixture: &str) -> Option<&'a str> {
     doc.items.iter().filter_map(|i| i.text.as_deref()).find(|t| t.contains(fixture))
 }
 
-/// The percentage on the line naming `fixture`; `None` for a line without one.
+/// The quota text beside `fixture`, or the fallback line for a missing percentage.
 #[track_caller]
 fn check_percent(doc: &Doc, fixture: &str, expected: Option<i32>) {
-    let text = text_with(doc, fixture).unwrap_or_else(|| panic!("no line with {fixture}"));
-    let Some(percent) = text.find('%') else {
-        assert_eq!(expected, None, "{text}");
-        return;
-    };
-    let expected = expected.unwrap_or_else(|| panic!("{text} has a percentage"));
-    let digits: String = text[..percent].chars().rev().take_while(char::is_ascii_digit).collect::<Vec<_>>().into_iter().rev().collect();
-    assert!(!digits.is_empty(), "{text}");
-    assert_eq!(digits.parse::<i32>().unwrap(), expected, "{text}");
+    if let Some(expected) = expected {
+        let label = doc.items.iter().position(|it| it.text.as_deref() == Some(fixture)).unwrap_or_else(|| panic!("no label {fixture}"));
+        assert_eq!(doc.items[label + 1].text.as_deref(), Some(format!("{expected}% used").as_str()), "{fixture}");
+    } else {
+        assert_eq!(text_with(doc, fixture), Some(format!("{fixture}: Usage unavailable").as_str()));
+    }
 }
 
 // MARK: - Tests
@@ -365,15 +362,30 @@ fn quota_percentages_distinguish_missing_data_from_full_allowance() {
     );
     let h = setup(stub, "admin", 3, "remaining");
     h.pump(3);
-    let doc = h.draw(600);
-    check_percent(&doc, "partial-fixture", Some(75));
-    check_percent(&doc, "exhausted-fixture", Some(0));
-    check_percent(&doc, "unused-fixture", Some(100));
-    check_percent(&doc, "over-fixture", Some(0));
-    check_percent(&doc, "under-fixture", Some(100));
+    let mut doc = h.draw(600);
+    check_percent(&doc, "partial-fixture", Some(25));
+    check_percent(&doc, "exhausted-fixture", Some(100));
+    check_percent(&doc, "unused-fixture", Some(0));
+    check_percent(&doc, "over-fixture", Some(100));
+    check_percent(&doc, "under-fixture", Some(0));
     check_percent(&doc, "null-fixture", None);
     check_percent(&doc, "string-fixture", None);
     check_percent(&doc, "missing-fixture", None);
+
+    doc.search(Some("25% used"));
+    assert_eq!(doc.matches.len(), 1);
+    let usage = doc.matches[0].item;
+    let label = usage - 1;
+    let left = doc.items[label].rc;
+    let right = doc.items[usage].rc;
+    assert_eq!(doc.text_item_at(left.left, left.top), Some(label));
+    assert_eq!(doc.item_plain_text(label).as_deref(), Some("partial-fixture"));
+    assert_eq!(doc.text_item_at(right.right - 1, right.top), Some(usage));
+    assert_eq!(doc.item_plain_text(usage).as_deref(), Some("25% used"));
+    doc.sel_anchor = doc.position_at(left.left, left.top);
+    doc.sel_focus = doc.position_at(right.right, right.top);
+    assert_eq!(doc.sel_anchor, Some(DocPos { item: label, offset: 0 }));
+    assert_eq!(doc.selection_text().as_deref(), Some("partial-fixture 25% used"));
     h.cleanup();
 }
 
@@ -403,7 +415,7 @@ fn reads_each_valid_account_once_while_ledger_polls_continue() {
         let doc = h.draw(width);
         assert!(text_with(&doc, "work@example.com").is_some());
         assert!(text_with(&doc, "Personal").is_some());
-        check_percent(&doc, "fixture-window", Some(75));
+        check_percent(&doc, "fixture-window", Some(25));
     }
     h.cleanup();
 }
@@ -472,7 +484,7 @@ fn hiding_discards_in_flight_account_and_status_responses() {
         h.pump(3);
         let doc = h.draw(600);
         assert!(text_with(&doc, "work@example.com").is_some());
-        check_percent(&doc, "fixture-window", Some(75));
+        check_percent(&doc, "fixture-window", Some(25));
         h.cleanup();
     }
 }
@@ -500,7 +512,7 @@ fn fresh_refresh_replaces_pending_account_and_status_reads() {
         let doc = h.draw(600);
         assert!(text_with(&doc, "replacement@example.com").is_some());
         assert!(text_with(&doc, "work@example.com").is_none());
-        check_percent(&doc, "replacement-window", Some(90));
+        check_percent(&doc, "replacement-window", Some(10));
         h.cleanup();
     }
 }
@@ -581,7 +593,7 @@ fn quota_reads_resume_when_retry_after_expires() {
     h.pump(3);
     assert_eq!(h.count(ACCOUNTS_READ), 2);
     assert_eq!(h.count(STATUS_READ), 1);
-    check_percent(&h.draw(600), "fixture-window", Some(75));
+    check_percent(&h.draw(600), "fixture-window", Some(25));
     h.cleanup();
 }
 
