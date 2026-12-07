@@ -93,7 +93,13 @@ struct Inner {
     generation: u32,
     visibility_generation: u32,
     epoch: f64,
+    /// A 📚 click that started the library's read: where and when, so the menu opens once the rows arrive instead of
+    /// showing "Loading" and needing a second click.
+    open_at: Option<(POINT, f64)>,
 }
+
+/// How long a click may wait for its read before the menu no longer opens by itself.
+const OPEN_WAIT: f64 = 10.0;
 
 /// A composer's prompt library (C `PromptPicker`). Clones are the same picker.
 #[derive(Clone)]
@@ -194,6 +200,7 @@ impl PromptPicker {
             generation: 0,
             visibility_generation: 0,
             epoch: 0.0,
+            open_at: None,
         })))
     }
 
@@ -203,6 +210,7 @@ impl PromptPicker {
             let mut p = self.0.borrow_mut();
             p.retired = true;
             p.shown = false;
+            p.open_at = None;
             (p.read.take(), p.write.take())
         };
         drop((read, write));
@@ -220,6 +228,7 @@ impl PromptPicker {
             } else {
                 p.loaded = false;
                 p.rows = None;
+                p.open_at = None;
                 p.read.take()
             }
         };
@@ -411,6 +420,7 @@ impl PromptPicker {
     }
 
     fn read_done(&self, o: &mut dyn PromptOwner, r: Request) {
+        let open_at = self.0.borrow_mut().open_at.take();
         if !self.current(o) {
             return;
         }
@@ -428,6 +438,12 @@ impl PromptPicker {
             p.generation += 1;
         }
         self.changed(o);
+        // The click that asked for this list now gets its menu.
+        if let Some((pt, at)) = open_at
+            && now() - at <= OPEN_WAIT
+        {
+            self.open(o, pt);
+        }
     }
 
     /// C `prompt_picker_read`.
@@ -500,6 +516,7 @@ impl PromptPicker {
             let mut p = self.0.borrow_mut();
             p.loaded = false;
             p.generation += 1;
+            p.open_at = None;
             (p.read.take(), p.key.clone())
         };
         drop(read);
@@ -790,6 +807,13 @@ impl PromptPicker {
         if !self.0.borrow().loaded && !self.reading() {
             self.read(o);
         }
+        // The popup is modal: a read completing while it shows cannot reach it, so it would say "Loading" until opened
+        // again. It opens when the rows arrive instead.
+        if self.reading() {
+            self.0.borrow_mut().open_at = Some((pt, now()));
+            return;
+        }
+        self.0.borrow_mut().open_at = None;
         let (generation, visibility, rows, notice, error, loaded, editing) = {
             let mut p = self.0.borrow_mut();
             p.modal = true;
