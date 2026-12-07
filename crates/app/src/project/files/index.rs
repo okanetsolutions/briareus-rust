@@ -245,7 +245,8 @@ impl ProjectFiles {
     /// Brings the index to the tree's commit, reading it from disk first.
     pub(crate) fn index_sync(&mut self, cx: &Cx) {
         let Some(sha) = self.tree.as_ref().and_then(|t| t.sha.clone()) else { return };
-        if !offered() {
+        // While the tree is read, the one shown may be a cached one behind the branch: the answer brings the index on.
+        if !offered() || self.req.is_some() {
             return;
         }
         if !self.index_read {

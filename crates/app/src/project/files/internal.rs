@@ -6,6 +6,8 @@
 //! another is picked). Files open as tabs on the right, each read at the commit the tree was read at, so what
 //! opens matches the tree shown while the branch moves on; their lines are numbered and coloured by language,
 //! and select and copy as text. A binary file, or one over 1 MB, shows its size and a link to GitHub.
+//! The last tree read at each branch is kept in the response cache and shown at once on the next visit while the server
+//! is read again; a file read at a commit is kept too, and shown from there whenever the tree is at that commit.
 //!
 //! Over the tree, PhpStorm's four finders: Go to Class (Ctrl+N), Go to File (Ctrl+Shift+N), Go to Symbol
 //! (Ctrl+Shift+Alt+N) and Find in Files (Ctrl+Shift+F). Files need only the tree; the other three search an index of
@@ -40,6 +42,9 @@ pub(crate) const A_INDEX_RETRY: i32 = 12;
 pub(crate) const ID_FIND: i32 = 0x5F30;
 
 pub(crate) const MAX_TABS: usize = 20;
+/// The largest tree and file answers kept in the cache, serialized.
+pub(crate) const TREE_CACHE_MAX_BYTES: usize = 16 * 1024 * 1024;
+pub(crate) const FILE_CACHE_MAX_BYTES: usize = 2 * 1024 * 1024;
 pub(crate) const MAX_RESULTS: usize = 50;
 pub(crate) const MAX_HITS: usize = 200;
 pub(crate) const GUTTER_BLOCK: usize = 64;
@@ -70,6 +75,8 @@ pub struct FileTab {
     pub(crate) read_at: Option<String>,
     pub(crate) error: Option<String>,
     pub(crate) req: Slot,
+    /// The commit being looked up in the cache before asking the server, while that read is under way.
+    pub(crate) cache_at: Option<String>,
     /// Worked out once per answer: the lines, and each one's runs (line i's are tokens[first[i]] up to
     /// tokens[first[i + 1]]).
     pub(crate) lines: Vec<RepoLine>,
@@ -92,6 +99,10 @@ pub struct ProjectFiles {
     pub(crate) loaded: bool,
     pub(crate) error: Option<String>,
     pub(crate) req: Slot,
+    /// The branch the tree shown was read for (`git_ref` then), whether from the server or the cache.
+    pub(crate) tree_ref: Option<String>,
+    /// Numbers each read of the tree, so a cached tree read for an earlier one is not taken.
+    pub(crate) tree_seq: u64,
     // The branch picker's choices, read once.
     pub(crate) branches: Vec<String>,
     pub(crate) default_branch: Option<String>,
