@@ -21,7 +21,7 @@
 
 use crate::canvas::{Canvas, text_width};
 use crate::doc::{ACTION_COPY_CODE, ACTION_OPEN_LINK, ACTION_TIP, Doc, DocPos};
-use crate::screens::{Cx, DragPhase, HEADER_BUTTONS, HeaderButton, HeaderInfo, Screen, ScreenRef};
+use crate::screens::{Cx, DragPhase, HEADER_BUTTONS, HeaderButton, HeaderInfo, Screen, ScreenRef, WeakScreen};
 use crate::theme::{
     self, Color, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_SINGLELINE, DT_VCENTER, FontId, blend, copy_to_clipboard,
     open_web_url, px, theme, theme_apply_control,
@@ -100,6 +100,8 @@ struct State {
     show_bottom_button: bool,
     header_h: i32,
     footer_h: i32,
+    /// The screen whose footer the window shows, and where: what a paint keeps while that screen is busy.
+    footer_painted: Option<(WeakScreen, RECT)>,
     header: HeaderInfo,
     button_rects: [RECT; HEADER_BUTTONS],
     back_rect: RECT,
@@ -1386,9 +1388,22 @@ impl Pane {
         }
         self.layout_if_needed();
         let t = theme();
-        cv.fill_rect(rc, self.bg());
         let s = self.top();
         let content = self.content_rect();
+        let footer_h = self.0.st.borrow().footer_h;
+        let fr = RECT { left: rc.left, top: content.bottom, right: rc.right, bottom: rc.bottom };
+        // A busy screen cannot paint its footer: its callback is still running (a menu or dialog it opened, whose
+        // loop paints the pane). The window keeps the footer that screen last painted there rather than losing it to
+        // the background until the callback returns.
+        let keep_footer = footer_h > 0
+            && s.as_ref().is_some_and(|s| {
+                let st = self.0.st.borrow();
+                s.is_busy() && st.footer_painted.as_ref().is_some_and(|(w, r)| *r == fr && w.upgrade().as_ref() == Some(s))
+            });
+        if keep_footer {
+            cv.keep(&fr);
+        }
+        cv.fill_rect(rc, self.bg());
         let margin = self.margin();
         let (sx, sy, carrying, carry_at, carry_grab) = {
             let st = self.0.st.borrow();
@@ -1425,12 +1440,12 @@ impl Pane {
         } else {
             self.st().bottom_button_rect = RECT::default();
         }
-        let footer_h = self.0.st.borrow().footer_h;
-        if let Some(s) = &s
-            && footer_h > 0
-        {
-            let fr = RECT { left: rc.left, top: content.bottom, right: rc.right, bottom: rc.bottom };
-            s.with(|s, cx| s.footer_paint(cx, cv, &fr));
+        if !keep_footer {
+            let painted = s
+                .as_ref()
+                .filter(|_| footer_h > 0)
+                .and_then(|s| s.with(|s, cx| s.footer_paint(cx, cv, &fr)).map(|()| (s.downgrade(), fr)));
+            self.st().footer_painted = painted;
         }
         self.paint_header(cv, rc);
         let (overlay, edge_left, edge_right) = {
