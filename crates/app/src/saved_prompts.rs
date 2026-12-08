@@ -22,8 +22,8 @@ use std::sync::Arc;
 use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, DestroyMenu, GA_ROOT, GetAncestor, GetCursorPos, GetForegroundWindow, HMENU, KillTimer,
-    MF_GRAYED, MF_SEPARATOR, MF_STRING, SetTimer, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_TOPALIGN, TrackPopupMenu,
+    AppendMenuW, CreatePopupMenu, DestroyMenu, EndMenu, GA_ROOT, GetAncestor, GetCursorPos, GetForegroundWindow, HMENU,
+    KillTimer, MF_GRAYED, MF_SEPARATOR, MF_STRING, SetTimer, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_TOPALIGN, TrackPopupMenu,
 };
 use windows::core::PCWSTR;
 
@@ -96,6 +96,10 @@ struct Inner {
     epoch: f64,
     /// Where and when 📚 was clicked, and the timer for its Loading fallback.
     open_at: Option<(POINT, f64, usize)>,
+    /// Where the menu is open showing "Loading saved prompts...", while it is.
+    loading_menu: Option<POINT>,
+    /// Where to open the menu again once the read that closed its Loading menu is in.
+    reopen_at: Option<POINT>,
 }
 
 const OPEN_WAIT_MS: u32 = 500;
@@ -223,6 +227,8 @@ impl PromptPicker {
             visibility_generation: 0,
             epoch: 0.0,
             open_at: None,
+            loading_menu: None,
+            reopen_at: None,
         })))
     }
 
@@ -233,6 +239,7 @@ impl PromptPicker {
             p.retired = true;
             p.shown = false;
             p.open_at = None;
+            p.reopen_at = None;
             (p.read.take(), p.write.take())
         };
         drop((read, write));
@@ -251,6 +258,7 @@ impl PromptPicker {
                 p.loaded = false;
                 p.rows = None;
                 p.open_at = None;
+                p.reopen_at = None;
                 p.read.take()
             }
         };
@@ -442,7 +450,10 @@ impl PromptPicker {
     }
 
     fn read_done(&self, o: &mut dyn PromptOwner, r: Request) {
-        let open_at = self.0.borrow_mut().open_at.take();
+        let (open_at, reopen_at) = {
+            let mut p = self.0.borrow_mut();
+            (p.open_at.take(), p.reopen_at.take())
+        };
         if !self.current(o) {
             return;
         }
@@ -460,7 +471,14 @@ impl PromptPicker {
             p.generation += 1;
         }
         self.changed(o);
-        if let Some((pt, at, _)) = open_at {
+        if let Some(pt) = reopen_at {
+            if self.0.borrow().modal {
+                // Reached from inside the Loading menu's own loop (a dialog's owner): it opens again once that returns.
+                self.0.borrow_mut().reopen_at = Some(pt);
+            } else if self.foreground() {
+                self.open_menu(o, pt, false);
+            }
+        } else if let Some((pt, at, _)) = open_at {
             if now() - at > f64::from(OPEN_WAIT_MS) / 1000.0 {
                 // A read completion can be dispatched ahead of a timer that's already due.
                 self.0.borrow_mut().open_at = open_at;
@@ -499,9 +517,20 @@ impl PromptPicker {
         let me = self.clone();
         let options = RequestOptions { completed: Some(self.completion(false)), ..Default::default() };
         let handle = store::call_with("prompts", args, 0, options, move |r| {
+            // The menu's own loop runs this; its owner, a screen whose callback opened the menu, is reached only once
+            // the menu returns.
+            me.close_loading_menu();
             me.with_owner(move |p, o| p.read_done(o, r));
         });
         self.0.borrow_mut().read = Some(handle);
+    }
+
+    /// Closes the open Loading menu, a modal one built before the rows came, so the menu can open again with them.
+    fn close_loading_menu(&self) {
+        let Some(pt) = self.0.borrow_mut().loading_menu.take() else { return };
+        self.0.borrow_mut().reopen_at = Some(pt);
+        // SAFETY: ends this thread's active menu, the Loading menu `open_menu` is tracking.
+        let _ = unsafe { EndMenu() };
     }
 
     fn write_done(&self, o: &mut dyn PromptOwner, r: Request) {
@@ -541,6 +570,7 @@ impl PromptPicker {
             p.loaded = false;
             p.generation += 1;
             p.open_at = None;
+            p.reopen_at = None;
             (p.read.take(), p.key.clone())
         };
         drop(read);
@@ -834,6 +864,7 @@ impl PromptPicker {
         if self.0.borrow().modal || !self.current(o) {
             return;
         }
+        self.0.borrow_mut().reopen_at = None;
         let epoch = self.state().get("epoch").num_or(0.0);
         if self.0.borrow().epoch != epoch {
             self.0.borrow_mut().loaded = false;
@@ -873,7 +904,8 @@ impl PromptPicker {
             menu_item(menu, 0, "Saving prompt...", false);
         }
         let count = rows.as_ref().map_or(0, Json::count);
-        if self.reading() {
+        let loading = self.reading();
+        if loading {
             menu_item(menu, 0, "Loading saved prompts...", false);
         } else if let Some(error) = &error {
             menu_item(menu, 0, error, false);
@@ -907,8 +939,24 @@ impl PromptPicker {
             let op = if editing != 0 { "update_prompt" } else { "create_prompt" };
             menu_item(menu, PICK_RESUME, "Resume unsaved prompt...", self.writable(o, op));
         }
+        self.0.borrow_mut().loading_menu = loading.then_some(pt);
         let chosen = self.popup(menu, pt);
+        self.0.borrow_mut().loading_menu = None;
         self.choose(o, chosen, rows.as_ref(), generation, visibility, pt);
         self.end_modal(o);
+        // The read closed the Loading menu. Once its rows are in, the menu opens again with them; while a busy screen
+        // still holds the completion, `read_done` opens it.
+        let again = {
+            let mut p = self.0.borrow_mut();
+            if chosen != 0 || p.retired {
+                p.reopen_at = None;
+            }
+            if p.loaded { p.reopen_at.take() } else { None }
+        };
+        if let Some(pt) = again
+            && self.foreground()
+        {
+            self.open_menu(o, pt, false);
+        }
     }
 }

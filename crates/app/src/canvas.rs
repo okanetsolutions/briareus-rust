@@ -24,7 +24,7 @@ use windows::Win32::Graphics::Direct2D::Common::{
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
-use windows::Win32::Graphics::Gdi::{GetDC, HDC, InvalidateRect, ReleaseDC};
+use windows::Win32::Graphics::Gdi::{ExcludeClipRect, GetDC, HDC, InvalidateRect, ReleaseDC, SelectClipRgn};
 use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 use windows::core::{BOOL, Interface, PCWSTR, w};
 
@@ -81,6 +81,8 @@ pub struct Canvas {
     rt: Option<ID2D1DCRenderTarget>,
     /// The window's DC while a frame is open.
     window_dc: HDC,
+    /// [`keep`](Canvas::keep) clipped the window's DC this frame.
+    kept: bool,
     brush: Option<ID2D1SolidColorBrush>,
     /// The target draws colour glyphs (emoji), Windows 8.1 and later.
     color_fonts: bool,
@@ -97,6 +99,7 @@ impl Canvas {
             hwnd,
             rt: None,
             window_dc: HDC::default(),
+            kept: false,
             brush: None,
             color_fonts: false,
             clips: 0,
@@ -523,10 +526,16 @@ impl Canvas {
         if let Some(hwnd) = self.hwnd
             && !self.window_dc.is_invalid()
         {
-            // SAFETY: the DC `begin` got for this window.
-            unsafe { ReleaseDC(Some(hwnd), self.window_dc) };
+            // SAFETY: the DC `begin` got for this window; what `keep` clipped out is clipped in again first.
+            unsafe {
+                if self.kept {
+                    SelectClipRgn(self.window_dc, None);
+                }
+                ReleaseDC(Some(hwnd), self.window_dc);
+            }
         }
         self.window_dc = HDC::default();
+        self.kept = false;
         if matches!(&result, Err(e) if e.code() == D2DERR_RECREATE_TARGET) {
             // The GPU was reset or changed: draw the frame again on a new target.
             self.drop_target();
@@ -535,6 +544,19 @@ impl Canvas {
                 let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
             }
         }
+    }
+    /// Leaves `rc` (window coordinates) of a window canvas as the window last showed it: this frame's drawing does not
+    /// reach it. Between `begin` and `end`; the frame reaches the window through the DC's clip, as the controls'
+    /// rectangles stay clear.
+    pub fn keep(&mut self, rc: &RECT) {
+        if self.hwnd.is_none() || self.window_dc.is_invalid() {
+            return;
+        }
+        // SAFETY: the DC `begin` got for this frame; `end` clips it in again before releasing it.
+        unsafe {
+            let _ = ExcludeClipRect(self.window_dc, rc.left, rc.top, rc.right, rc.bottom);
+        }
+        self.kept = true;
     }
     /// A canvas over a GDI device context for one paint, with (0, 0) at `rc`'s top left. End it with `end_dc`.
     pub fn begin_dc(hdc: HDC, rc: &RECT) -> Option<Canvas> {
