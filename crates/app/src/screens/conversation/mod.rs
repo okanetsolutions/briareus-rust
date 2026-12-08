@@ -53,6 +53,8 @@ pub const ACT_REOPEN: i32 = 1005;
 pub const ACT_PICTURE_OPEN: i32 = 1006;
 pub const ACT_PICTURE_ALLOW: i32 = 1007;
 pub const ACT_PICTURE_RETRY: i32 = 1008;
+/// A video under a reply, which plays it in the app; the arg is as a picture's.
+pub const ACT_VIDEO_OPEN: i32 = 1009;
 /// Plus a MENU_ id: the header's buttons.
 pub const ACT_MENU_ITEM: i32 = 1100;
 

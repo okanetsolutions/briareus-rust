@@ -4,7 +4,7 @@
 //! The parser works on bytes as the C does and splits only at ASCII markers, so every piece it hands back is the UTF-8
 //! it was given.
 
-use crate::remote_image::{remote_image_address, remote_image_url};
+use crate::remote_image::{remote_image_address, remote_image_url, remote_video_url};
 use crate::strutil::{icontains, is_space, trim};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -743,17 +743,18 @@ fn block_texts(b: &MdBlock) -> Vec<&str> {
     }
 }
 
-/// The address of the picture a span stands for: an image's own, or a link's when it names a picture file. `None` for
-/// any other span, and for an address pictures are not fetched from.
+/// The address of the picture a span stands for: an image's own, or a link's when it names a picture or video file.
+/// `None` for any other span, and for an address pictures are not fetched from.
 fn span_picture(span: &MdSpan) -> Option<&str> {
     if let Some(image) = &span.image {
         return remote_image_address(image).then_some(image.as_str());
     }
-    span.url.as_deref().filter(|u| remote_image_url(u))
+    span.url.as_deref().filter(|u| remote_image_url(u) || remote_video_url(u))
 }
 
 /// The pictures a block links to, in order and each address once: `![alt](url)` over HTTPS, and any link to a
-/// picture file ([`remote_image_url`]). Code has none.
+/// picture file ([`remote_image_url`]) or a video file ([`remote_video_url`]), which a layout tells apart by its
+/// address. Code has none.
 pub fn md_block_images(block: &MdBlock) -> Vec<MdImage> {
     let mut images: Vec<MdImage> = Vec::new();
     for text in block_texts(block) {

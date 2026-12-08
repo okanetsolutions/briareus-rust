@@ -40,9 +40,8 @@ pub fn remote_image_address(url: &str) -> bool {
     b[end..].iter().all(|&c| c > 32 && c != 127 && c != b'\\')
 }
 
-/// The same, for a link whose path ends in a picture file's extension (.png, .jpg, .jpeg, .gif, .bmp, .webp),
-/// whatever its query: what tells a link to a picture from any other link.
-pub fn remote_image_url(url: &str) -> bool {
+/// Whether the address's path ends in one of `extensions` (with their dot, any case), whatever its query.
+fn path_ends_in(url: &str, extensions: &[&str]) -> bool {
     if !remote_image_address(url) {
         return false;
     }
@@ -59,7 +58,19 @@ pub fn remote_image_url(url: &str) -> bool {
     }
     let Some(dot) = dot else { return false };
     let ext = &b[dot..end];
-    [".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp"].iter().any(|e| ext.eq_ignore_ascii_case(e.as_bytes()))
+    extensions.iter().any(|e| ext.eq_ignore_ascii_case(e.as_bytes()))
+}
+
+/// The same, for a link whose path ends in a picture file's extension (.png, .jpg, .jpeg, .gif, .bmp, .webp),
+/// whatever its query: what tells a link to a picture from any other link.
+pub fn remote_image_url(url: &str) -> bool {
+    path_ends_in(url, &[".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp"])
+}
+
+/// The same for a video file (.mp4, .m4v, .webm, .mov, .ogv): a link the conversation offers to play. Nothing is
+/// fetched for it until it is played.
+pub fn remote_video_url(url: &str) -> bool {
+    path_ends_in(url, &[".mp4", ".m4v", ".webm", ".mov", ".ogv"])
 }
 
 /// The address's host, lower-cased, with its port when that is not 443; `None` for an address not fetched.

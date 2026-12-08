@@ -33,8 +33,10 @@ const CTRL_GET_CORE: usize = 25;
 // ICoreWebView2
 const CORE_GET_SOURCE: usize = 4;
 const CORE_NAVIGATE: usize = 5;
+const CORE_NAVIGATE_TO_STRING: usize = 6;
 const CORE_ADD_SOURCE_CHANGED: usize = 11;
 const CORE_ADD_HISTORY_CHANGED: usize = 13;
+const CORE_EXECUTE_SCRIPT: usize = 29;
 const CORE_RELOAD: usize = 31;
 const CORE_GET_CAN_GO_BACK: usize = 38;
 const CORE_GET_CAN_GO_FORWARD: usize = 39;
@@ -136,8 +138,9 @@ impl Drop for Sources {
 struct Inner {
     closed: Cell<bool>,
     parent: Cell<HWND>,
-    /// The address opened once the browser is up, NUL-terminated.
-    url: Vec<u16>,
+    /// The address or HTML opened once the browser is up, NUL-terminated.
+    initial_content: Vec<u16>,
+    is_html: bool,
     bounds: Cell<RECT>,
     shown: Cell<bool>,
     /// ICoreWebView2Controller, ICoreWebView2.
@@ -187,6 +190,10 @@ impl Inner {
         // SAFETY: ICoreWebView2::Navigate(LPCWSTR) on a live interface, with a NUL-terminated string.
         unsafe { call_navigate(&core, address.as_ptr()) }.is_ok()
     }
+    fn navigate_to_string(&self, core: &IUnknown) -> HRESULT {
+        // SAFETY: NavigateToString on the live ICoreWebView2, with NUL-terminated HTML.
+        unsafe { method::<PutString>(core.as_raw(), CORE_NAVIGATE_TO_STRING)(core.as_raw(), PCWSTR(self.initial_content.as_ptr())) }
+    }
 }
 
 // MARK: - COM by slot
@@ -213,6 +220,7 @@ type GetPtr = unsafe extern "system" fn(Unknown, *mut Unknown) -> HRESULT;
 type GetString = unsafe extern "system" fn(Unknown, *mut PWSTR) -> HRESULT;
 type GetBool = unsafe extern "system" fn(Unknown, *mut BOOL) -> HRESULT;
 type PutString = unsafe extern "system" fn(Unknown, PCWSTR) -> HRESULT;
+type ExecuteScript = unsafe extern "system" fn(Unknown, PCWSTR, Unknown) -> HRESULT;
 type AddHandler = unsafe extern "system" fn(Unknown, Unknown, *mut i64) -> HRESULT;
 type AddFilter = unsafe extern "system" fn(Unknown, PCWSTR, i32) -> HRESULT;
 type SetHeader = unsafe extern "system" fn(Unknown, PCWSTR, PCWSTR) -> HRESULT;
@@ -292,6 +300,7 @@ struct HandlerVtbl<F> {
 }
 
 type CompletedFn = unsafe extern "system" fn(*mut Handler, HRESULT, Unknown) -> HRESULT;
+type ScriptCompletedFn = unsafe extern "system" fn(*mut Handler, HRESULT, PCWSTR) -> HRESULT;
 type EventFn = unsafe extern "system" fn(*mut Handler, Unknown, Unknown) -> HRESULT;
 
 /// As the C: the handler answers to whatever it is asked for, being one Invoke behind IUnknown.
@@ -331,6 +340,13 @@ unsafe extern "system" fn handler_release(h: *mut Handler) -> u32 {
 fn handler_new<F: 'static>(vtbl: &'static HandlerVtbl<F>, wv: &Rc<Inner>) -> *mut Handler {
     Box::into_raw(Box::new(Handler { vtbl: vtbl as *const HandlerVtbl<F> as *const c_void, refs: Cell::new(1), wv: wv.clone() }))
 }
+
+unsafe extern "system" fn script_completed(_handler: *mut Handler, _hr: HRESULT, _result: PCWSTR) -> HRESULT {
+    S_OK
+}
+
+static SCRIPT_COMPLETED: HandlerVtbl<ScriptCompletedFn> =
+    HandlerVtbl { query_interface: handler_qi, add_ref: handler_add_ref, release: handler_release, invoke: script_completed };
 
 /// The browser's state, from a handler's `this`.
 ///
@@ -453,9 +469,13 @@ unsafe extern "system" fn controller_created(h: *mut Handler, hr: HRESULT, contr
         let _ = method::<PutHwnd>(c, CTRL_PUT_PARENT_WINDOW)(c, wv.parent.get());
         let _ = method::<PutRect>(c, CTRL_PUT_BOUNDS)(c, wv.bounds.get());
         let _ = method::<PutBool>(c, CTRL_PUT_IS_VISIBLE)(c, wv.shown.get().into());
-        let hr = call_navigate(&core, wv.url.as_ptr());
+        let (hr, what) = if wv.is_html {
+            (wv.navigate_to_string(&core), "The browser would not open the page")
+        } else {
+            (call_navigate(&core, wv.initial_content.as_ptr()), "The browser would not open the address")
+        };
         if hr.is_err() {
-            wv.fail("The browser would not open the address", hr);
+            wv.fail(what, hr);
         }
     }
     wv.notify();
@@ -588,11 +608,21 @@ impl WebView {
     /// whenever the page's title, address or the browser's state changes. `access` may be `None`; it is copied. A
     /// failure shows in [`WebView::error`] (C `webview_new`). Tests never start the runtime.
     pub fn new(parent: HWND, url: &str, access: Option<&WebViewAccess>, changed: Box<dyn Fn()>) -> WebView {
+        Self::start(parent, url, false, access, changed)
+    }
+
+    /// Starts a browser that opens the given HTML as its top-level page.
+    pub fn new_html(parent: HWND, html: &str, changed: Box<dyn Fn()>) -> WebView {
+        Self::start(parent, html, true, None, changed)
+    }
+
+    fn start(parent: HWND, content: &str, is_html: bool, access: Option<&WebViewAccess>, changed: Box<dyn Fn()>) -> WebView {
         let changed: Rc<dyn Fn()> = Rc::from(changed);
         let inner = Rc::new(Inner {
             closed: Cell::new(false),
             parent: Cell::new(parent),
-            url: utf8_to_wide(url),
+            initial_content: utf8_to_wide(content),
+            is_html,
             bounds: Cell::new(RECT::default()),
             shown: Cell::new(false),
             controller: RefCell::new(None),
@@ -647,6 +677,19 @@ impl WebView {
         }
     }
 
+    /// Runs JavaScript asynchronously in the current document and discards the result.
+    pub fn execute_script(&self, script: &str) {
+        let Some(core) = self.inner.core() else { return };
+        let script = utf8_to_wide(script);
+        let handler = handler_new(&SCRIPT_COMPLETED, &self.inner);
+        let raw = core.as_raw();
+        // SAFETY: ExecuteScript on the live ICoreWebView2, with a NUL-terminated script and a handler it AddRefs.
+        unsafe {
+            let _ = method::<ExecuteScript>(raw, CORE_EXECUTE_SCRIPT)(raw, PCWSTR(script.as_ptr()), handler as Unknown);
+            handler_release(handler);
+        }
+    }
+
     /// Moves the browser into another window, as a page moves into a window of its own; its bounds are set again after.
     pub fn set_parent(&self, parent: HWND) {
         if self.inner.parent.get() == parent {
@@ -667,8 +710,12 @@ impl WebView {
 
     pub fn reload(&self) {
         if let Some(core) = self.inner.core() {
-            // SAFETY: Reload on the live ICoreWebView2.
-            let _ = unsafe { call0(&core, CORE_RELOAD) };
+            if self.inner.is_html {
+                let _ = self.inner.navigate_to_string(&core);
+            } else {
+                // SAFETY: Reload on the live ICoreWebView2.
+                let _ = unsafe { call0(&core, CORE_RELOAD) };
+            }
         }
     }
 

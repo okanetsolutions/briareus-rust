@@ -554,6 +554,15 @@ fn a_block_lists_the_pictures_it_links_to() {
 }
 
 #[test]
+fn a_block_lists_the_videos_it_links_to() {
+    assert_eq!(images_desc("Here is the video (3 min): https://x.example/session-files/ab/run.mp4"),
+                    "https://x.example/session-files/ab/run.mp4@https://x.example/session-files/ab/run.mp4\n");
+    assert_eq!(images_desc("[the run](https://x.example/run.webm) and ![shot](https://x.example/a.png)"),
+                    "the run@https://x.example/run.webm\nshot@https://x.example/a.png\n");
+    assert_eq!(images_desc("[plain](http://x.example/run.mp4) `https://x.example/run.mp4`"), "");
+}
+
+#[test]
 fn other_links_and_code_show_no_picture() {
     assert_eq!(images_desc("A [report](https://x.example/report.pdf), https://x.example/page and [docs](https://x.example/a.png/readme)."), "");
     assert_eq!(images_desc("![plain](http://x.example/a.png) ![local](shots/a.png) ![auth](https://user@x.example/a.png)"), "");
