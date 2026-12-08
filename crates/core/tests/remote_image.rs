@@ -97,6 +97,22 @@ fn a_picture_link_is_told_by_its_path() {
 }
 
 #[test]
+fn a_video_link_is_told_by_its_path() {
+    assert!(remote_video_url("https://files.example/session-files/abc/verificacion.mp4"));
+    assert!(remote_video_url("https://files.example/a/Clip.MOV"));
+    assert!(remote_video_url("https://files.example/a.webm?dl=0"));
+    assert!(remote_video_url("https://files.example/a.m4v#t=10"));
+    assert!(remote_video_url("https://files.example/a.ogv"));
+    assert!(!remote_video_url("https://files.example/a.png"));
+    assert!(!remote_video_url("https://files.example/a.mp4/download"));
+    assert!(!remote_video_url("https://files.example/page?file=a.mp4"));
+    assert!(!remote_video_url("http://files.example/a.mp4"));
+    assert!(!remote_video_url("https://user@files.example/a.mp4"));
+    // A video is not a picture: nothing fetches it as one.
+    assert!(!remote_image_url("https://files.example/a.mp4"));
+}
+
+#[test]
 fn names_and_hosts_are_read_from_the_address() {
     assert_eq!(remote_image_name("https://files.example/files/abc/shot.png?x=1#f"), "shot.png");
     assert_eq!(remote_image_name("https://files.example/files/abc/before%20after.png"), "before after.png");

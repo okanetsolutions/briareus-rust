@@ -8,7 +8,7 @@ use super::conversation_tests::{close_saved_responses, open_saved_responses, ses
 use super::pictures_tests::PNG_4X2;
 use crate::doc::Doc;
 use crate::image_cache::{self, ImageState};
-use crate::screens::conversation::{self, ACT_PICTURE_ALLOW, ACT_PICTURE_OPEN, ConversationScreen};
+use crate::screens::conversation::{self, ACT_PICTURE_ALLOW, ACT_PICTURE_OPEN, ACT_VIDEO_OPEN, ConversationScreen};
 use crate::screens::{HeaderInfo, ScreenRef};
 use crate::store::with_store;
 use crate::testing::{Event, ScreenFixture, draw};
@@ -381,6 +381,39 @@ fn a_replys_pictures_follow_it_and_open_in_the_viewer() {
     assert_eq!(loaded_state(OTHER), ImageState::Ready);
     assert_eq!(p.calls(), 2);
     assert!(item_with_action(&draw(&screen), ACT_PICTURE_ALLOW).is_none());
+    screen.destroy();
+    close_saved_responses(&dir);
+    drop(p);
+}
+
+#[test]
+fn a_replys_video_shows_a_tile_that_plays_it_in_the_app() {
+    let mut p = start();
+    with_store(|s| s.routes = vec![route("GET", "/sessions/{sessionId}", "read")]);
+    let dir = open_saved_responses("video-reply");
+    let screen = conversation::new(&session(r#"{"id":"videos","status":"idle"}"#));
+    let pane = p.f.mount(&screen);
+    screen.with(|s, cx| s.visible(cx, true));
+    p.f.state().read_response = Some(
+        r#"{"session":{"id":"videos","status":"idle"},"events":[{"seq":1,"kind":"text","text":"Here is the video (3 min 11 s):\nhttps://cdn.test/session-files/ab/run.mp4"}]}"#.into(),
+    );
+    screen.with_as(|s: &mut ConversationScreen, cx| s.refresh(cx, false));
+    p.f.pump(1);
+    let doc = draw(&screen);
+    // A video is offered to play, never fetched as a picture nor asked for.
+    let play = item_with_action(&doc, ACT_VIDEO_OPEN).expect("the video tile");
+    assert!(item_with_action(&doc, ACT_PICTURE_ALLOW).is_none());
+    assert_eq!(p.calls(), 0);
+    assert_eq!(url_of(&screen, doc.items[play].arg).as_deref(), Some("https://cdn.test/session-files/ab/run.mp4"));
+    assert!(doc.items[play].text.as_deref().is_some_and(|t| t.contains("Click to play")));
+    crate::testing::action(&screen, ACT_VIDEO_OPEN, doc.items[play].arg);
+    let player = pane.top().expect("a player");
+    assert_ne!(player, screen);
+    assert_eq!(player.id(), Some("video:https://cdn.test/session-files/ab/run.mp4"));
+    let mut header = HeaderInfo::default();
+    player.with(|s, cx| s.header(cx, &mut header));
+    assert_eq!(header.title, "run.mp4");
+    pane.set_root(None);
     screen.destroy();
     close_saved_responses(&dir);
     drop(p);
