@@ -64,7 +64,64 @@ impl FileTab {
 }
 
 impl ProjectFiles {
-    fn file_done(&mut self, cx: &Cx, id: u64, req: Request) {
+    /// Where a file read at a commit is kept: it never changes there. The path goes in as a hash, keeping the cache's
+    /// file name short; the answer's own path is checked when it is read back.
+    pub(crate) fn file_key(repo: &str, commit: &str, path: &str) -> String {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for &b in path.as_bytes() {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+        format!("repo-file:{repo}@{commit}:{h:016x}")
+    }
+
+    /// Keeps a text file read at a commit, written off the UI thread.
+    fn file_cache_store(&self, commit: &str, path: &str, result: &Json) {
+        // Signed out, or refused (a 401): the cache was just cleared, and the repository is not written back.
+        if !store::connected() {
+            return;
+        }
+        let Some(cache) = store::with_store(|s| s.cache.clone()) else { return };
+        let key = Self::file_key(&self.repo, commit, path);
+        let result = result.clone();
+        store::async_run_cache(
+            move || {
+                if let Some(text) = result.serialize_bounded(true, FILE_CACHE_MAX_BYTES) {
+                    cache.store_bytes(text.as_bytes(), &key);
+                }
+            },
+            |_| {},
+        );
+    }
+
+    fn file_cached(&mut self, cx: &Cx, id: u64, commit: String, found: Option<RepoFile>) {
+        let Some(index) = self.tabs.iter().position(|t| t.id == id) else { return };
+        let f = &mut self.tabs[index];
+        // Let go: the tree moved to another commit since, and that read is under way.
+        if f.cache_at.as_deref() != Some(commit.as_str()) {
+            return;
+        }
+        f.cache_at = None;
+        match found.filter(|file| file.path == f.path) {
+            Some(file) => {
+                f.file = file;
+                f.loaded = true;
+                f.error = None;
+                f.read_at = Some(commit);
+                f.prepare();
+                relayout(cx);
+            }
+            None => self.file_fetch(cx, index),
+        }
+    }
+
+    fn file_done(&mut self, cx: &Cx, id: u64, commit: Option<String>, req: Request) {
+        if let (Some(commit), Some(result)) = (&commit, &req.result)
+            && req.ok
+            && let Some(f) = self.tabs.iter().find(|t| t.id == id)
+        {
+            self.file_cache_store(commit, &f.path, result);
+        }
         let Some(f) = self.tabs.iter_mut().find(|t| t.id == id) else { return };
         f.req = None;
         if !req.ok {
@@ -90,8 +147,12 @@ impl ProjectFiles {
         let git_ref = self.files_ref();
         let has_tree = self.tree.is_some();
         let loaded = self.loaded;
+        let commit = self.tree.as_ref().and_then(|t| t.sha.clone()).filter(|c| Some(c) == git_ref.as_ref());
         let Some(f) = self.tabs.get_mut(index) else { return };
         if f.req.is_some() || (!has_tree && !loaded) {
+            return;
+        }
+        if f.cache_at.is_some() && f.cache_at == git_ref {
             return;
         }
         if f.error.is_some() && !retry {
@@ -101,6 +162,26 @@ impl ProjectFiles {
             return;
         }
         f.error = None;
+        // At a commit the file never changes: the copy kept from an earlier read is shown without asking the server.
+        if let Some(commit) = commit
+            && let Some(cache) = store::with_store(|s| s.cache.clone())
+        {
+            let key = Self::file_key(&self.repo, &commit, &f.path);
+            f.cache_at = Some(commit.clone());
+            let id = f.id;
+            let done = self.host.deliver(cx, move |p: &mut ProjectFiles, cx, found: Option<RepoFile>| p.file_cached(cx, id, commit, found));
+            store::async_run_cache(move || RepoFile::parse(&Json::parse(&cache.bytes(&key)?)?), done);
+            return;
+        }
+        self.file_fetch(cx, index);
+    }
+
+    /// Asks the server for the file at the tree's commit.
+    fn file_fetch(&mut self, cx: &Cx, index: usize) {
+        let git_ref = self.files_ref();
+        let commit = self.tree.as_ref().and_then(|t| t.sha.clone()).filter(|c| Some(c) == git_ref.as_ref());
+        let Some(f) = self.tabs.get_mut(index) else { return };
+        f.cache_at = None;
         let mut args = Json::object();
         args.set_str("repo", Some(&self.repo));
         args.set_str("path", Some(&f.path));
@@ -108,7 +189,7 @@ impl ProjectFiles {
             args.set_str("ref", Some(r));
         }
         let id = f.id;
-        let done = self.host.deliver(cx, move |p: &mut ProjectFiles, cx, req: Request| p.file_done(cx, id, req));
+        let done = self.host.deliver(cx, move |p: &mut ProjectFiles, cx, req: Request| p.file_done(cx, id, commit, req));
         f.req = Some(store::call("repo_file", args, 0, done));
     }
 

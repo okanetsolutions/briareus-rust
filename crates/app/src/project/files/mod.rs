@@ -58,6 +58,8 @@ impl ProjectFiles {
             loaded: false,
             error: None,
             req: None,
+            tree_ref: None,
+            tree_seq: 0,
             branches: Vec::new(),
             default_branch: None,
             branches_read: false,
@@ -200,7 +202,8 @@ impl ProjectTab for ProjectFiles {
         let file_top = doc.y;
         // The finder, and the branch being read when it changes.
         self.layout_find(cx, doc, 0, tree_w);
-        if self.req.is_some() && self.loaded {
+        // A tree shown while the branch is read: the one before, or the one kept from last time.
+        if self.req.is_some() {
             let line = format!("Reading {}\u{2026}", self.shown_ref());
             doc.space(px(4));
             let r = RECT { left: 0, top: doc.y, right: tree_w, bottom: doc.y + px(18) };

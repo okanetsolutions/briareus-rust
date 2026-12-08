@@ -70,20 +70,56 @@ impl ProjectFiles {
         cache_store(&self.state_key(), &saved);
     }
 
-    fn tree_done(&mut self, cx: &Cx, req: Request) {
-        self.req = None;
-        self.loaded = true;
-        if !req.ok {
-            request_error_into(&mut self.error, &req);
-            relayout(cx);
+    /// Where the tree last read at a branch (`None` for the default one) is kept, to show at once next time.
+    pub(crate) fn tree_key(&self, git_ref: Option<&str>) -> String {
+        format!("repo-tree:{}@{}", self.repo, git_ref.unwrap_or(""))
+    }
+
+    /// Keeps the server's answer for the branch, written off the UI thread; one too large is not kept.
+    fn tree_cache_store(&self, result: &Json) {
+        // Signed out, or refused (a 401): the cache was just cleared, and the repository is not written back.
+        if !store::connected() {
             return;
         }
-        let Some(mut tree) = req.result.as_ref().and_then(RepoTree::parse) else {
-            self.error = Some("The server returned an unexpected response.".to_string());
-            relayout(cx);
+        let Some(cache) = store::with_store(|s| s.cache.clone()) else { return };
+        let key = self.tree_key(self.git_ref.as_deref());
+        let result = result.clone();
+        store::async_run_cache(
+            move || {
+                if let Some(text) = result.serialize_bounded(true, TREE_CACHE_MAX_BYTES) {
+                    cache.store_bytes(text.as_bytes(), &key);
+                }
+            },
+            |_| {},
+        );
+    }
+
+    /// Reads the tree kept for the branch, off the UI thread; shown only while the server has not answered.
+    fn tree_cache_load(&mut self, cx: &Cx) {
+        let Some(cache) = store::with_store(|s| s.cache.clone()) else { return };
+        let seq = self.tree_seq;
+        let key = self.tree_key(self.git_ref.as_deref());
+        let done = self.host.deliver(cx, move |p: &mut ProjectFiles, cx, found: Option<RepoTree>| p.tree_cached(cx, seq, found));
+        store::async_run_cache(
+            move || {
+                RepoTree::parse(&Json::parse(&cache.bytes(&key)?)?)
+            },
+            done,
+        );
+    }
+
+    fn tree_cached(&mut self, cx: &Cx, seq: u64, found: Option<RepoTree>) {
+        // Another branch was picked since, or the server answered first.
+        if seq != self.tree_seq || self.req.is_none() {
             return;
-        };
-        self.error = None;
+        }
+        let Some(tree) = found else { return };
+        self.tree_show(cx, tree, false);
+    }
+
+    /// Shows a tree read for the branch picked, keeping the folders unfolded, and reads the open file at its commit.
+    /// The index is brought only to a `fresh` tree's commit: a cached one may be behind the branch.
+    fn tree_show(&mut self, cx: &Cx, mut tree: RepoTree, fresh: bool) {
         // The folders unfolded stay so in the tree read again, or at another branch where it has them.
         if let Some(old) = &self.tree {
             for e in old.entries.iter().filter(|e| e.open) {
@@ -96,13 +132,36 @@ impl ProjectFiles {
             tree.reveal(&self.tabs[i].path);
         }
         self.tree = Some(tree);
+        self.tree_ref = self.git_ref.clone();
         self.find_update();
         // The open file is read again when the tree is at another commit; the other tabs when they are shown.
         if let Some(i) = self.active_index() {
             self.file_ensure(cx, i, true);
         }
-        self.index_sync(cx);
+        if fresh {
+            self.index_sync(cx);
+        }
         relayout(cx);
+    }
+
+    fn tree_done(&mut self, cx: &Cx, req: Request) {
+        self.req = None;
+        self.loaded = true;
+        if !req.ok {
+            request_error_into(&mut self.error, &req);
+            relayout(cx);
+            return;
+        }
+        let Some(tree) = req.result.as_ref().and_then(RepoTree::parse) else {
+            self.error = Some("The server returned an unexpected response.".to_string());
+            relayout(cx);
+            return;
+        };
+        self.error = None;
+        if let Some(result) = &req.result {
+            self.tree_cache_store(result);
+        }
+        self.tree_show(cx, tree, true);
     }
 
     pub(crate) fn load(&mut self, cx: &Cx) {
@@ -117,6 +176,11 @@ impl ProjectFiles {
         }
         let done = self.host.deliver(cx, |p: &mut ProjectFiles, cx, req: Request| p.tree_done(cx, req));
         self.req = Some(store::call("repo_tree", args, 0, done));
+        self.tree_seq += 1;
+        // With no tree yet for this branch, the one kept last time is shown until the server answers.
+        if self.tree.is_none() || self.tree_ref != self.git_ref {
+            self.tree_cache_load(cx);
+        }
     }
 
     fn branches_done(&mut self, cx: &Cx, req: Request) {
