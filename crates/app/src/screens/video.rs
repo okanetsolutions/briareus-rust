@@ -1,8 +1,7 @@
-//! One video from a conversation, played in the app: the embedded browser (WebView2) opens the video's address, and
-//! Edge's own player shows it fitted to the pane with its controls. The screen owns its browser: going back closes
-//! it, and the video with it.
+//! One video from a conversation, played in a local WebView2 page with controls fitted to the pane.
+//! Hiding or leaving the screen closes its browser and stops playback.
 
-use super::{Cx, HeaderButton, HeaderInfo, Screen, ScreenKind, ScreenRef};
+use super::{Cx, HeaderButton, HeaderInfo, Screen, ScreenFlags, ScreenKind, ScreenRef};
 use crate::doc::Doc;
 use crate::theme::{DT_SINGLELINE, DT_WORDBREAK, FontId, open_web_url, px, theme};
 use crate::webview::WebView;
@@ -18,7 +17,7 @@ pub const ACT_BROWSER: i32 = 1001;
 pub struct VideoScreen {
     pub url: String,
     pub name: String,
-    /// Made at the first placing, when the pane's window is there to hold it.
+    /// Made when the visible screen is placed in the pane's window.
     web: Option<WebView>,
     shown: bool,
 }
@@ -27,6 +26,19 @@ pub struct VideoScreen {
 pub fn new(url: &str) -> ScreenRef {
     let s = VideoScreen { url: url.to_string(), name: remote_image_name(url), web: None, shown: false };
     ScreenRef::new(Some(&format!("video:{url}")), s)
+}
+
+fn video_html(url: &str) -> String {
+    let url = url.replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('\'', "&#39;");
+    format!(
+        r#"<!doctype html><html><body style="margin:0;height:100vh;background:black">
+<video src="{url}" controls autoplay style="display:block;width:100%;height:100%;object-fit:contain"></video>
+</body></html>"#
+    )
 }
 
 fn button(info: &mut HeaderInfo, glyph: u32, label: &str, action: i32, enabled: bool) {
@@ -40,8 +52,12 @@ fn button(info: &mut HeaderInfo, glyph: u32, label: &str, action: i32, enabled: 
 }
 
 impl Screen for VideoScreen {
+    fn flags(&self) -> ScreenFlags {
+        ScreenFlags { effective_visibility: true, ..Default::default() }
+    }
+
     fn destroy(&mut self, _cx: &Cx) {
-        // Closing the browser stops the video.
+        // Close any browser still open when the screen is removed.
         self.web = None;
     }
 
@@ -91,10 +107,9 @@ impl Screen for VideoScreen {
         let Some(hwnd) = cx.hwnd() else { return };
         let web = self.web.get_or_insert_with(|| {
             let weak = cx.screen().downgrade();
-            WebView::new(
+            WebView::new_html(
                 hwnd,
-                &self.url,
-                None,
+                &video_html(&self.url),
                 Box::new(move || {
                     let Some(pane) = weak.upgrade().and_then(|s| s.pane()) else { return };
                     pane.relayout();
@@ -113,13 +128,11 @@ impl Screen for VideoScreen {
     fn visible(&mut self, cx: &Cx, shown: bool) {
         self.shown = shown;
         if shown {
-            // A browser that failed to start is tried again on the next visit.
-            if self.web.as_ref().is_some_and(|w| w.error().is_some()) {
-                self.web = None;
-            }
+            // The next placement creates a new browser.
             cx.relayout();
-        } else if let Some(web) = &self.web {
-            web.show(false);
+        } else {
+            // Closing the browser stops playback while the screen is hidden.
+            self.web = None;
         }
     }
 
@@ -144,6 +157,12 @@ mod tests {
     }
 
     #[test]
+    fn the_video_source_is_html_escaped() {
+        let html = video_html(r#"https://files.example/run.mp4?a=1&b="<>'"#);
+        assert!(html.contains(r#"src="https://files.example/run.mp4?a=1&amp;b=&quot;&lt;&gt;&#39;" controls autoplay"#));
+    }
+
+    #[test]
     fn opening_page_and_header() {
         let mut f = ScreenFixture::new(Vec::new());
         let s = new("https://files.example/session-files/ab/verificacion%20final.mp4");
@@ -164,6 +183,7 @@ mod tests {
         let mut f = ScreenFixture::new(Vec::new());
         let s = new("https://files.example/run.mp4");
         let _pane = f.mount(&s);
+        assert!(s.flags().effective_visibility);
         let content = RECT { left: 0, top: 0, right: 800, bottom: 600 };
         let made = |s: &ScreenRef| s.with_as(|v: &mut VideoScreen, _| v.web.is_some()).unwrap();
         // Not shown: nothing is made.
@@ -176,8 +196,9 @@ mod tests {
         let link = find(&doc, "Open in your browser instead \u{2197}").expect("the browser link");
         assert_eq!(doc.item(link).unwrap().action, ACT_BROWSER);
         assert!(find(&doc, "The Microsoft Edge WebView2 Runtime is not installed.").is_some());
-        // A browser that failed is tried again on the next visit, and none is left once the screen goes.
+        // Hiding closes the browser immediately; showing recreates it on placement.
         s.with(|s, cx| s.visible(cx, false));
+        assert!(!made(&s));
         s.with(|s, cx| s.visible(cx, true));
         assert!(!made(&s));
         s.with(|s, cx| s.place(cx, &content, 0));

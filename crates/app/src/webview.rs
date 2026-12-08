@@ -33,6 +33,7 @@ const CTRL_GET_CORE: usize = 25;
 // ICoreWebView2
 const CORE_GET_SOURCE: usize = 4;
 const CORE_NAVIGATE: usize = 5;
+const CORE_NAVIGATE_TO_STRING: usize = 6;
 const CORE_ADD_SOURCE_CHANGED: usize = 11;
 const CORE_ADD_HISTORY_CHANGED: usize = 13;
 const CORE_RELOAD: usize = 31;
@@ -136,8 +137,9 @@ impl Drop for Sources {
 struct Inner {
     closed: Cell<bool>,
     parent: Cell<HWND>,
-    /// The address opened once the browser is up, NUL-terminated.
-    url: Vec<u16>,
+    /// The address or HTML opened once the browser is up, NUL-terminated.
+    initial_content: Vec<u16>,
+    is_html: bool,
     bounds: Cell<RECT>,
     shown: Cell<bool>,
     /// ICoreWebView2Controller, ICoreWebView2.
@@ -186,6 +188,10 @@ impl Inner {
         let address = utf8_to_wide(url);
         // SAFETY: ICoreWebView2::Navigate(LPCWSTR) on a live interface, with a NUL-terminated string.
         unsafe { call_navigate(&core, address.as_ptr()) }.is_ok()
+    }
+    fn navigate_to_string(&self, core: &IUnknown) -> HRESULT {
+        // SAFETY: NavigateToString on the live ICoreWebView2, with NUL-terminated HTML.
+        unsafe { method::<PutString>(core.as_raw(), CORE_NAVIGATE_TO_STRING)(core.as_raw(), PCWSTR(self.initial_content.as_ptr())) }
     }
 }
 
@@ -453,9 +459,13 @@ unsafe extern "system" fn controller_created(h: *mut Handler, hr: HRESULT, contr
         let _ = method::<PutHwnd>(c, CTRL_PUT_PARENT_WINDOW)(c, wv.parent.get());
         let _ = method::<PutRect>(c, CTRL_PUT_BOUNDS)(c, wv.bounds.get());
         let _ = method::<PutBool>(c, CTRL_PUT_IS_VISIBLE)(c, wv.shown.get().into());
-        let hr = call_navigate(&core, wv.url.as_ptr());
+        let (hr, what) = if wv.is_html {
+            (wv.navigate_to_string(&core), "The browser would not open the page")
+        } else {
+            (call_navigate(&core, wv.initial_content.as_ptr()), "The browser would not open the address")
+        };
         if hr.is_err() {
-            wv.fail("The browser would not open the address", hr);
+            wv.fail(what, hr);
         }
     }
     wv.notify();
@@ -588,11 +598,21 @@ impl WebView {
     /// whenever the page's title, address or the browser's state changes. `access` may be `None`; it is copied. A
     /// failure shows in [`WebView::error`] (C `webview_new`). Tests never start the runtime.
     pub fn new(parent: HWND, url: &str, access: Option<&WebViewAccess>, changed: Box<dyn Fn()>) -> WebView {
+        Self::start(parent, url, false, access, changed)
+    }
+
+    /// Starts a browser that opens the given HTML as its top-level page.
+    pub fn new_html(parent: HWND, html: &str, changed: Box<dyn Fn()>) -> WebView {
+        Self::start(parent, html, true, None, changed)
+    }
+
+    fn start(parent: HWND, content: &str, is_html: bool, access: Option<&WebViewAccess>, changed: Box<dyn Fn()>) -> WebView {
         let changed: Rc<dyn Fn()> = Rc::from(changed);
         let inner = Rc::new(Inner {
             closed: Cell::new(false),
             parent: Cell::new(parent),
-            url: utf8_to_wide(url),
+            initial_content: utf8_to_wide(content),
+            is_html,
             bounds: Cell::new(RECT::default()),
             shown: Cell::new(false),
             controller: RefCell::new(None),
@@ -667,8 +687,12 @@ impl WebView {
 
     pub fn reload(&self) {
         if let Some(core) = self.inner.core() {
-            // SAFETY: Reload on the live ICoreWebView2.
-            let _ = unsafe { call0(&core, CORE_RELOAD) };
+            if self.inner.is_html {
+                let _ = self.inner.navigate_to_string(&core);
+            } else {
+                // SAFETY: Reload on the live ICoreWebView2.
+                let _ = unsafe { call0(&core, CORE_RELOAD) };
+            }
         }
     }
 
