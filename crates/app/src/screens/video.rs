@@ -1,5 +1,5 @@
 //! One video from a conversation, played in a local WebView2 page with controls fitted to the pane.
-//! Hiding or leaving the screen closes its browser and stops playback.
+//! Hiding the screen pauses playback and keeps its position. Leaving the screen closes the browser.
 
 use super::{Cx, HeaderButton, HeaderInfo, Screen, ScreenFlags, ScreenKind, ScreenRef};
 use crate::doc::Doc;
@@ -57,7 +57,7 @@ impl Screen for VideoScreen {
     }
 
     fn destroy(&mut self, _cx: &Cx) {
-        // Close any browser still open when the screen is removed.
+        // Leaving the screen closes the browser.
         self.web = None;
     }
 
@@ -128,11 +128,15 @@ impl Screen for VideoScreen {
     fn visible(&mut self, cx: &Cx, shown: bool) {
         self.shown = shown;
         if shown {
-            // The next placement creates a new browser.
+            // A browser that failed to start is tried again on the next visit.
+            if self.web.as_ref().is_some_and(|w| w.error().is_some()) {
+                self.web = None;
+            }
             cx.relayout();
-        } else {
-            // Closing the browser stops playback while the screen is hidden.
-            self.web = None;
+        } else if let Some(web) = &self.web {
+            // Pause before hiding so the same player keeps its position.
+            web.execute_script("document.querySelector('video')?.pause()");
+            web.show(false);
         }
     }
 
@@ -196,9 +200,9 @@ mod tests {
         let link = find(&doc, "Open in your browser instead \u{2197}").expect("the browser link");
         assert_eq!(doc.item(link).unwrap().action, ACT_BROWSER);
         assert!(find(&doc, "The Microsoft Edge WebView2 Runtime is not installed.").is_some());
-        // Hiding closes the browser immediately; showing recreates it on placement.
+        // Hiding keeps the browser; showing drops a failed browser so placement can retry.
         s.with(|s, cx| s.visible(cx, false));
-        assert!(!made(&s));
+        assert!(made(&s));
         s.with(|s, cx| s.visible(cx, true));
         assert!(!made(&s));
         s.with(|s, cx| s.place(cx, &content, 0));
