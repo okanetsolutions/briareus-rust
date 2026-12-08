@@ -132,11 +132,19 @@ impl Screen for VideoScreen {
             if self.web.as_ref().is_some_and(|w| w.error().is_some()) {
                 self.web = None;
             }
+            // Docking destroys the old window before the next paint.
+            if let (Some(web), Some(hwnd)) = (&self.web, cx.hwnd()) {
+                web.set_parent(hwnd);
+            }
             cx.relayout();
         } else if let Some(web) = &self.web {
             // Pause before hiding so the same player keeps its position.
             web.execute_script("document.querySelector('video')?.pause()");
             web.show(false);
+            // A move into a hidden pane must also reparent before the old window closes.
+            if let Some(hwnd) = cx.hwnd() {
+                web.set_parent(hwnd);
+            }
         }
     }
 
