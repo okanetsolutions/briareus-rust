@@ -459,3 +459,76 @@ fn index_stops_on_a_failed_read_and_says_why() {
     assert!(crate::testing::find(&doc, "Index again").is_some());
     files.destroy();
 }
+
+// MARK: - The cache
+
+#[test]
+fn tree_and_file_show_from_the_cache_while_the_server_is_read() {
+    use briareus_core::cache::DiskCache;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let f = ScreenFixture::new(routes());
+    let dir = std::env::temp_dir().join("briareus-project-files-tests-cache");
+    let cache = Arc::new(DiskCache::new(dir.clone()));
+    cache.remove_all();
+    store::with_store(|s| s.cache = Some(cache.clone()));
+    // Only the tree; the index reads nothing (an image is not indexed).
+    let tree = Arc::new(Mutex::new(tree_json(Some("c0ffee01"), &[("logo.png", false)])));
+    let hold_tree = Arc::new(AtomicBool::new(false));
+    let file_reads = Arc::new(AtomicUsize::new(0));
+    f.wrap_transport({
+        let (tree, hold_tree, file_reads) = (tree.clone(), hold_tree.clone(), file_reads.clone());
+        move |t, r| {
+            if r.url.contains("/repo/tree") {
+                if hold_tree.load(Ordering::SeqCst) {
+                    t.entered.set();
+                    t.resume.wait(10000);
+                }
+                return json_response(200, &tree.lock().unwrap());
+            }
+            if !r.url.contains("/repo/file") {
+                return json_response(500, r#"{"error":"Not here"}"#);
+            }
+            file_reads.fetch_add(1, Ordering::SeqCst);
+            json_response(200, r#"{"path":"logo.png","content":"not really a png\n","size":17}"#)
+        }
+    });
+
+    // A first visit reads both from the server and keeps them.
+    let files = host();
+    tab(&files, |p, cx| {
+        p.open(cx);
+        p.open_path(cx, "logo.png");
+    });
+    settle(&files, |p| p.active_file().is_some_and(|t| t.loaded));
+    assert_eq!(file_reads.load(Ordering::SeqCst), 1);
+    files.destroy();
+    let end = Instant::now() + Duration::from_secs(10);
+    let file_key = ProjectFiles::file_key("o/r", "c0ffee01", "logo.png");
+    while cache.bytes("repo-tree:o/r@").is_none() || cache.bytes(&file_key).is_none() {
+        assert!(Instant::now() < end, "the tree and the file were not kept");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+
+    // The next visit shows the kept tree while the server is read, and the file at its commit without asking for it.
+    hold_tree.store(true, Ordering::SeqCst);
+    *tree.lock().unwrap() = tree_json(Some("c0ffee02"), &[("logo.png", false), ("icon.png", false)]);
+    let files = host();
+    tab(&files, |p, cx| p.open(cx));
+    settle(&files, |p| p.active_file().is_some_and(|t| t.loaded));
+    tab(&files, |p, _| {
+        assert!(p.req.is_some(), "the server has not answered");
+        assert_eq!(p.tree.as_ref().and_then(|t| t.sha.as_deref()), Some("c0ffee01"));
+        assert_eq!(p.active_file().unwrap().read_at.as_deref(), Some("c0ffee01"));
+    });
+    assert!(contains(&draw(&files), "Reading"));
+    assert_eq!(file_reads.load(Ordering::SeqCst), 1);
+
+    // The server's answer replaces it; the file at the new commit is read from the server.
+    f.resume().set();
+    settle(&files, |p| p.req.is_none() && p.active_file().is_some_and(|t| t.read_at.as_deref() == Some("c0ffee02")));
+    tab(&files, |p, _| assert_eq!(p.tree.as_ref().unwrap().file_count(), 2));
+    assert_eq!(file_reads.load(Ordering::SeqCst), 2);
+    files.destroy();
+    store::with_store(|s| s.cache = None);
+    cache.remove_all();
+}
