@@ -24,6 +24,7 @@ pub mod markdown;
 pub mod mcp;
 pub mod memories;
 pub mod models;
+pub mod personal_connections;
 pub mod provider_settings;
 pub mod provider_status;
 pub mod pull_attention;

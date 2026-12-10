@@ -33,6 +33,7 @@ pub const ACT_OPEN_HOME: i32 = 1015;
 pub const ACT_SLEEP: i32 = 1016;
 pub const ACT_NEW_GITHUB: i32 = 1017;
 pub const ACT_OPEN_GITHUB: i32 = 1018;
+pub const ACT_PERSONAL_CONNECTIONS: i32 = 1019;
 
 pub const MENU_UP: u32 = 1;
 pub const MENU_DOWN: u32 = 2;
@@ -241,6 +242,8 @@ pub const ACT_SSH_PICK: i32 = 1204;
 pub const ACT_SSH_FOCUS: i32 = 1205;
 pub const ACT_SSH_TAB: i32 = 1206;
 pub const ACT_SSH_SECRET: i32 = 1207;
+pub const ACT_SSH_MONITOR_ISSUE: i32 = 1208;
+pub const ACT_SSH_MONITOR_REVOKE: i32 = 1209;
 
 pub const ID_SSH_FIELD: i32 = 2100;
 
