@@ -692,7 +692,7 @@ fn review_list_loads_quality_for_its_project_when_supported() {
             "cost":{"usd":12.34,"estimated":true},
             "waiting":{"verdicts":{"medianMs":90000},"approvals":{"medianMs":120000},"now":{"forApproval":{"count":2}}}
         }}"#;
-        Ok(TransportResponse { status: 200, body: body.to_vec(), ..Default::default() })
+        Ok(TransportResponse { status: 200, content_type: Some("application/json".into()), body: body.to_vec(), ..Default::default() })
     });
     let s = crate::screens::pulls::new(&project());
     f.mount(&s);

@@ -9,7 +9,7 @@ use crate::theme::{DT_WORDBREAK, FontId, format_duration_ms, format_event_time, 
 use briareus_core::pull_details::{pull_checks_parse, pull_commits_parse};
 
 pub(super) fn pull_details_load(s: &mut PullScreen, cx: &Cx) {
-    if store::supports("pull_checks") && s.req_checks.is_none() && s.checks.is_none() && s.checks_error.is_none() {
+    if store::supports("pull_checks") && s.req_checks.is_none() {
         let client = current_client();
         let mut args = pull_args(s);
         args.set_str("headSha", s.pr.get("headSha").str());
@@ -85,7 +85,7 @@ pub(super) fn layout_check_details(s: &PullScreen, doc: &mut Doc, c: Col) {
     if let Some(error) = &s.checks_error {
         doc.notice(c.x, c.w, error);
     }
-    if s.req_checks.is_some() {
+    if s.checks.is_none() && s.req_checks.is_some() {
         doc.loading(c.x, c.w, Some("Loading checks…"));
     }
     let Some(checks) = &s.checks else { return };

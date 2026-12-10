@@ -117,7 +117,7 @@ fn dedicated_approval_read_supplies_the_cards_risk_and_requirement() {
         assert_eq!(req.method, "GET");
         assert_eq!(req.url, "https://example.com/api/v1/pulls/12/approvals?repo=o%2Fr");
         let body = format!(r#"{{"approvals":{},"reviewOutcome":{{"outcome":"passed"}}}}"#, approvals("pending", "1", THEIRS));
-        Ok(TransportResponse { status: 200, body: body.into_bytes(), ..Default::default() })
+        Ok(TransportResponse { status: 200, content_type: Some("application/json".into()), body: body.into_bytes(), ..Default::default() })
     });
     let project = Project { repo: "o/r".into(), ..Default::default() };
     let s = crate::screens::pulls::pull_code_reviews_new(&project, 12);

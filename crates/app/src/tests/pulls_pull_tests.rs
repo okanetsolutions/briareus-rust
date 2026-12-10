@@ -381,7 +381,7 @@ fn pull_check_details_and_commit_pages_follow_their_routes() {
             "https://example.com/api/v1/pulls/12/commits" => r#"{"commits":[{"sha":"def012345","message":"Later commit","author":"lin"}],"nextPage":null}"#,
             _ => panic!("unexpected request {}", request.url),
         };
-        Ok(TransportResponse { status: 200, body: body.as_bytes().to_vec(), ..Default::default() })
+        Ok(TransportResponse { status: 200, content_type: Some("application/json".into()), body: body.as_bytes().to_vec(), ..Default::default() })
     });
     let s = crate::screens::pulls::pull_detail_new(&project(), 12, None, None);
     f.mount(&s);
@@ -437,7 +437,7 @@ fn failed_check_details_leave_the_body_and_commits_available() {
         } else {
             (200, r#"{"pr":{"body":"Description is available"}}"#)
         };
-        Ok(TransportResponse { status, body: body.as_bytes().to_vec(), ..Default::default() })
+        Ok(TransportResponse { status, content_type: Some("application/json".into()), body: body.as_bytes().to_vec(), ..Default::default() })
     });
     let s = crate::screens::pulls::pull_detail_new(&project(), 12, None, None);
     f.mount(&s);
@@ -451,6 +451,50 @@ fn failed_check_details_leave_the_body_and_commits_available() {
     assert!(layout_contains(&s, "Pull request changed"));
     assert!(layout_contains(&s, "Commit is available"));
     s.destroy();
+}
+
+#[test]
+fn pull_poll_refreshes_check_rows_on_the_same_head() {
+    let mut f = ScreenFixture::new(vec![
+        route("GET", "/pulls/{number}", "read"),
+        route("GET", "/pulls/{number}/checks", "read"),
+    ]);
+    let checks = Arc::new(AtomicUsize::new(0));
+    let calls = checks.clone();
+    f.wrap_transport(move |transport, req| {
+        assert_eq!(req.method, "GET");
+        let body = if req.url.contains("/pulls/12/checks?") {
+            assert!(req.url.contains("headSha=same-head"));
+            if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                r#"{"checks":[{"name":"Lint","status":"in_progress"}]}"#
+            } else {
+                transport.entered.set();
+                assert!(transport.resume.wait(5000));
+                r#"{"checks":[{"name":"Lint","status":"completed","conclusion":"failure","failed":true}]}"#
+            }
+        } else {
+            assert!(req.url.contains("/pulls/12?"));
+            r#"{"pr":{"title":"Fixture PR","headSha":"same-head","baseRef":"main"}}"#
+        };
+        Ok(TransportResponse { status: 200, content_type: Some("application/json".into()), body: body.as_bytes().to_vec(), ..Default::default() })
+    });
+    let s = crate::screens::pulls::pull_detail_new(&project(), 12, None, None);
+    let pane = f.mount(&s);
+    pane.set_root(Some(s.clone()));
+    timer(&s, TIMER_POLL);
+    f.pump(2);
+    assert!(layout_contains(&s, "Lint") && layout_contains(&s, "in progress"));
+
+    timer(&s, TIMER_POLL);
+    f.pump(1);
+    assert!(f.entered().wait(5000));
+    assert!(layout_contains(&s, "Lint") && layout_contains(&s, "in progress"));
+    f.resume().set();
+    f.pump(1);
+    assert!(layout_contains(&s, "Lint") && layout_contains(&s, "failure"));
+    assert!(!layout_contains(&s, "in progress"));
+    assert_eq!(n(&checks), 2);
+    pane.set_root(None);
 }
 
 /// The parts of the screen this module owns, without the header, sidebar and tab layouts of the other modules: the

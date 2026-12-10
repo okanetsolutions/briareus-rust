@@ -223,7 +223,12 @@ fn decision_setup(permission: &str, read_decisions: bool, write_decisions: Optio
             }"#,
             _ => panic!("unexpected request {}", req.url),
         };
-        Ok(briareus_core::api::TransportResponse { status: 200, body: body.as_bytes().to_vec(), ..Default::default() })
+        Ok(briareus_core::api::TransportResponse {
+            status: 200,
+            content_type: Some("application/json".into()),
+            body: body.as_bytes().to_vec(),
+            ..Default::default()
+        })
     });
     let project = Project { repo: "o/r".into(), ..Default::default() };
     let s = crate::screens::pulls::pull_code_reviews_new(&project, 12);
