@@ -183,6 +183,10 @@ pub(crate) fn pull_action(s: &mut PullScreen, cx: &Cx, action: i32, arg: isize, 
         return;
     }
     match action {
+        ACT_MORE_COMMITS => super::pull_details::commits_more(s, cx),
+        ACT_REVIEW_DECISION_EDIT..=ACT_REVIEW_DECISION_CANCEL => {
+            super::pull_review_decisions::review_decision_action(s, cx, action, arg);
+        }
         ACT_OPEN_URL => {
             if let Some(url) = s.pr.get("url").str() {
                 if arg == 1 { open_web_url(&format!("{url}/files")) } else { open_web_url(url) }

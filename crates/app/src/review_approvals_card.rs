@@ -68,6 +68,8 @@ const EM_SETLIMITTEXT: u32 = 0x00C5;
 pub struct ApprovalHost<'a> {
     /// The approvals the card shows now; `None` when there are none.
     pub approvals: Option<&'a ReviewApprovals>,
+    /// The dedicated read can show the requirement even when nothing is needed.
+    pub show_requirement: bool,
     /// Another write of the owner's is under way, which holds this one back.
     pub busy: bool,
 }
@@ -116,10 +118,10 @@ fn me() -> i64 {
     store::with_store(|s| s.device.user_id)
 }
 fn can_approve(a: Option<&ReviewApprovals>) -> bool {
-    a.is_some_and(|a| store::supports("approve_pull") && review_approvals_can_approve(a, me()))
+    a.is_some_and(|a| store::can_manage() && store::supports("approve_pull") && review_approvals_can_approve(a, me()))
 }
 fn can_withdraw(a: Option<&ReviewApproval>) -> bool {
-    a.is_some_and(|a| store::supports("withdraw_pull_approval") && review_approval_can_withdraw(a, me()))
+    a.is_some_and(|a| store::can_manage() && store::supports("withdraw_pull_approval") && review_approval_can_withdraw(a, me()))
 }
 /// The form is open on something it may still send: Approve while offered, or an approval its person may withdraw.
 fn form_allowed(host: &ApprovalHost<'_>, which: i64) -> bool {
@@ -313,7 +315,7 @@ impl ApprovalForm {
     /// C `approval_form_layout`: the card, boxed across `w`, with space under it; nothing when the host's approvals are
     /// not shown (`review_approvals_shown`).
     pub fn layout(&mut self, doc: &mut Doc, x: i32, w: i32, host: &ApprovalHost<'_>) {
-        let Some(a) = host.approvals.filter(|a| review_approvals_shown(a)) else { return };
+        let Some(a) = host.approvals.filter(|a| host.show_requirement || review_approvals_shown(a)) else { return };
         let t = theme();
         let form_open = form_allowed(host, self.open);
         let held = self.busy(host);

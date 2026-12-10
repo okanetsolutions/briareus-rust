@@ -678,6 +678,39 @@ fn pulls_failing_checks_filter_persists_per_repository_and_clears() {
     assert!(layout_contains(&s, "Error PR"));
 }
 
+#[test]
+fn review_list_loads_quality_for_its_project_when_supported() {
+    let mut f = ScreenFixture::new(vec![route("GET", "/review-quality")]);
+    f.set_permission("read");
+    f.wrap_transport(|_, req| {
+        assert_eq!(req.method, "GET");
+        assert_eq!(req.url, "https://example.com/api/v1/review-quality?repo=o%2Fr");
+        let body = br#"{"quality":{
+            "since":"2026-11-10T10:00:00Z","until":"2026-12-10T10:00:00Z","reviews":{"total":18},
+            "rounds":{"perPull":{"3":4}},"dispositions":{"byVerdict":{"fix":6}},
+            "repeats":{"byReconciliation":{"suppressed":3}},
+            "cost":{"usd":12.34,"estimated":true},
+            "waiting":{"verdicts":{"medianMs":90000},"approvals":{"medianMs":120000},"now":{"forApproval":{"count":2}}}
+        }}"#;
+        Ok(TransportResponse { status: 200, content_type: Some("application/json".into()), body: body.to_vec(), ..Default::default() })
+    });
+    let s = crate::screens::pulls::new(&project());
+    f.mount(&s);
+    assert!(!layout_contains(&s, "Review quality"));
+    act(&s, ACT_TAB, TAB_REVIEW as isize);
+    f.pump(1);
+    for value in [
+        "18 reviews", "6 fix", "3: 4", "3 suppressed", "$12.34", "partly estimated", "1m 30s", "2m 0s", "2 awaiting approval",
+    ] {
+        assert!(layout_contains(&s, value), "{value}");
+    }
+    with_store(|st| st.routes.clear());
+    assert!(!layout_contains(&s, "Review quality"));
+    assert!(!layout_contains(&s, "$12.34"));
+    assert!(layout_contains(&s, "Review List"));
+    s.destroy();
+}
+
 // MARK: - Issues
 
 #[test]
