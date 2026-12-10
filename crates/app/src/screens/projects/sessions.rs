@@ -9,21 +9,34 @@ use crate::app;
 use crate::canvas::Canvas;
 use crate::common::Poller;
 use crate::doc::Doc;
+use crate::screens::conversation::{EN_CHANGE, control_text};
 use crate::screens::{Cx, Screen, ScreenRef};
 use crate::sidebar_footer_controls::FooterRects;
 use crate::store::{self, Request, Slot};
-use crate::theme::{DT_LEFT, DT_WORDBREAK, FontId, px, theme};
+use crate::theme::{DT_LEFT, DT_WORDBREAK, FontId, font, px, theme, theme_apply_control};
+use briareus_core::credentials::{settings_read_session_pins, settings_write_session_pins};
 use briareus_core::json::Json;
 use briareus_core::models::{Project, Session, sessions_json, sessions_parse};
-use briareus_core::session_tree::{SessionFolds, SessionNode, sessions_folded, sessions_nested};
-use windows::Win32::Foundation::{HWND, POINT, RECT};
-use windows::Win32::UI::Controls::DRAWITEMSTRUCT;
+use briareus_core::session_tree::{SessionFolds, SessionNode, sessions_folded, sessions_nested_with_pins};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, EM_SETCUEBANNER};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_ESCAPE};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DestroyWindow, ES_AUTOHSCROLL, HMENU, SW_HIDE, SendMessageW, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE,
+    WM_SETFONT, WS_CHILD, WS_TABSTOP,
+};
+use windows::core::w;
 
 /// A project's conversations in the sidebar (C `SessionsScreen`).
 #[derive(Default)]
 pub struct SessionsScreen {
     pub project: Project,
+    pub(crate) all_projects: Option<Vec<Project>>,
+    pins: Vec<String>,
+    query: String,
+    search: Option<HWND>,
+    search_rc: RECT,
     pub sessions: Vec<Session>,
     pub loaded: bool,
     pub error: Option<String>,
@@ -47,7 +60,15 @@ pub struct SessionsScreen {
 /// C `sessions_screen_new`: the project is copied.
 pub fn new(project: &Project) -> ScreenRef {
     let id = format!("sessions:{}", project.repo);
-    ScreenRef::new(Some(&id), SessionsScreen { project: project.clone(), ..Default::default() })
+    ScreenRef::new(Some(&id), SessionsScreen { project: project.clone(), pins: saved_pins(), ..Default::default() })
+}
+
+pub(super) fn all(projects: &[Project]) -> ScreenRef {
+    ScreenRef::new(Some("sessions-all"), SessionsScreen { all_projects: Some(projects.to_vec()), pins: saved_pins(), ..Default::default() })
+}
+
+fn saved_pins() -> Vec<String> {
+    store::with_store(|s| s.server.clone()).map(|origin| settings_read_session_pins(&origin)).unwrap_or_default()
 }
 
 /// The pull request board of the project (C `screen_projects_board_screen`: `pulls_screen_new(project)`).
@@ -118,7 +139,11 @@ impl SessionsScreen {
                 self.show(result, true);
             }
             self.error = None;
-            cache_store(&sessions_json(&self.sessions), &self.cache_key());
+            if let Some(projects) = &self.all_projects {
+                crate::session_cache::save(projects, &self.sessions);
+            } else {
+                cache_store(&sessions_json(&self.sessions), &self.cache_key());
+            }
             recount_findings();
         } else {
             store::request_error_into(&mut self.error, &req);
@@ -130,24 +155,29 @@ impl SessionsScreen {
 
     pub(crate) fn load(&mut self, cx: &Cx) {
         crate::trace!("sessions {} load (loaded={}, pending={})", self.project.repo, self.loaded, store::is_pending(&self.req));
-        if !self.loaded
-            && let Some(saved) = cache_value(&self.cache_key())
-        {
-            self.show(&saved, false);
-            crate::trace!("sessions {} shown from the cache ({} rows)", self.project.repo, self.sessions.len());
+        if !self.loaded {
+            if let Some(projects) = &self.all_projects {
+                let (sessions, missing) = crate::session_cache::read(projects);
+                self.loaded = missing < projects.len();
+                self.sessions = sessions;
+            } else if let Some(saved) = cache_value(&self.cache_key()) {
+                self.show(&saved, false);
+            }
             cx.relayout();
         }
         if store::is_pending(&self.req) {
             return;
         }
         let mut args = Json::object();
-        args.set_str("repo", Some(&self.project.repo));
+        if self.all_projects.is_none() {
+            args.set_str("repo", Some(&self.project.repo));
+        }
         let done = cx.deliver(|s: &mut SessionsScreen, cx: &Cx, req: Request| s.done(cx, req));
         self.req = Some(store::call("sessions", args, 0, done));
     }
 
     fn forget_shown(&mut self, cx: &Cx, repo: Option<&str>, id: &str) {
-        if repo != Some(self.project.repo.as_str()) {
+        if self.all_projects.is_none() && repo != Some(self.project.repo.as_str()) {
             return;
         }
         if let Some(i) = self.sessions.iter().position(|s| s.id() == id) {
@@ -186,7 +216,19 @@ impl SessionsScreen {
     /// The rows on show: each orchestrator's workers under it, a folded one's left out, but never the open
     /// conversation (C `screen_projects_shown_rows`).
     pub fn shown_rows_at(&self, selected: Option<&str>) -> Vec<SessionNode> {
-        let mut rows = sessions_nested(&self.sessions);
+        let mut rows = sessions_nested_with_pins(&self.sessions, &self.pins);
+        if !self.query.is_empty() {
+            rows.retain(|row| {
+                let session = &self.sessions[row.index];
+                session.display_title().to_lowercase().contains(&self.query)
+                    || session.raw.get("branch").str_or("").to_lowercase().contains(&self.query)
+            });
+            for row in &mut rows {
+                row.depth = 0;
+                row.workers = 0;
+            }
+            return rows;
+        }
         let n = sessions_folded(&mut rows, &self.sessions, &self.folds, self.open_index(selected));
         rows.truncate(n);
         rows
@@ -212,11 +254,31 @@ impl SessionsScreen {
         self.picked.retain(|p| shown.contains(p));
     }
 
+    fn create_search(&mut self, cx: &Cx) {
+        let Some(parent) = cx.hwnd() else { return };
+        // SAFETY: the pane owns this child, which the screen destroys or hides with its footer controls.
+        unsafe {
+            let module = GetModuleHandleW(None).ok().map(Into::into);
+            let style = WS_CHILD | WS_TABSTOP | WINDOW_STYLE(ES_AUTOHSCROLL as u32);
+            let Ok(search) = CreateWindowExW(
+                WINDOW_EX_STYLE(0), w!("EDIT"), w!(""), style, 0, 0, 0, 0, Some(parent),
+                Some(HMENU(ID_SESSION_SEARCH as isize as _)), module, None,
+            ) else { return };
+            SendMessageW(search, WM_SETFONT, Some(WPARAM(font(FontId::Body).0 as usize)), Some(LPARAM(1)));
+            SendMessageW(search, EM_SETCUEBANNER, Some(WPARAM(1)), Some(LPARAM(w!("Search conversations").as_ptr() as isize)));
+            theme_apply_control(search);
+            self.search = Some(search);
+        }
+    }
 }
 
 impl Screen for SessionsScreen {
     fn destroy(&mut self, _cx: &Cx) {
         self.footer.destroy();
+        if let Some(search) = self.search.take() {
+            // SAFETY: our own child edit.
+            let _ = unsafe { DestroyWindow(search) };
+        }
         self.req = None;
         self.req_bulk = None;
         self.poller.stop();
@@ -231,24 +293,38 @@ impl Screen for SessionsScreen {
         let back = doc.custom(0, w, px(BACK_ROW_H), Box::new(paint_back_row), ACT_BACK, 0);
         doc.items[back].text = Some("All projects".to_string());
         doc.space(px(2));
-        let board_id = format!("pulls:{}", self.project.repo);
-        doc_project_row(doc, w, self.project.title(), self.sessions.len() as i32, false, selected.as_deref() == Some(board_id.as_str()), false, px(PROJECT_ROW_H), ACT_BOARD, 0);
+        if self.all_projects.is_some() {
+            doc.text(px(8), w - px(16), "All conversations", FontId::BodySemibold, t.ink, DT_LEFT);
+        } else {
+            let board_id = format!("pulls:{}", self.project.repo);
+            doc_project_row(doc, w, self.project.title(), self.sessions.len() as i32, false, selected.as_deref() == Some(board_id.as_str()), false, px(PROJECT_ROW_H), ACT_BOARD, 0);
+        }
         doc.space(px(6));
+        self.search_rc = RECT { left: px(8), top: doc.y, right: w - px(8), bottom: doc.y + px(27) };
+        doc.space(px(35));
         if let Some(error) = &self.error {
             doc.notice(px(8), w - px(16), error);
             doc.space(px(8));
         }
-        for row in self.shown_rows_at(selected.as_deref()) {
+        let rows = self.shown_rows_at(selected.as_deref());
+        let empty = rows.is_empty();
+        for row in rows {
             let ses = &self.sessions[row.index];
             let id = format!("conversation:{}", ses.id());
             let picked = self.is_picked(ses.id());
             let lit = if self.select_mode { picked } else { selected.as_deref() == Some(id.as_str()) };
             let fold = (row.workers > 0).then(|| self.folds.contains(ses.id()));
             let action = if self.select_mode { ACT_PICK } else { ACT_OPEN_SESSION };
-            doc_dashboard_session_row(doc, w, ses, lit, self.select_mode, picked, action, row.index as isize, row.depth, fold);
+            let project = self.all_projects.as_ref().map(|projects| {
+                let repo = ses.repo().unwrap_or("Unknown project");
+                projects.iter().find(|p| p.repo == repo).map_or(repo, Project::title)
+            });
+            let pinned = self.pins.iter().any(|id| id == ses.id());
+            doc_dashboard_session_row(doc, w, ses, lit, self.select_mode, picked, action, row.index as isize, row.depth, fold, project, pinned);
         }
-        if self.loaded && self.sessions.is_empty() {
-            doc.text(px(8), w - px(16), "No conversations here yet.", FontId::Footnote, t.muted, DT_LEFT | DT_WORDBREAK);
+        if self.loaded && empty {
+            let text = if self.query.is_empty() { "No conversations here yet." } else { "No matching conversations." };
+            doc.text(px(8), w - px(16), text, FontId::Footnote, t.muted, DT_LEFT | DT_WORDBREAK);
         }
         if !self.loaded {
             doc.loading(0, w, Some("Loading\u{2026}"));
@@ -268,13 +344,35 @@ impl Screen for SessionsScreen {
                     p.pop();
                 }
             }
-            ACT_BOARD => app::show_detail(board_screen(&self.project)),
-            ACT_NEW => app::show_detail(new_session_screen_new(Some(&self.project), &projects_list())),
+            ACT_BOARD if self.all_projects.is_none() => app::show_detail(board_screen(&self.project)),
+            ACT_NEW => {
+                if let Some(projects) = &self.all_projects {
+                    app::show_detail(new_session_screen_new(None, projects));
+                } else {
+                    app::show_detail(new_session_screen_new(Some(&self.project), &projects_list()));
+                }
+            }
+            ACT_PIN_SESSION if !self.select_mode => {
+                if let Some(i) = index
+                    && let Some(origin) = store::with_store(|s| s.server.clone())
+                {
+                    let id = self.sessions[i].id();
+                    if let Some(at) = self.pins.iter().position(|pin| pin == id) {
+                        self.pins.remove(at);
+                    } else {
+                        self.pins.insert(0, id.to_string());
+                    }
+                    settings_write_session_pins(&origin, &self.pins);
+                    #[cfg(not(test))]
+                    crate::notifications::pins_changed(app::window(), &self.sessions[i]);
+                    cx.relayout();
+                }
+            }
             ACT_OPEN_SESSION => {
                 let Some(i) = index else { return };
                 // Ctrl-clicking a row turns ☑ Select on with that row ticked, as the dashboard does.
                 // SAFETY: reads this thread's keyboard state.
-                if unsafe { GetKeyState(i32::from(VK_CONTROL.0)) } < 0 {
+                if self.all_projects.is_none() && unsafe { GetKeyState(i32::from(VK_CONTROL.0)) } < 0 {
                     self.select_mode = true;
                     let id = self.sessions[i].id().to_string();
                     self.toggle_pick(&id);
@@ -346,8 +444,15 @@ impl Screen for SessionsScreen {
         crate::trace!("sessions {} visible={shown}", self.project.repo);
         if !shown {
             self.footer.hide();
+            if let Some(search) = self.search {
+                // SAFETY: our own child edit.
+                let _ = unsafe { ShowWindow(search, SW_HIDE) };
+            }
         }
         if shown {
+            if self.search.is_none() {
+                self.create_search(cx);
+            }
             if let Some(pane) = cx.pane() {
                 self.poller.start(&pane, TIMER_POLL, 7000);
             }
@@ -357,8 +462,21 @@ impl Screen for SessionsScreen {
         }
     }
 
+    fn place(&mut self, cx: &Cx, content: &RECT, scroll_y: i32) {
+        if let (Some(pane), Some(search)) = (cx.pane(), self.search) {
+            pane.place_clipped(search, &self.search_rc, content, scroll_y);
+        }
+    }
+
     fn command(&mut self, cx: &Cx, id: i32, code: i32, control: HWND) {
-        if let Some(action) = FooterRects::command(id, code, control) {
+        if id == ID_SESSION_SEARCH && code == EN_CHANGE as i32 && self.search == Some(control) {
+            self.query = control_text(self.search).trim().to_lowercase();
+            self.clear_picks();
+            if let Some(pane) = cx.pane() {
+                pane.scroll_to_top();
+            }
+            cx.relayout();
+        } else if let Some(action) = FooterRects::command(id, code, control) {
             sidebar_common_action(cx.pane().as_ref(), action);
         }
     }

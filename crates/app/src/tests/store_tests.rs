@@ -67,13 +67,14 @@ fn listed_routes_ignore_the_tokens_permission() {
 fn pinned_catalog_gates_actual_calls_and_absent_routes() {
     let fixture = include_str!("../../../core/tests/fixtures/october-2026/catalog.json");
     let routes = routes_parse(&Json::parse_str(fixture).unwrap()).unwrap();
-    let calls: [(&str, i32); 24] = [
+    let calls: [(&str, i32); 25] = [
         ("pulls", 0),
         ("sessions", 0),
         ("session", 0),
         ("runtimes", 0),
         ("repo_tree", 0),
         ("repo_file", 0),
+        ("repo_archive", 0),
         ("pull_description", 0),
         ("settings_mcp_servers", 2),
         ("create_mcp_server", 2),

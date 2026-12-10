@@ -462,6 +462,49 @@ fn initial_prompt_gates_selection_and_clears_changed_projects() {
     let _ = std::fs::remove_file(&path);
 }
 
+#[test]
+fn uncertain_session_start_keeps_the_draft_until_the_project_conversations_are_read() {
+    let mut f = ScreenFixture::new(vec![route("POST", "/sessions", "manage"), route("GET", "/sessions", "read")]);
+    let screen = new_session::new(None, &[project("o/first"), project("o/next")]);
+    f.mount(&screen);
+    screen.with(|s, cx| s.visible(cx, true));
+    let start = || screen.with_as(|s: &mut NewSessionScreen, cx| s.start(cx)).unwrap();
+    let draft = || screen.with_as(|s: &mut NewSessionScreen, _| s.composer_text()).unwrap();
+    let can_start = || screen.with_as(|s: &mut NewSessionScreen, _| s.can_start()).unwrap();
+
+    // A successful HTTP status without a session is also an uncertain start.
+    f.state().write_response = Some("{}".into());
+    screen.with_as(|s: &mut NewSessionScreen, cx| s.set_composer_text(cx, "Keep this prompt"));
+    start();
+    f.pump(1);
+    assert_eq!(draft(), "Keep this prompt");
+    assert!(!can_start());
+    start();
+
+    f.state().read_response = Some("{}".into());
+    crate::testing::click(&screen, "Refresh and check outcome");
+    assert!(!can_start());
+    f.pump(1);
+    assert!(!can_start());
+    assert_eq!(f.writes(), 1);
+
+    f.state().read_response = Some(r#"{"sessions":[
+        {"id":"s1","repo":"o/first","status":"idle","title":"An existing conversation"},
+        {"id":"s2","repo":"o/next","status":"idle","title":"Other project"}
+    ]}"#.into());
+    crate::testing::click(&screen, "Refresh and check outcome");
+    f.pump(1);
+    let doc = crate::testing::draw(&screen);
+    assert!(crate::testing::find(&doc, "An existing conversation").is_some());
+    assert!(crate::testing::find(&doc, "Other project").is_none());
+    assert_eq!(draft(), "Keep this prompt");
+    assert!(can_start());
+    start();
+    f.pump(1);
+    assert_eq!(f.writes(), 2);
+    screen.destroy();
+}
+
 // MARK: - app_attach_read_probe_tests.c
 
 #[test]

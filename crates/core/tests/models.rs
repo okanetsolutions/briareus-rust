@@ -1283,8 +1283,6 @@ fn final_catalog_permissions_and_absent_routes() {
     assert!(routes_allow(&routes, "GET", "slack/workspaces/1/conversations/C1/threads/123.456", Some("admin")));
     assert!(!routes_allow(&routes, "GET", "slack/workspaces/1/events", Some("manage")));
     assert!(routes_allow(&routes, "GET", "repo/archive", Some("read")));
-    // Archive transport remains deliberately disabled.
-    assert!(briareus_core::api::api_route("repo_archive").is_none());
     let back = routes_parse(&routes_json(&routes)).unwrap();
     assert_eq!(back, routes);
 }

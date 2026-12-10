@@ -49,8 +49,20 @@ impl Nest<'_> {
 /// whose orchestrator is missing from the list stays at the top level. In a cycle, the first member in list order is
 /// drawn at the top level and the others nest under it. Every session is drawn once.
 pub fn sessions_nested(sessions: &[Session]) -> Vec<SessionNode> {
-    let parent: Vec<Option<usize>> = (0..sessions.len()).map(|i| parent_of(sessions, i)).collect();
+    sessions_nested_with_pins(sessions, &[])
+}
+
+/// Pinned sessions are roots ahead of the other roots, including pinned workers.
+pub fn sessions_nested_with_pins(sessions: &[Session], pins: &[String]) -> Vec<SessionNode> {
+    let parent: Vec<Option<usize>> = (0..sessions.len()).map(|i| {
+        if pins.iter().any(|id| id == sessions[i].id()) { None } else { parent_of(sessions, i) }
+    }).collect();
     let mut n = Nest { parent: &parent, rows: Vec::with_capacity(sessions.len()), drawn: vec![false; sessions.len()] };
+    for id in pins {
+        if let Some(i) = sessions.iter().position(|s| s.id() == id) {
+            n.draw(i, 0);
+        }
+    }
     for (i, p) in parent.iter().enumerate() {
         if p.is_none() {
             n.draw(i, 0);

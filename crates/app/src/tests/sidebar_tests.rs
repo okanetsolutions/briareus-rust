@@ -604,6 +604,9 @@ mod scroll {
         wheel(&s.pane, -(WHEEL_DELTA as i32));
         check_strip(&s.pane);
         let row = s.pane.with_doc(|d| action_item(d, ACT_PICK, 0));
+        let row_top = s.pane.with_doc(|d| d.items[row].rc.top - d.pin_bottom);
+        s.pane.scroll_to(row_top);
+        paint(&s.pane);
         click(&s.pane, item_center(&s.pane, row));
         screen.with_as(|s: &mut SessionsScreen, _| assert_eq!(s.picked, ["s0"])).unwrap();
         key(&s.pane, VK_ESCAPE.0);

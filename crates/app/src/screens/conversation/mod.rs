@@ -65,6 +65,7 @@ pub const TIMER_VOICE: usize = 3;
 pub const ID_COMPOSER: i32 = 301;
 
 pub const TAG_REFRESH: i32 = 1;
+const TAG_CHECK_OUTCOME: i32 = 3;
 pub const TAG_MUTATE: i32 = 2;
 
 pub const MENU_CHANGES: i32 = 1;
@@ -272,6 +273,13 @@ impl ConversationScreen {
             let result = req.result.clone().unwrap_or(Json::Null);
             let events = result.get("events");
             if let Some(next) = Session::parse(result.get("session")) {
+                if req.tag == TAG_CHECK_OUTCOME && next.id() == self.initial.id() && events.is_array() {
+                    self.uncertain = false;
+                    self.write_error = None;
+                    if let Some(pane) = cx.pane() {
+                        pane.footer_changed();
+                    }
+                }
                 self.snapshot = Some(next);
             }
             if full {
@@ -326,6 +334,7 @@ impl ConversationScreen {
         self.pending_full = false;
         self.pending_refresh = false;
         self.loading = true;
+        let check_outcome = full && self.uncertain;
         if !self.restored {
             // Saved events show at once and move the cursor, so only what happened since is downloaded.
             self.restored = true;
@@ -346,7 +355,8 @@ impl ConversationScreen {
         args.set_str("sessionId", Some(self.initial.id()));
         args.set_num("since", if full { 0.0 } else { self.transcript.cursor as f64 });
         let done = cx.deliver(|s: &mut ConversationScreen, cx: &Cx, req: Request| s.refresh_done(cx, req));
-        let options = RequestOptions { tag: TAG_REFRESH, arg: isize::from(full), ..Default::default() };
+        let tag = if check_outcome { TAG_CHECK_OUTCOME } else { TAG_REFRESH };
+        let options = RequestOptions { tag, arg: isize::from(full), ..Default::default() };
         self.req_refresh = Some(store::call_with("session", args, 0, options, done));
     }
 
@@ -356,11 +366,15 @@ impl ConversationScreen {
         self.busy = false;
         self.req_mutate = None;
         let name = req.operation.clone();
-        if !req.ok {
-            store::request_error_into(&mut self.write_error, &req);
+        let confirmed = name != "message" || req.result.as_ref().is_some_and(|result| {
+            let session = result.get("session");
+            session.get("id").str() == Some(self.initial.id()) && session.get("status").str().is_some()
+        });
+        if !req.ok || !confirmed {
+            self.write_error = Some(req.error_or_unexpected());
             // A refusal (draining, closed elsewhere) changed nothing, so the screen stays usable; it is read again,
             // since a refusal often means what it shows is out of date.
-            if req.outcome_unknown() {
+            if req.ok || req.outcome_unknown() {
                 self.uncertain = true;
             } else {
                 self.refresh(cx, false);

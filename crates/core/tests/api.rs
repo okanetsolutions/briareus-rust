@@ -389,6 +389,7 @@ const ROUTE_TABLE: &[Expected] = &[
     x("project_board_move", "POST", "project-board/move"),
     x("repo_tree", "GET", "repo/tree"),
     x("repo_file", "GET", "repo/file"),
+    x("repo_archive", "GET", "repo/archive"),
     x("commit", "GET", "commits/{sha}"),
     x("events", "GET", "events"),
     Expected { name: "sessions", method: "GET", path: "sessions", set: None, filter: Some("repo"), list: Some("sessions") },
@@ -492,6 +493,33 @@ fn every_route_has_its_method_path_and_flags() {
             assert_ne!(y.name, x.name);
         }
     }
+}
+
+#[test]
+fn repository_archive_downloads_binary_bytes_at_the_encoded_ref() {
+    let stub = StubTransport::new();
+    let c = client(&stub);
+    let args = Json::parse_str(r#"{"repo":"owner/repo","ref":"feature/a+b"}"#).unwrap();
+    let gzip = [31, 139, 8, 0, 0, 0, 0, 0, 2, 3, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    c.set_transport(Arc::new(move |req: &TransportRequest<'_>| {
+        assert_eq!(req.method, "GET");
+        assert_eq!(req.url, base!("repo/archive?repo=owner%2Frepo&ref=feature%2Fa%2Bb"));
+        assert!(req.body.is_empty());
+        assert!(req.headers.contains(&("Accept", "application/gzip")));
+        Ok(TransportResponse {
+            status: 200,
+            content_type: Some("application/gzip".into()),
+            body: gzip.to_vec(),
+            ..Default::default()
+        })
+    }));
+    assert_eq!(c.repo_archive(&args, &ApiStreamCancel::new()).unwrap(), gzip);
+
+    c.set_transport(stub.clone());
+    stub.json(413, r#"{"error":"Archive too large"}"#);
+    assert_eq!(c.repo_archive(&args, &ApiStreamCancel::new()).unwrap_err().status, 413);
+    stub.json(200, r#"{"unexpected":"response"}"#);
+    assert!(c.repo_archive(&args, &ApiStreamCancel::new()).is_err());
 }
 
 #[test]
