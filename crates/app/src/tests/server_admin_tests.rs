@@ -1,8 +1,12 @@
-use crate::screens::ScreenRef;
+use crate::doc::Doc;
+use crate::screens::{Cx, Screen, ScreenRef};
 use crate::screens::settings::{self, internal::*, repos::ForgeCheck, server_admin::{self, Section, ServerAdmin}};
 use crate::testing::{self, ScreenFixture};
 use briareus_core::json::Json;
 use briareus_core::models::Route;
+use std::cell::Cell;
+use std::rc::Rc;
+use windows::Win32::Foundation::POINT;
 use windows::Win32::UI::WindowsAndMessaging::{IDCANCEL, IDOK};
 
 const READS: [(Section, &str, &str); 5] = [
@@ -55,6 +59,25 @@ fn answer(screen: &ScreenRef, label: &str, arg: isize, id: i32) {
 
 fn edit(screen: &ScreenRef, index: usize) -> windows::Win32::Foundation::HWND {
     screen.with_as(|s: &mut ServerAdmin, _| s.edit(index)).expect("screen is idle")
+}
+
+struct Navigation {
+    form: ScreenRef,
+    result: Rc<Cell<Option<bool>>>,
+}
+
+impl Screen for Navigation {
+    fn layout(&mut self, _cx: &Cx, _doc: &mut Doc) {}
+    fn action(&mut self, _cx: &Cx, _action: i32, _arg: isize, _pt: POINT) {
+        self.result.set(self.form.with(|s, cx| s.can_leave(cx)));
+    }
+}
+
+fn leave_with_answer(form: &ScreenRef, answer: i32) -> bool {
+    let result = Rc::new(Cell::new(None));
+    let navigation = ScreenRef::new(None, Navigation { form: form.clone(), result: result.clone() });
+    testing::modal_answer(&navigation, 0, 0, answer, None);
+    result.get().expect("the guard ran")
 }
 
 #[test]
@@ -136,6 +159,11 @@ fn sharing_loads_both_resource_kinds_and_replaces_only_the_chosen_resource_users
             assert_eq!(check.on, user == checked);
         }
         testing::click(&screen, "Lee");
+        if i == 0 {
+            answer(&screen, "SSH server · Build machine", 1, IDCANCEL.0);
+            assert_eq!(f.reads(), 4);
+            assert_eq!(f.writes(), 0);
+        }
         f.state().write_response = Some(body.into());
         testing::click(&screen, "Save");
         f.pump(1);
@@ -183,6 +211,16 @@ fn templates_edit_multiline_text_and_keep_other_overrides() {
     assert_eq!(edit_text(edit(&screen, 0)), "Keep this");
     testing::click(&screen, "Test");
     assert_eq!(edit_text(edit(&screen, 0)), "First line\nSecond line");
+    set_edit_text(edit(&screen, 0), "Unsaved\nDraft");
+    answer(&screen, "Review", 0, IDCANCEL.0);
+    assert_eq!(edit_text(edit(&screen, 0)), "Unsaved\nDraft");
+    assert!(testing::find(&testing::draw(&screen), "Test prompt").is_some());
+    assert_eq!(f.writes(), 0);
+    answer(&screen, "Review", 0, IDOK.0);
+    assert_eq!(edit_text(edit(&screen, 0)), "Keep this");
+    assert!(testing::find(&testing::draw(&screen), "Review prompt").is_some());
+    testing::click(&screen, "Test");
+    assert_eq!(edit_text(edit(&screen, 0)), "First line\nSecond line");
     set_edit_text(edit(&screen, 0), "Edited\nMultiline");
     f.state().write_response = Some(r#"{"templates":{"id":1,"values":{"review":"Keep this","test":"Edited\nMultiline"}}}"#.into());
     testing::click(&screen, "Save");
@@ -224,6 +262,9 @@ fn ci_rates_edit_known_and_observed_groups_with_zero_and_blank_distinct() {
     set_edit_text(edit(&screen, 0), "0");
     set_edit_text(edit(&screen, 1), "0.125");
     set_edit_text(edit(&screen, 2), "");
+    assert!(!leave_with_answer(&screen, IDCANCEL.0));
+    assert_eq!(edit_text(edit(&screen, 1)), "0.125");
+    assert_eq!(f.writes(), 0);
     f.state().write_response = Some(r#"{"currency":"EUR","groups":{"Build":0,"GPU":0.125}}"#.into());
     testing::click(&screen, "Save");
     f.pump(1);

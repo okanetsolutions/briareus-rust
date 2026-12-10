@@ -90,6 +90,20 @@ struct Sharing {
     users: Option<Vec<User>>,
     selected: Option<usize>,
     shared: Option<Vec<i32>>,
+    saved_shared: Vec<i32>,
+}
+
+impl Sharing {
+    fn set_saved_shared(&mut self, shared: Option<Vec<i32>>) {
+        self.saved_shared = shared.as_ref().cloned().unwrap_or_default();
+        self.shared = shared;
+    }
+
+    fn dirty(&self) -> bool {
+        self.shared.as_ref().is_some_and(|users| {
+            users.len() != self.saved_shared.len() || users.iter().any(|id| !self.saved_shared.contains(id))
+        })
+    }
 }
 
 enum Page {
@@ -117,6 +131,7 @@ pub(crate) struct ServerAdmin {
 struct Edit {
     hwnd: HWND,
     rect: RECT,
+    saved_text: String,
 }
 
 impl Edit {
@@ -140,7 +155,7 @@ impl Edit {
             edit
         };
         set_edit_text(hwnd, text);
-        Some(Self { hwnd, rect: RECT::default() })
+        Some(Self { hwnd, rect: RECT::default(), saved_text: edit_text(hwnd) })
     }
 
     fn layout(&mut self, doc: &mut Doc, height: i32) {
@@ -220,7 +235,8 @@ impl ServerAdmin {
                     sharing.users.is_some()
                 }
                 "settings_shares" => {
-                    sharing.shared = sharing.selected.and_then(|i| sharing.resources.get(i)).and_then(|row| row.shared_users(result));
+                    let shared = sharing.selected.and_then(|i| sharing.resources.get(i)).and_then(|row| row.shared_users(result));
+                    sharing.set_saved_shared(shared);
                     sharing.shared.is_some()
                 }
                 _ => {
@@ -283,17 +299,24 @@ impl ServerAdmin {
     }
 
     fn select(&mut self, cx: &Cx, index: usize) {
+        let valid = match &self.page {
+            Page::Sharing(sharing) => index < sharing.resources.len(),
+            Page::Templates(Some(templates)) => index != self.template && index < templates.catalog.len(),
+            _ => false,
+        };
+        if !valid || !self.can_leave(cx) || !cx.screen().is_live() {
+            return;
+        }
         match &mut self.page {
             Page::Sharing(sharing) => {
-                let Some(resource) = sharing.resources.get(index) else { return };
-                let args = resource.args();
+                let args = sharing.resources[index].args();
                 sharing.selected = Some(index);
-                sharing.shared = None;
+                sharing.set_saved_shared(None);
                 self.error = None;
                 self.notice = None;
                 self.read(cx, "settings_shares", args);
             }
-            Page::Templates(Some(templates)) if index != self.template && index < templates.catalog.len() => {
+            Page::Templates(_) => {
                 self.template = index;
                 self.notice = None;
                 self.fill_edits(cx);
@@ -301,6 +324,13 @@ impl ServerAdmin {
             _ => {}
         }
         cx.relayout();
+    }
+
+    fn dirty(&self) -> bool {
+        match &self.page {
+            Page::Sharing(sharing) => sharing.dirty(),
+            _ => self.edits.iter().any(|edit| edit_text(edit.hwnd) != edit.saved_text),
+        }
     }
 
     fn save(&mut self, cx: &Cx) {
@@ -427,7 +457,7 @@ impl ServerAdmin {
             Page::Sharing(sharing) => {
                 let Some(resource) = sharing.selected.and_then(|i| sharing.resources.get(i)) else { return false };
                 let Some(ids) = resource.saved_users(result) else { return false };
-                sharing.shared = Some(ids);
+                sharing.set_saved_shared(Some(ids));
             }
             Page::Templates(Some(templates)) => {
                 let Some(values) = server_admin::saved_templates(result) else { return false };
@@ -597,6 +627,26 @@ impl Screen for ServerAdmin {
         self.reads.clear();
         self.write = None;
         self.edits.clear();
+    }
+
+    fn can_leave(&mut self, cx: &Cx) -> bool {
+        if !self.dirty() {
+            return true;
+        }
+        let leave = app::confirm("Discard unsaved changes?", "Your changes have not been saved.", Some("Discard"), true);
+        if !cx.screen().is_live() {
+            return true;
+        }
+        if leave {
+            if let Page::Sharing(sharing) = &mut self.page {
+                sharing.shared = Some(sharing.saved_shared.clone());
+            }
+            for edit in &self.edits {
+                set_edit_text(edit.hwnd, &edit.saved_text);
+            }
+            cx.relayout();
+        }
+        leave
     }
 
     fn layout(&mut self, _cx: &Cx, doc: &mut Doc) {
