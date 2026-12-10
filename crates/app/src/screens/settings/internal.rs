@@ -33,6 +33,7 @@ pub const ACT_OPEN_HOME: i32 = 1015;
 pub const ACT_SLEEP: i32 = 1016;
 pub const ACT_NEW_GITHUB: i32 = 1017;
 pub const ACT_OPEN_GITHUB: i32 = 1018;
+pub const ACT_PERSONAL_CONNECTIONS: i32 = 1019;
 
 pub const MENU_UP: u32 = 1;
 pub const MENU_DOWN: u32 = 2;
