@@ -4,6 +4,7 @@ use briareus_core::Json;
 use briareus_core::json::NULL;
 use briareus_core::models::projects_parse;
 use briareus_core::ssh_servers::*;
+use briareus_core::stats::{StatNumber, StatsUnit};
 
 #[test]
 fn ssh_global_folders_preserve_registry_and_sidebar_order_and_filter_all_search_fields() {
@@ -53,4 +54,62 @@ fn ssh_search_overrides_folds_without_mutating_them_and_identity_follows_registr
     assert_eq!(ssh_server_name(&row), "deploy@example");
     row.set("label", "Production");
     assert_eq!(ssh_server_name(&row), "Production");
+}
+
+#[test]
+fn ssh_resource_summary_parses_latest_metrics_and_freshness() {
+    let answer = Json::parse_str(r#"{
+        "intervalSeconds":60,"retentionHours":24,"servers":[
+            {"id":1729000000001,"monitoringEnabled":true,"stale":false,"latest":{
+                "at":1729000020000,"metrics":{
+                    "cpu":{"usagePercent":0,"loadAverage":[1.25,0.8,0.5]},
+                    "memory":{"usedPercent":64},"disks":[{"mount":"/data","usedPercent":81}]
+                },"error":null
+            }},
+            {"id":2,"monitoringEnabled":false,"stale":true,"latest":null}
+        ]
+    }"#).unwrap();
+    let reading = ssh_resource_reading(&answer["servers"][0]);
+    assert!(reading.enabled);
+    assert!(!reading.stale);
+    let sample = reading.latest.unwrap();
+    assert_eq!(sample.at_ms, StatNumber::known(1729000020000.0));
+    assert_eq!(sample.cpu, StatNumber::known(0.0));
+    assert_eq!(sample.memory, StatNumber::known(64.0));
+    assert_eq!(sample.load, [1.25, 0.8, 0.5].map(StatNumber::known));
+    assert_eq!(sample.disks, [("/data".into(), StatNumber::known(81.0))]);
+    let reading = ssh_resource_reading(&answer["servers"][1]);
+    assert!(!reading.enabled);
+    assert!(reading.stale);
+    assert!(reading.latest.is_none());
+}
+
+#[test]
+fn ssh_resource_history_uses_the_retained_window_and_leaves_missing_metrics_as_gaps() {
+    let answer = Json::parse_str(r#"{
+        "serverId":1729000000001,"intervalSeconds":60,"retentionHours":24,"from":1728913920000,"to":1729000320000,
+        "samples":[
+            {"at":1729000020000,"metrics":{"cpu":{"usagePercent":null,"loadAverage":[1.1]},"memory":{"usedPercent":60},"disks":[{"mount":"/","usedPercent":76}]},"error":null},
+            {"at":1729000080000,"metrics":null,"error":"Sampling failed"},
+            {"at":1729000260000,"metrics":{"cpu":{"usagePercent":32,"loadAverage":[1.3]},"memory":{"usedPercent":65},"disks":[{"mount":"/","usedPercent":82},{"mount":"/data","usedPercent":20}]},"error":null}
+        ]
+    }"#).unwrap();
+    assert!(ssh_resource_history(&answer, 7.0).is_none());
+    let lines = ssh_resource_history(&answer, 1729000000001.0).unwrap();
+    assert_eq!(lines.len(), 5);
+    let cpu = &lines[0].1;
+    assert_eq!((cpu.first_ms, cpu.last_ms), (1728913920000.0, 1729000320000.0));
+    assert!(cpu.gap_ms >= 60_000.0 && cpu.gap_ms < 120_000.0);
+    assert_eq!(cpu.points[0].number, StatNumber::NONE);
+    assert_eq!(cpu.points[1].number, StatNumber::NONE);
+    assert_eq!(cpu.latest, StatNumber::known(32.0));
+    assert_eq!(cpu.valid_count, 1);
+    assert_eq!(lines[1].1.latest, StatNumber::known(65.0));
+    assert_eq!(lines[2].1.unit, StatsUnit::Number);
+    assert_eq!(lines[2].1.latest, StatNumber::known(1.3));
+    assert_eq!(lines[3].0.as_deref(), Some("/"));
+    assert_eq!(lines[3].1.latest, StatNumber::known(82.0));
+    assert_eq!(lines[4].0.as_deref(), Some("/data"));
+    assert_eq!(lines[4].1.points[0].number, StatNumber::NONE);
+    assert_eq!(lines[4].1.latest, StatNumber::known(20.0));
 }

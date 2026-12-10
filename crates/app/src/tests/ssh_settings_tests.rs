@@ -1,7 +1,7 @@
 //! Port of tests/app_ssh_settings_tests.c: the SSH server form's write-only passwords and database login across saves,
 //! refusals, edits made while a save is in flight, connection changes and the discard confirmation.
 
-use crate::doc::Doc;
+use crate::doc::{ACTION_COPY_CODE, Doc};
 use crate::screens::settings::internal::*;
 use crate::screens::settings::ssh::{EN_CHANGE, ES_PASSWORD, SshForm, ssh_settings_screen_new};
 use crate::screens::settings::{self, SettingsScreen, set_g_ssh_tab};
@@ -388,4 +388,122 @@ fn ssh_draft_discard_confirmation() {
     assert_text(&form, S_PASSWORD, "");
     assert!(!with_form(&form, |s, _| s.secrets.changed()));
     form.destroy();
+}
+
+const MONITOR_PATH: &str = "/settings/ssh/servers/{id}/monitor-token";
+const MONITOR_URL: &str = "https://example.com/api/v1/settings/ssh/servers/7/monitor-token";
+const MONITOR_CONFIG: &str = r#"{"serverId":7,"endpoint":"https://example.com/api/v1/telemetry/ssh/7/samples","token":"fixture-monitor-token","intervalSeconds":60,"retentionHours":24}"#;
+
+fn monitor_route(method: &str) -> Route {
+    Route { method: method.into(), path: MONITOR_PATH.into(), access: "admin".into() }
+}
+
+fn copyable_config(form: &ScreenRef) -> Option<Json> {
+    testing::draw(form).items.iter().find_map(|item| {
+        (item.action == ACTION_COPY_CODE).then_some(item.copy.as_deref()).flatten().and_then(Json::parse_str)
+    })
+}
+
+#[test]
+fn ssh_monitor_actions_require_confirmation_and_send_only_the_server_id_in_the_path() {
+    let (f, form) = setup(ROW);
+    with_store(|s| s.routes.extend([monitor_route("POST"), monitor_route("DELETE")]));
+    for (i, (action, method, answer)) in [
+        (ACT_SSH_MONITOR_ISSUE, "POST", MONITOR_CONFIG),
+        (ACT_SSH_MONITOR_REVOKE, "DELETE", r#"{"ok":true}"#),
+    ].into_iter().enumerate() {
+        f.state().write_response = Some(answer.into());
+        let doc = testing::draw(&form);
+        let arg = doc.items.iter().find(|item| item.action == action && item.hand).expect("the enabled control").arg;
+        modal_answer(&form, action, arg, IDCANCEL.0, None);
+        assert!(!with_form(&form, |s, _| s.write_pending()));
+        assert_eq!(f.writes(), i);
+        modal_answer(&form, action, arg, IDOK.0, None);
+        f.pump(1);
+        assert_eq!(f.writes(), i + 1);
+        {
+            let st = f.state();
+            assert_eq!(st.method.as_deref(), Some(method));
+            assert_eq!(st.url.as_deref(), Some(MONITOR_URL));
+            assert_eq!(st.body, (method == "POST").then(Json::object));
+        }
+        assert_eq!(with_form(&form, |s, _| s.row.get("monitoringEnabled").bool_is(true)), i == 0);
+        assert_eq!(copyable_config(&form), (i == 0).then(|| Json::parse_str(MONITOR_CONFIG).unwrap()));
+    }
+    form.destroy();
+}
+
+#[test]
+fn ssh_monitor_config_disappears_after_leaving_the_form() {
+    let (f, form) = setup(ROW);
+    with_store(|s| s.routes.push(monitor_route("POST")));
+    f.state().write_response = Some(MONITOR_CONFIG.into());
+    let pane = form.pane().unwrap();
+    pane.set_root(Some(form.clone()));
+    modal_answer(&form, ACT_SSH_MONITOR_ISSUE, 0, IDOK.0, None);
+    f.pump(1);
+    assert!(testing::draw(&form).items.iter().any(|i| i.text.as_deref().is_some_and(|t| t.contains("fixture-monitor-token"))));
+    assert_eq!(copyable_config(&form).unwrap()["token"].str(), Some("fixture-monitor-token"));
+    let body = with_form(&form, |s, _| s.body().unwrap());
+    assert!(!body.serialize(false).contains("fixture-monitor-token"));
+    assert!(!body.has_key("monitoringEnabled"));
+    pane.push(crate::screens::placeholder_screen_new());
+    pane.pop();
+    assert!(copyable_config(&form).is_none());
+    let saved = Json::parse_str(ROW).unwrap();
+    let reopened = ssh_settings_screen_new(Some(&saved), None);
+    pane.set_root(Some(reopened.clone()));
+    assert!(copyable_config(&reopened).is_none());
+    assert!(testing::draw(&reopened).items.iter().all(|i| !i.text.as_deref().is_some_and(|t| t.contains("fixture-monitor-token"))));
+    pane.set_root(None);
+}
+
+#[test]
+fn ssh_monitor_issue_refusal_shows_the_error_and_keeps_unsaved_edits() {
+    let (f, form) = setup(ROW);
+    with_store(|s| s.routes.push(monitor_route("POST")));
+    type_text(&form, S_LABEL, "Unsaved label");
+    {
+        let mut st = f.state();
+        st.write_status = 400;
+        st.write_response = Some(r#"{"error":"Set PUBLIC_BASE_URL to the core's public HTTPS address first"}"#.into());
+    }
+    modal_answer(&form, ACT_SSH_MONITOR_ISSUE, 0, IDOK.0, None);
+    f.pump(1);
+    assert!(testing::draw(&form).items.iter().any(|i| i.text.as_deref().is_some_and(|t| t.contains("PUBLIC_BASE_URL"))));
+    assert!(copyable_config(&form).is_none());
+    assert_text(&form, S_LABEL, "Unsaved label");
+    assert!(dirty(&form));
+    form.destroy();
+}
+
+#[test]
+fn ssh_monitor_controls_need_an_existing_server_admin_permission_and_each_route() {
+    for (permission, existing, issue, revoke) in [
+        ("admin", true, true, false), ("admin", true, false, true),
+        ("admin", false, true, true), ("manage", true, true, true), ("read", true, true, true),
+    ] {
+        let row = Json::parse_str(ROW).unwrap();
+        let mut catalog = routes();
+        // A permissive catalog still cannot expose monitoring writes to a non-admin.
+        for route in &mut catalog {
+            route.access = "read".into();
+        }
+        for (present, method) in [(issue, "POST"), (revoke, "DELETE")] {
+            if present {
+                catalog.push(Route { access: "read".into(), ..monitor_route(method) });
+            }
+        }
+        let mut f = ScreenFixture::new(catalog);
+        f.set_permission(permission);
+        let form = ssh_settings_screen_new(existing.then_some(&row), None);
+        f.mount(&form);
+        form.with(|s, cx| s.visible(cx, true));
+        set_g_ssh_tab(ST_SERVER);
+        let doc = testing::draw(&form);
+        for (action, present) in [(ACT_SSH_MONITOR_ISSUE, issue), (ACT_SSH_MONITOR_REVOKE, revoke)] {
+            assert_eq!(doc.items.iter().any(|item| item.action == action), permission == "admin" && existing && present);
+        }
+        form.destroy();
+    }
 }

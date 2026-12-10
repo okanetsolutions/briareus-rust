@@ -223,6 +223,7 @@ pub enum StatsUnit {
     #[default]
     Percent,
     Bytes,
+    Number,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

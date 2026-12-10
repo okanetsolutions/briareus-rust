@@ -191,6 +191,30 @@ impl SshForm {
                 col,
                 "First verify the server's host key and add it to the Briareus account's known_hosts file. Unknown or changed host keys are refused. SSH configuration aliases and interactive commands are not supported.",
             );
+            let issue = self.monitor_offered("issue_ssh_monitor_token");
+            let revoke = self.monitor_offered("revoke_ssh_monitor_token");
+            if issue || revoke {
+                doc.space(px(16));
+                doc.section(x, col, "Resource monitoring");
+                if self.row.get("monitoringEnabled").bool_is(true) {
+                    note(doc, x, col, "Monitoring enabled");
+                } else if self.row.get("monitoringEnabled").bool_is(false) {
+                    note(doc, x, col, "Monitoring off");
+                }
+                let enabled = !self.write_pending();
+                if issue {
+                    doc.button(x, 0, "Enable/rotate monitoring", ButtonStyle::Bordered, ACT_SSH_MONITOR_ISSUE, 0, enabled);
+                }
+                if revoke {
+                    doc.button(x, 0, "Revoke monitoring", ButtonStyle::Plain, ACT_SSH_MONITOR_REVOKE, 0, enabled);
+                }
+                if issue && let Some(config) = &self.monitor_config {
+                    doc.markdown(x, col, "Copy this one-time configuration and follow the [Briareus Monitor installation instructions](https://github.com/nadinyamaui/briareus-monitor) for your SSH server. Keep the configuration private.", FontId::Footnote);
+                    let mut block = format!("```json\n{config}\n```\n");
+                    doc.markdown(x, col, &block, FontId::Footnote);
+                    briareus_core::ssh_settings::wipe_string(&mut block);
+                }
+            }
         } else if !Self::db_offered() {
             doc.text(
                 x,
@@ -248,7 +272,7 @@ impl SshForm {
             return;
         }
         let saving = store::is_pending(&self.req_save);
-        let busy = saving || store::is_pending(&self.req_delete);
+        let busy = self.write_pending();
         info.buttons.push(HeaderButton {
             label: if saving { "Saving\u{2026}" } else { "Save" }.to_string(),
             glyph: '\u{E74E}',

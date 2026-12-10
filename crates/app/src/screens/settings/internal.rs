@@ -241,6 +241,8 @@ pub const ACT_SSH_PICK: i32 = 1204;
 pub const ACT_SSH_FOCUS: i32 = 1205;
 pub const ACT_SSH_TAB: i32 = 1206;
 pub const ACT_SSH_SECRET: i32 = 1207;
+pub const ACT_SSH_MONITOR_ISSUE: i32 = 1208;
+pub const ACT_SSH_MONITOR_REVOKE: i32 = 1209;
 
 pub const ID_SSH_FIELD: i32 = 2100;
 

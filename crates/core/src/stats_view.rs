@@ -2,7 +2,7 @@
 
 use crate::stats::{
     ProcessStats, STATS_ROLES, SessionStats, StatNumber, StatTile, StatsHost, StatsPoint, StatsSeries, StatsUnit,
-    stats_bytes, stats_percent, stats_processes, stats_role_label, stats_share,
+    available, stats_bytes, stats_percent, stats_processes, stats_role_label, stats_share,
 };
 use crate::stats_internal::stats_history_gap_ms;
 
@@ -80,5 +80,7 @@ pub fn stats_axis(unit: StatsUnit, value: StatNumber) -> String {
     match unit {
         StatsUnit::Percent => stats_percent(value),
         StatsUnit::Bytes => stats_bytes(value),
+        StatsUnit::Number if available(value) => format!("{:.2}", value.value),
+        StatsUnit::Number => "\u{2014}".into(),
     }
 }
