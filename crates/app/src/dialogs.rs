@@ -18,6 +18,7 @@ use crate::theme::{
 use crate::saved_prompts::{PromptOwner, PromptPicker, Reach};
 use crate::voice::{VoiceNote, VoiceState};
 use briareus_core::board::BoardAction;
+use briareus_core::memories::{BODY_LIMIT, DESCRIPTION_LIMIT, MEMORY_TYPES, MemoryContent, NAME_LIMIT};
 use briareus_core::saved_prompt::{saved_prompt_insert, saved_prompt_scope_allowed};
 use briareus_core::usage::{UsageRange, usage_range_make};
 use briareus_core::mail_reply::mail_reply_body;
@@ -78,6 +79,13 @@ pub mod ids {
 
     pub const IDD_MAIL_REPLY: i32 = 900;
     pub const IDD_ACTION_RUNTIME: i32 = 1000;
+
+    pub const IDD_EDIT_MEMORY: i32 = 1100;
+    pub const IDC_MEMORY_NAME: i32 = 1101;
+    pub const IDC_MEMORY_TYPE: i32 = 1102;
+    pub const IDC_MEMORY_DESCRIPTION: i32 = 1103;
+    pub const IDC_MEMORY_BODY: i32 = 1104;
+    pub const IDD_MERGE_MEMORIES: i32 = 1200;
 
     pub const IDS_APP_TITLE: i32 = 1000;
 
@@ -962,6 +970,123 @@ pub fn dialog_edit_item(owner: HWND, caption: &str, title: &str, body: &str) -> 
     let state = EditItemState { caption: caption.to_string(), title: RefCell::new(title.to_string()), body: RefCell::new(body.to_string()) };
     let (result, state) = modal_box(IDD_EDIT_ITEM, owner, Some(edit_item_proc), Box::new(state));
     (result == IDOK as isize).then(|| (state.title.into_inner(), state.body.into_inner()))
+}
+
+// MARK: - Project memory
+
+struct MemoryDialog {
+    caption: &'static str,
+    merge_note: Option<String>,
+    content: RefCell<MemoryContent>,
+}
+
+fn memory_input(dialog: HWND, merging: bool) -> Option<MemoryContent> {
+    let body = control_text(dialog, IDC_MEMORY_BODY);
+    if body.trim().is_empty() || body.trim_end().encode_utf16().count() > BODY_LIMIT {
+        return None;
+    }
+    if merging {
+        return Some(MemoryContent { name: String::new(), kind: String::new(), description: String::new(), body });
+    }
+    let name = control_text(dialog, IDC_MEMORY_NAME);
+    if name.trim().is_empty() {
+        return None;
+    }
+    let selected = send(item(dialog, IDC_MEMORY_TYPE), win::CB_GETCURSEL, 0, 0);
+    let kind = MEMORY_TYPES.get(selected as usize)?.to_string();
+    Some(MemoryContent { name, kind, description: control_text(dialog, IDC_MEMORY_DESCRIPTION), body })
+}
+
+unsafe extern "system" fn memory_proc(dialog: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> isize {
+    if msg == WM_INITDIALOG {
+        attach_state(dialog, lp);
+    }
+    // SAFETY: only the memory dialogs call this proc, with a MemoryDialog state.
+    let Some(s) = (unsafe { dialog_state::<MemoryDialog>(dialog) }) else { return 0 };
+    let merging = s.merge_note.is_some();
+    let frames: &[i32] = if merging {
+        &[IDC_NOTE, IDC_MEMORY_BODY]
+    } else {
+        &[IDC_MEMORY_NAME, IDC_MEMORY_DESCRIPTION, IDC_MEMORY_BODY]
+    };
+    if let Some(answer) = common_message(dialog, msg, wp, lp, frames, IDOK, theme().secondary) {
+        return answer;
+    }
+    match msg {
+        WM_INITDIALOG => {
+            dialog_theme(dialog);
+            set_window_title(dialog, s.caption);
+            for &id in frames {
+                dialog_prepare_edit(dialog, id);
+            }
+            let content = s.content.borrow().clone();
+            if let Some(note) = &s.merge_note {
+                set_control_text(dialog, IDC_NOTE, note);
+            } else {
+                send(item(dialog, IDC_MEMORY_NAME), win::EM_SETLIMITTEXT, NAME_LIMIT, 0);
+                send(item(dialog, IDC_MEMORY_DESCRIPTION), win::EM_SETLIMITTEXT, DESCRIPTION_LIMIT, 0);
+                set_control_text(dialog, IDC_MEMORY_NAME, &content.name);
+                set_control_text(dialog, IDC_MEMORY_DESCRIPTION, &content.description);
+                let combo = item(dialog, IDC_MEMORY_TYPE);
+                for kind in MEMORY_TYPES {
+                    let wide = utf8_to_wide(kind);
+                    send(combo, win::CB_ADDSTRING, 0, wide.as_ptr() as isize);
+                }
+                let selected = MEMORY_TYPES.iter().position(|&kind| kind == content.kind).unwrap_or(2);
+                send(combo, win::CB_SETCURSEL, selected, 0);
+            }
+            set_control_text(dialog, IDC_MEMORY_BODY, &content.body.replace("\r\n", "\n"));
+            enable(dialog, IDOK, memory_input(dialog, merging).is_some());
+            send(dialog, win::DM_SETDEFID, IDOK as usize, 0);
+            focus(dialog, if merging { IDC_MEMORY_BODY } else { IDC_MEMORY_NAME });
+            0
+        }
+        WM_COMMAND => match loword(wp) {
+            IDC_MEMORY_NAME | IDC_MEMORY_TYPE | IDC_MEMORY_DESCRIPTION | IDC_MEMORY_BODY => {
+                if matches!(hiword(wp), win::EN_CHANGE | win::CBN_SELCHANGE) {
+                    enable(dialog, IDOK, memory_input(dialog, merging).is_some());
+                } else {
+                    frame_focus(dialog, wp);
+                }
+                1
+            }
+            IDOK => {
+                if let Some(content) = memory_input(dialog, merging) {
+                    *s.content.borrow_mut() = content;
+                    end(dialog, IDOK);
+                }
+                1
+            }
+            IDCANCEL => {
+                end(dialog, IDCANCEL);
+                1
+            }
+            _ => 0,
+        },
+        _ => 0,
+    }
+}
+
+pub fn dialog_edit_memory(owner: HWND, original: Option<&MemoryContent>) -> Option<MemoryContent> {
+    let state = MemoryDialog {
+        caption: if original.is_some() { "Edit memory" } else { "New memory" },
+        merge_note: None,
+        content: RefCell::new(original.cloned().unwrap_or_else(|| MemoryContent {
+            name: String::new(), kind: "project".into(), description: String::new(), body: String::new(),
+        })),
+    };
+    let (result, state) = modal_box(IDD_EDIT_MEMORY, owner, Some(memory_proc), Box::new(state));
+    (result == IDOK as isize).then(|| state.content.into_inner())
+}
+
+pub fn dialog_merge_memories(owner: HWND, target: &MemoryContent, source: &MemoryContent) -> Option<String> {
+    let state = MemoryDialog {
+        caption: "Merge memories",
+        merge_note: Some(format!("Keep {} and archive {}. Review the merged body before confirming.", target.name, source.name)),
+        content: RefCell::new(MemoryContent { body: format!("{}\n\n{}", target.body, source.body), ..target.clone() }),
+    };
+    let (result, state) = modal_box(IDD_MERGE_MEMORIES, owner, Some(memory_proc), Box::new(state));
+    (result == IDOK as isize).then(|| state.content.into_inner().body)
 }
 
 // MARK: - Usage calendar days

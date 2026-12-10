@@ -9,6 +9,7 @@ use crate::project::board::BoardTab;
 use crate::project::db::ProjectDb;
 use crate::project::files::ProjectFiles;
 use crate::project::forge::ProjectForge;
+use crate::project::memories::ProjectMemories;
 use crate::project::run::{ProjectRun, RunAddress};
 use crate::project::sftp::ProjectSftp;
 use crate::project::ssh::ProjectSsh;
@@ -63,6 +64,8 @@ pub(crate) const ACT_FORGE_BASE: i32 = 1180;
 pub(crate) const ACT_BOARD_BASE: i32 = 1200;
 /// The Files tab's, PROJECT_FILES_ACTIONS of them.
 pub(crate) const ACT_REPO_FILES_BASE: i32 = 1220;
+/// The Memories tab's own actions.
+pub(crate) const ACT_MEMORIES_BASE: i32 = 1240;
 
 pub(crate) const TAB_PULLS: i32 = 0;
 pub(crate) const TAB_ISSUES: i32 = 1;
@@ -74,6 +77,7 @@ pub(crate) const TAB_FORGE: i32 = 6;
 pub(crate) const TAB_BOARD: i32 = 7;
 pub(crate) const TAB_REVIEW: i32 = 8;
 pub(crate) const TAB_FILES: i32 = 9;
+pub(crate) const TAB_MEMORIES: i32 = 10;
 
 pub(crate) const TIMER_POLL: usize = 1;
 pub(crate) const TIMER_BOARD_RUN_LOG: usize = 3;
@@ -96,7 +100,7 @@ pub(crate) struct PullsScreen {
     /// The issues past the 100 a board lists, read a page at a time on Load more; a refresh drops them.
     pub issue_pages: IssuePages,
     pub req_issue_pages: Slot,
-    /// TAB_PULLS, TAB_ISSUES, TAB_BOARD, TAB_REVIEW, TAB_FILES, TAB_RUN, TAB_SSH, TAB_SFTP, TAB_DB or TAB_FORGE.
+    /// The selected project tab, one of the TAB_* constants above.
     pub tab: i32,
     pub ssh: Option<ProjectSsh>,
     pub sftp: Option<ProjectSftp>,
@@ -105,6 +109,7 @@ pub(crate) struct PullsScreen {
     pub forge: Option<ProjectForge>,
     pub board_tab: Option<BoardTab>,
     pub files: Option<ProjectFiles>,
+    pub memories: Option<ProjectMemories>,
     pub shown: bool,
     /// The project's conversations, for "N runs" on each pull request.
     pub runs: Vec<Session>,

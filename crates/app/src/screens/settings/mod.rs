@@ -267,18 +267,6 @@ pub fn settings_select_id(id: Option<&str>) {
     }
 }
 
-fn sign_out() {
-    if !app::confirm(
-        "Sign out of this dashboard?",
-        "The device token and the saved conversations are removed from this computer. Revoke the token itself in web Settings.",
-        Some("Sign out"),
-        true,
-    ) {
-        return;
-    }
-    store::forget();
-}
-
 fn in_rect(r: &RECT, pt: POINT) -> bool {
     pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom
 }
@@ -511,7 +499,7 @@ impl Screen for SettingsScreen {
 
     fn footer_click(&mut self, _cx: &Cx, pt: POINT) {
         if in_rect(&self.signout_rc, pt) {
-            sign_out();
+            super::projects::sign_out();
         }
     }
 }

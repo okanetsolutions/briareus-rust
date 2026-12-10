@@ -375,12 +375,19 @@ pub fn sidebar_footer_paint(cv: &mut Canvas, rc: &RECT, out: &mut FooterRects, s
     out.signout_rc = c;
 }
 
-fn sign_out() {
-    let message = "The device token and the saved conversations are removed from this computer. Revoke the token itself in web Settings.";
+pub(crate) fn sign_out() {
+    let message = if store::supports("revoke_token") {
+        "The device token will be revoked on the server. The token and saved conversations will be removed from this computer."
+    } else {
+        "The device token and the saved conversations are removed from this computer. Ask your server admin to revoke it."
+    };
     if !app::confirm("Sign out of this dashboard?", message, Some("Sign out"), true) {
         return;
     }
-    store::forget();
+    if store::supports("revoke_token") {
+        store::revoke_token();
+    }
+    store::forget(None);
 }
 
 /// The strip's own actions, the same on both screens. True when handled (C `screen_projects_sidebar_common_action`).
