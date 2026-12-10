@@ -304,6 +304,15 @@ pub struct TransportResponse {
     pub body: Vec<u8>,
 }
 
+impl TransportResponse {
+    fn is_json(&self) -> bool {
+        self.content_type.as_deref().is_some_and(|t| {
+            let mime = t.split(';').next().unwrap_or("");
+            crate::strutil::trim(mime).eq_ignore_ascii_case("application/json")
+        })
+    }
+}
+
 /// The replaceable network. `Err` only when nothing was received, with why when known.
 pub trait Transport: Send + Sync {
     fn round_trip(&self, request: &TransportRequest<'_>) -> Result<TransportResponse, Option<String>>;
@@ -584,23 +593,31 @@ impl ApiClient {
         timeout_ms: i32,
         cancel: Option<&ApiStreamCancel>,
     ) -> Result<Json, ApiError> {
+        let mut headers = vec![("Accept", "application/json")];
+        if let Some(t) = content_type {
+            headers.push(("Content-Type", t));
+        }
+        let response = self.send_response(TransportRequest { method, url, headers: &headers, body, timeout_ms, cancel })?;
+        if !response.is_json() {
+            return Err(ApiError::new(ApiErrorKind::NonJson, response.status, None, -1.0));
+        }
+        Json::parse(&response.body).ok_or_else(|| ApiError::new(ApiErrorKind::NonJson, response.status, None, -1.0))
+    }
+
+    fn send_response(&self, request: TransportRequest<'_>) -> Result<TransportResponse, ApiError> {
+        let cancel = request.cancel;
         if cancel.is_some_and(ApiStreamCancel::is_cancelled) {
             return Err(ApiError::cancelled());
         }
         let mut auth = format!("Bearer {}", self.token);
-        let mut headers: Vec<(&str, &str)> = vec![("Authorization", &auth), ("Accept", "application/json")];
-        if let Some(t) = content_type {
-            headers.push(("Content-Type", t));
-        }
+        let mut headers: Vec<(&str, &str)> = vec![("Authorization", &auth)];
+        headers.extend_from_slice(request.headers);
         let transport = self.transport.read().unwrap_or_else(|e| e.into_inner()).clone();
         // No automatic application-level retries, including for POST reads: the screen owns read backoff.
         let request = TransportRequest {
-            method,
-            url,
             headers: &headers,
-            body,
-            timeout_ms: if timeout_ms != 0 { timeout_ms } else { REQUEST_TIMEOUT_MS },
-            cancel,
+            timeout_ms: if request.timeout_ms != 0 { request.timeout_ms } else { REQUEST_TIMEOUT_MS },
+            ..request
         };
         let received = transport.round_trip(&request);
         drop(headers);
@@ -616,18 +633,11 @@ impl ApiClient {
         if (300..400).contains(&status) {
             return Err(ApiError::new(ApiErrorKind::Redirected, status, None, -1.0));
         }
-        let json = response.content_type.as_deref().is_some_and(|t| {
-            let folded = t.to_ascii_lowercase();
-            crate::strutil::trim(folded.split(';').next().unwrap_or("")) == "application/json"
-        });
         if !(200..300).contains(&status) {
-            let payload = if json { Json::parse(&response.body) } else { None };
+            let payload = if response.is_json() { Json::parse(&response.body) } else { None };
             return Err(http_refusal(status, payload.as_ref(), response.retry_after.as_deref()));
         }
-        if !json {
-            return Err(ApiError::new(ApiErrorKind::NonJson, status, None, -1.0));
-        }
-        Json::parse(&response.body).ok_or_else(|| ApiError::new(ApiErrorKind::NonJson, status, None, -1.0))
+        Ok(response)
     }
 
     fn request(&self, path: &str, method: &str, body: Option<&Json>, timeout_ms: i32) -> Result<Json, ApiError> {
@@ -657,6 +667,17 @@ impl ApiClient {
     pub fn catalog(&self) -> Result<Vec<Route>, ApiError> {
         let j = self.request("openapi.json", "GET", None, 0)?;
         routes_parse(&j).ok_or_else(|| ApiError::of(ApiErrorKind::NonJson))
+    }
+
+    /// Downloads a WhatsApp attachment as bytes with the same authorization and error handling as JSON calls.
+    pub fn whatsapp_media(&self, mut args: Json) -> Result<Vec<u8>, ApiError> {
+        let route = api_route("whatsapp_media").expect("the WhatsApp media route");
+        let path = fill_path(route, &mut args)?;
+        let url = format!("{}{}", self.address.base_url, path);
+        let response = self.send_response(TransportRequest {
+            method: route.method, url: &url, headers: &[("Accept", "*/*")], body: &[], timeout_ms: 0, cancel: None,
+        })?;
+        Ok(response.body)
     }
 
     /// One call by name, on its route. `timeout_ms` is for a call that answers only once its work is done; 0 leaves the
@@ -983,6 +1004,17 @@ pub static ROUTES: &[ApiRoute] = &[
     r("memory_policy", "POST", "memories/{id}/policy"),
     r("merge_memories", "POST", "memories/merge"),
     r("memories_health", "GET", "memories/health"),
+    // WhatsApp
+    r("whatsapp_accounts", "GET", "whatsapp/accounts"),
+    r("whatsapp_account", "GET", "whatsapp/accounts/{id}"),
+    r("whatsapp_start", "POST", "whatsapp/accounts/{id}/start"),
+    r("whatsapp_qr", "GET", "whatsapp/accounts/{id}/qr"),
+    r("whatsapp_logout", "POST", "whatsapp/accounts/{id}/logout"),
+    r("whatsapp_conversations", "GET", "whatsapp/accounts/{id}/conversations"),
+    r("whatsapp_messages", "GET", "whatsapp/accounts/{id}/conversations/{chat}/messages"),
+    r("whatsapp_send", "POST", "whatsapp/accounts/{id}/conversations/{chat}/messages"),
+    r("whatsapp_read", "POST", "whatsapp/accounts/{id}/conversations/{chat}/read"),
+    r("whatsapp_media", "GET", "whatsapp/accounts/{id}/conversations/{chat}/messages/{message}/media"),
 ];
 
 /// The table entry for a call name, or `None` for a name this app does not make.

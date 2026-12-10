@@ -67,3 +67,4 @@ mod status_tests;
 mod store_tests;
 mod voice_tests;
 mod webhook_tests;
+mod whatsapp_tests;
