@@ -5,6 +5,7 @@
 use super::actions::action_icon;
 use super::internal::*;
 use super::pull_badges::paint_counts;
+use super::pull_details::layout_check_details;
 use super::pull_loading::{board_row, is_open};
 use crate::common::{doc_label_chips, doc_linked_row, review_glyph};
 use crate::doc::{BadgeSpec, ButtonSpec, ButtonStyle, Doc};
@@ -133,26 +134,27 @@ fn side_actions(s: &PullScreen, doc: &mut Doc, c: Col, count: &mut i32) {
     );
 }
 
-/// The checks as counts only: passed, pending and failed. The item carries its [`CountsData`] as `data`.
+/// The checks summary above individual checks, where supported.
 fn side_checks(s: &PullScreen, doc: &mut Doc, c: Col, count: &mut i32) {
     if s.pr.is_null() {
         return;
     }
     let checks = s.pr.get("checks");
     side_heading(doc, c, count, "Checks");
-    if checks.get("runs").count() == 0 {
-        doc.text(c.x, c.w, "No checks reported", FontId::Caption, theme().secondary, DT_SINGLELINE);
-        return;
-    }
     let cd = CountsData {
         passed: checks.get("passed").int_or(0),
         pending: checks.get("pending").int_or(0),
         failed: checks.get("failed").int_or(0),
     };
-    let i = doc.custom(c.x, c.w, px(22), paint_counts(cd), 0, 0);
-    let it = &mut doc.items[i];
-    it.hover_fill = false;
-    it.data = Some(Box::new(cd));
+    if checks.get("runs").count() > 0 || cd.passed + cd.pending + cd.failed > 0 {
+        let i = doc.custom(c.x, c.w, px(22), paint_counts(cd), 0, 0);
+        let it = &mut doc.items[i];
+        it.hover_fill = false;
+        it.data = Some(Box::new(cd));
+    } else if !supports("pull_checks") || s.checks.as_ref().is_some_and(|result| result.checks.is_empty()) {
+        doc.text(c.x, c.w, "No checks reported", FontId::Caption, theme().secondary, DT_SINGLELINE);
+    }
+    layout_check_details(s, doc, c);
 }
 
 fn side_reviewer(doc: &mut Doc, c: Col, user: &str, badge: Option<&BadgeSpec>, state: Option<&str>) {

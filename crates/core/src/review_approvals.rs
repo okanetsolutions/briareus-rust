@@ -66,6 +66,14 @@ pub fn review_approvals_parse(j: &Json) -> ReviewApprovals {
     }
 }
 
+/// Reads the approval requirement shared by the dedicated GET and the approval writes.
+pub fn pull_approvals_parse(answer: &Json) -> Option<ReviewApprovals> {
+    let approvals = answer.get("approvals");
+    let approvals = if approvals.is_object() { approvals } else { answer.get("reviewOutcome").get("approvals") };
+    let requirement = review_approvals_parse(approvals);
+    requirement.present.then_some(requirement)
+}
+
 fn not_required(a: &ReviewApprovals) -> bool {
     a.result.as_deref() == Some("not_required")
 }
