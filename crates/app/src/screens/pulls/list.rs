@@ -12,7 +12,7 @@ use super::list_view::{pull_menu, pulls_layout};
 use super::pull::{board_open_run, pull_detail_new};
 use crate::app;
 use crate::doc::Doc;
-use crate::project::{ProjectTab, TabHost, board, db, files, forge, locate_in, run, sftp, ssh};
+use crate::project::{ProjectTab, TabHost, board, db, files, forge, locate_in, memories, run, sftp, ssh};
 use crate::screens::{Cx, DragPhase, HeaderInfo, Screen, ScreenRef};
 use briareus_core::board::{BoardFilter, FilterKind, issue_folds_toggle, stack_position_parse};
 use briareus_core::json::Json;
@@ -119,6 +119,9 @@ impl Screen for PullsScreen {
         if let Some(x) = self.files.as_mut() {
             ProjectTab::destroy(x, cx);
         }
+        if let Some(x) = self.memories.as_mut() {
+            ProjectTab::destroy(x, cx);
+        }
         self.req = None;
         self.req_actions = None;
         self.req_start = None;
@@ -145,7 +148,8 @@ impl Screen for PullsScreen {
             || self.db.as_mut().is_some_and(|x| x.action(cx, action, arg, pt))
             || self.forge.as_mut().is_some_and(|x| x.action(cx, action, arg, pt))
             || self.board_tab.as_mut().is_some_and(|x| x.action(cx, action, arg, pt))
-            || self.files.as_mut().is_some_and(|x| x.action(cx, action, arg, pt));
+            || self.files.as_mut().is_some_and(|x| x.action(cx, action, arg, pt))
+            || (self.tab == TAB_MEMORIES && self.memories.as_mut().is_some_and(|x| x.action(cx, action, arg, pt)));
         if handled {
             return;
         }
@@ -187,6 +191,7 @@ impl Screen for PullsScreen {
                     || (arg == TAB_FORGE && forge::offered())
                     || (arg == TAB_BOARD && board::offered(&self.project))
                     || (arg == TAB_FILES && files::offered())
+                    || (arg == TAB_MEMORIES && memories::offered())
                     || arg == TAB_REVIEW;
                 self.tab = if offered { arg } else { TAB_PULLS };
                 if self.tab == TAB_RUN
@@ -203,6 +208,11 @@ impl Screen for PullsScreen {
                     && let Some(f) = self.files.as_mut()
                 {
                     ProjectTab::open(f, cx);
+                }
+                if self.tab == TAB_MEMORIES
+                    && let Some(m) = self.memories.as_mut()
+                {
+                    ProjectTab::open(m, cx);
                 }
                 cx.relayout();
                 cx.header_changed();
@@ -391,6 +401,11 @@ impl Screen for PullsScreen {
                     ProjectTab::refresh(x, cx);
                 }
             }
+            TAB_MEMORIES => {
+                if let Some(x) = self.memories.as_mut() {
+                    ProjectTab::refresh(x, cx);
+                }
+            }
             _ => pulls_refresh_list(self, cx),
         }
     }
@@ -435,5 +450,6 @@ pub fn new(project: &Project) -> ScreenRef {
     s.forge = Some(forge::ProjectForge::new(repo, host(|s| s.forge.as_mut()), ACT_FORGE_BASE));
     s.board_tab = Some(board::BoardTab::new(project, host(|s| s.board_tab.as_mut()), ACT_BOARD_BASE));
     s.files = Some(files::ProjectFiles::new(repo, host(|s| s.files.as_mut()), ACT_REPO_FILES_BASE, TIMER_FILES_GOTO));
+    s.memories = Some(memories::ProjectMemories::new(repo, host(|s| s.memories.as_mut()), ACT_MEMORIES_BASE));
     ScreenRef::new(Some(&format!("pulls:{}", project.repo)), s)
 }
