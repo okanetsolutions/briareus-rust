@@ -178,7 +178,7 @@ impl ProjectSftp {
         self.forget_rows();
         let t = theme();
         if !offered() {
-            let text = "The SSH servers are read from Settings, which needs an Admin token. Create one on the web dashboard under Settings \u{2192} Devices and clients and connect with it.";
+            let text = "The SSH servers are read from Settings, which needs an Admin token. Ask an admin to issue one on the server with npm run create-token -- --label Desktop --permission admin, then connect with it.";
             doc.text(0, w, text, FontId::Footnote, t.muted, DT_WORDBREAK);
             return;
         }

@@ -190,7 +190,7 @@ impl Screen for ProjectsScreen {
             doc.space(px(2));
         }
         if self.loaded && self.projects.is_empty() && self.error.is_none() {
-            let empty = "No projects yet. Add one in Settings \u{2192} Projects on the web dashboard.";
+            let empty = "No projects yet. Add one in Settings \u{2192} Projects.";
             doc.text(px(8), w - px(16), empty, FontId::Footnote, t.muted, DT_WORDBREAK);
         }
         if !self.loaded {

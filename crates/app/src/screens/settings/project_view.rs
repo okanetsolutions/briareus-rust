@@ -247,7 +247,7 @@ impl FormScreen {
                 self.field(doc, x, col, F_BOARD);
                 self.field(doc, x, col, F_SETUP);
                 self.field(doc, x, col, F_PHP);
-                note(doc, x, col, "This project's own prompt wording is edited under Prompts on the web dashboard; saving here keeps it as it is.");
+                note(doc, x, col, "This project's prompt wording is managed on the server.");
             }
             T_DATABASE => {
                 self.field(doc, x, col, F_DB_NAME);
@@ -257,7 +257,7 @@ impl FormScreen {
             T_ORCHESTRATOR => {
                 self.runtime_row(doc, x, col, R_WORKER);
                 self.field(doc, x, col, F_BUDGET);
-                note(doc, x, col, "The orchestrator's standing instructions for this project live under Prompts on the web dashboard, in the \u{201C}Orchestrator instructions\u{201D} template.");
+                note(doc, x, col, "The orchestrator's standing instructions for this project come from the server's \u{201C}Orchestrator instructions\u{201D} template.");
                 self.check(doc, x, col, F_IS_SELF);
                 note(doc, x, col, "Tick it on the repository whose code is running right now, and on no other. An orchestrator on any project that finds a flaw in the tooling running it (a briefing, a worker tool, a loop) can then send a fix worker here, review loop armed, and merge its pull request once the loop approves and the checks are green. The running dashboard keeps its code until you redeploy.");
             }

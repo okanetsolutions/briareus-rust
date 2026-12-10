@@ -120,14 +120,16 @@ fn project_sidebar_says_when_there_are_none_or_it_failed() {
     s.with(|s, cx| s.refresh(cx));
     f.pump(1);
     let doc = testing::draw(&s);
-    assert!(testing::find(&doc, "No projects yet. Add one in Settings \u{2192} Projects on the web dashboard.").is_some());
+    assert!(doc.items.iter().any(|i| i.text.as_deref().is_some_and(|t| {
+        t.starts_with("No projects yet.") && t.contains("Settings \u{2192} Projects")
+    })));
     f.state().read_status = 503;
     f.state().read_response = Some(r#"{"error":"Projects are unavailable"}"#.to_string());
     s.with(|s, cx| s.refresh(cx));
     f.pump(1);
     let doc = testing::draw(&s);
     assert!(doc.items.iter().any(|i| i.text.as_deref().is_some_and(|t| t.contains("Projects are unavailable"))));
-    assert!(testing::find(&doc, "No projects yet. Add one in Settings \u{2192} Projects on the web dashboard.").is_none());
+    assert!(!doc.items.iter().any(|i| i.text.as_deref().is_some_and(|t| t.starts_with("No projects yet."))));
 }
 
 #[test]
