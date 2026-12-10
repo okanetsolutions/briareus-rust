@@ -12,6 +12,7 @@ use windows::core::{PCWSTR, w};
 const BASE: &str = "https://example.com/api/v1/whatsapp/accounts";
 const CHAT: &str = "15551234567%40c.us";
 const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAYAAAB/qH1jAAAAHUlEQVR42mP4z8DwHwwZ/oMBiNXAAAH/Gxoa/gMAECsO9BdRfM8AAAAASUVORK5CYII=";
+const SMALL_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGP4DwQACfsD/fteaysAAAAASUVORK5CYII=";
 
 fn routes() -> Vec<Route> {
     [
@@ -42,6 +43,7 @@ fn stub_server(f: &ScreenFixture, status: &'static str) {
             ("GET", "") => format!(r#"{{"configured":true,"accounts":[{account},{{"id":"second","status":"WORKING","me":{{"name":"Second phone"}}}}]}}"#),
             ("GET", "/default") => format!(r#"{{"account":{account}}}"#),
             ("GET", "/second") => r#"{"account":{"id":"second","status":"WORKING","me":{"name":"Second phone"}}}"#.to_owned(),
+            ("GET", "/default/qr") if response.body != b"{}" => return Ok(response),
             ("GET", "/default/qr") => format!(r#"{{"mimetype":"image/png","data":"{PNG}"}}"#),
             ("GET", "/default/conversations") => r#"{"conversations":[{"id":"15551234567@c.us","name":"Support","unreadCount":null}],"nextOffset":null}"#.to_owned(),
             ("GET", "/second/conversations") => r#"{"conversations":[{"id":"42@g.us","name":"Work group","unreadCount":null}],"nextOffset":null}"#.to_owned(),
@@ -112,6 +114,24 @@ fn sidebar_prefers_the_inbox_and_falls_back_to_whatsapp_web() {
 }
 
 #[test]
+fn an_unconfigured_server_offers_whatsapp_web() {
+    let f = ScreenFixture::new(routes());
+    f.state().read_response = Some(r#"{"configured":false,"accounts":[]}"#.into());
+    crate::theme::theme_init();
+    app::open_test_window(1000, 800);
+    let _window = MainWindow;
+    let sidebar = app::sidebar_pane().unwrap().top().unwrap();
+    action(&sidebar, ACT_WHATSAPP, 0);
+    let detail = app::detail_pane().unwrap();
+    let inbox = detail.root().unwrap();
+    assert!(inbox.has_id("whatsapp-inbox"));
+    inbox.with(|s, cx| s.visible(cx, true)).unwrap();
+    f.pump(1);
+    click(&inbox, "Open WhatsApp Web");
+    assert!(detail.root().unwrap().has_id("whatsapp"));
+}
+
+#[test]
 fn opens_a_chat_renders_its_messages_and_marks_it_read() {
     let mut f = ScreenFixture::new(routes());
     f.set_permission("manage");
@@ -136,7 +156,7 @@ fn opens_a_chat_renders_its_messages_and_marks_it_read() {
 }
 
 #[test]
-fn sends_the_composed_text_in_the_open_chat() {
+fn sends_the_composed_text_and_keeps_the_chat_open_if_back_is_pressed() {
     let mut f = ScreenFixture::new(routes());
     f.set_permission("manage");
     stub_server(&f, "WORKING");
@@ -144,6 +164,7 @@ fn sends_the_composed_text_in_the_open_chat() {
     click(&screen, "Support");
     f.pump(2);
     let (send, arg) = button(&screen, "Write message");
+    f.state().block_write = true;
     modal_answer(&screen, send, arg, IDOK.0, Some(Box::new(|| {
         // SAFETY: find the composer on the test's desktop and type in its edit.
         unsafe {
@@ -151,6 +172,10 @@ fn sends_the_composed_text_in_the_open_chat() {
             SetDlgItemTextW(dialog, IDC_TITLE, w!("Message from the operator")).expect("the message was entered");
         }
     })));
+    assert!(f.entered().wait(10000));
+    assert!(screen.with(|s, cx| s.back(cx)).unwrap());
+    assert!(find(&draw(&screen), "Hello from Support").is_some());
+    f.resume().set();
     f.pump(1);
     let state = f.state();
     assert_eq!(state.writes, 2);
@@ -263,6 +288,33 @@ fn starts_an_account_and_loads_and_refreshes_the_pairing_png() {
     f.set_permission("read");
     assert!(find(&draw(&screen), "Refresh QR code").is_none());
     assert!(!draw(&screen).items.iter().any(|item| matches!(item.paint, Paint::Custom(_))));
+    screen.destroy();
+}
+
+#[test]
+fn each_pairing_poll_fetches_and_replaces_the_qr_image() {
+    let mut f = ScreenFixture::new(routes());
+    stub_server(&f, "SCAN_QR_CODE");
+    let screen = open(&mut f, 2);
+    let qr_width = || {
+        let doc = draw(&screen);
+        let image = doc.items.iter().find(|item| matches!(item.paint, Paint::Custom(_))).expect("the pairing image");
+        image.rc.right - image.rc.left
+    };
+    let initial = qr_width();
+    let reads = f.reads();
+
+    f.state().read_response = Some(format!(r#"{{"mimetype":"image/png","data":"{SMALL_PNG}"}}"#));
+    screen.with(|s, cx| s.timer(cx, whatsapp::TIMER_POLL)).unwrap();
+    f.pump(2);
+    assert_eq!(f.reads(), reads + 2); // Account status and the QR code.
+    assert!(qr_width() < initial);
+
+    f.state().read_response = None;
+    screen.with(|s, cx| s.timer(cx, whatsapp::TIMER_POLL)).unwrap();
+    f.pump(2);
+    assert_eq!(f.reads(), reads + 4);
+    assert_eq!(qr_width(), initial);
     screen.destroy();
 }
 

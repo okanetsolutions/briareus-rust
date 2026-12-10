@@ -28,6 +28,7 @@ const ACT_START: i32 = 1004;
 const ACT_QR: i32 = 1005;
 const ACT_LOGOUT: i32 = 1006;
 const ACT_MEDIA: i32 = 1007;
+const ACT_WEB: i32 = 1008;
 
 #[derive(Default)]
 struct Inbox {
@@ -139,7 +140,7 @@ impl Inbox {
             self.clear_chat();
             self.conversations = None;
         }
-        if self.status() == Some("SCAN_QR_CODE") && self.qr.is_none() {
+        if self.status() == Some("SCAN_QR_CODE") {
             self.load_qr(cx);
         }
 
@@ -416,8 +417,11 @@ impl Screen for Inbox {
     }
 
     fn back(&mut self, cx: &Cx) -> bool {
-        if self.chat.is_none() || self.write.is_some() {
+        if self.chat.is_none() {
             return false;
+        }
+        if self.write.is_some() {
+            return true;
         }
         self.clear_chat();
         self.action_error = None;
@@ -446,6 +450,7 @@ impl Screen for Inbox {
         };
         if !accounts.configured {
             doc.empty_state(0, w, '\0', "WhatsApp is not configured on this server.", None);
+            doc.button(0, 0, "Open WhatsApp Web", ButtonStyle::Prominent, ACT_WEB, 0, true);
             return;
         }
         let busy = self.write.is_some();
@@ -545,6 +550,9 @@ impl Screen for Inbox {
             ACT_LOGOUT => self.write(cx, "whatsapp_logout"),
             ACT_QR => self.load_qr(cx),
             ACT_MEDIA => self.open_media(cx, arg as usize),
+            ACT_WEB if self.accounts.as_ref().is_some_and(|accounts| !accounts.configured) => {
+                app::show_detail(super::web_app::new(super::web_app::WebApp::WhatsApp));
+            }
             _ => {}
         }
     }
