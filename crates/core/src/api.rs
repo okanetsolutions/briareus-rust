@@ -852,6 +852,8 @@ pub static ROUTES: &[ApiRoute] = &[
     r("pull", "GET", "pulls/{pr}"),
     r("pull_description", "GET", "pulls/{pr}/description"),
     r("pull_files", "GET", "pulls/{pr}/files"),
+    r("pull_checks", "GET", "pulls/{pr}/checks"),
+    r("pull_commits", "GET", "pulls/{pr}/commits"),
     r("pull_comments", "GET", "pulls/{pr}/comments"),
     r("pull_reviews", "GET", "pulls/{pr}/reviews"),
     r("pull_review_comments", "GET", "pulls/{pr}/review-comments"),
@@ -861,9 +863,13 @@ pub static ROUTES: &[ApiRoute] = &[
     // with its `verification` and `comments` (code_reviews).
     r("update_code_review", "PATCH", "pulls/{pr}/code-reviews/{reviewId}"),
     r("update_code_review_finding", "PATCH", "pulls/{pr}/code-reviews/{reviewId}/findings/{findingId}"),
+    r("code_review_decisions", "GET", "pulls/{pr}/code-review-decisions"),
+    r("update_code_review_decision", "PATCH", "pulls/{pr}/code-review-decisions/{decisionId}"),
+    r("review_quality", "GET", "review-quality"),
     // A person records their approval of the reviewed head (`headSha`, an optional `note`) or withdraws one of theirs;
     // each answers the requirement and the outcome computed after it (review_approvals).
     r("approve_pull", "POST", "pulls/{pr}/approvals"),
+    r("pull_approvals", "GET", "pulls/{pr}/approvals"),
     r("withdraw_pull_approval", "POST", "pulls/{pr}/approvals/{approvalId}/withdraw"),
     r("merge_pull", "POST", "pulls/{pr}/merge"),
     r("update_pull", "PATCH", "pulls/{pr}"), // its `title`, `body`, `labels` and `assignees`; a list replaces the old one

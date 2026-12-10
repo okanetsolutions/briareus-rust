@@ -17,6 +17,40 @@ fn final_null_fixture() -> Json {
 }
 
 #[test]
+fn review_decisions_read_a_claim_and_match_it_to_the_governing_finding() {
+    let answer = parse(r#"{"decisions":[
+        {"id":3,"findingRef":"claim","threadId":"thread","title":"Stale result","filePath":"src/app.rs","line":90,"verdict":"optional",
+         "verification":"plausible","rationale":"Covered elsewhere","supersededBy":"new-thread"},
+        {"id":4,"findingRef":"claim","threadId":"new-thread","title":null,"verdict":null}
+    ]}"#);
+    let rows = code_review_decisions_parse(&answer).unwrap();
+    assert_eq!(rows[0], CodeReviewDecision {
+        id: 3, finding_ref: "claim".into(), thread_id: Some("thread".into()), title: Some("Stale result".into()),
+        file_path: Some("src/app.rs".into()), line: Some(90),
+        verdict: Some("optional".into()), verification: Some("plausible".into()),
+        rationale: Some("Covered elsewhere".into()), superseded_by: Some("new-thread".into()),
+    });
+    assert_eq!(rows[1].verdict, None);
+    assert_eq!(rows[1].superseded_by, None);
+    let review = parse(r#"{"findings":[
+        {"id":7,"findingRef":"other","reconciliation":"new"},
+        {"id":8,"findingRef":"adopted","reconciliation":"suppressed","priorThreadId":"thread"}
+    ]}"#);
+    assert_eq!(code_review_decision_finding(&rows, &rows[1], &review), Some(8));
+    assert_eq!(code_review_decision_finding(&rows, &rows[1], &NULL), None);
+    assert!(code_review_decisions_parse(&Json::object()).is_none());
+}
+
+#[test]
+fn review_decision_write_uses_the_patch_envelope_without_a_historical_finding_id() {
+    let pull = parse(r#"{"repo":"o/r","pr":12}"#);
+    let args = code_review_decision_args(pull.clone(), 3, Some(8), "dismiss", Some("confirmed"), " reason ");
+    assert_eq!(args, parse(r#"{"repo":"o/r","pr":12,"decisionId":3,"findingId":8,"verdict":"dismiss","verification":"confirmed","rationale":"reason"}"#));
+    let args = code_review_decision_args(pull, 3, None, "fix", None, "");
+    assert_eq!(args, parse(r#"{"repo":"o/r","pr":12,"decisionId":3,"verdict":"fix","verification":null,"rationale":null}"#));
+}
+
+#[test]
 fn a_finding_counts_as_a_security_one_only_when_the_server_marked_it() {
     let j = parse(r#"[{"id":1,"security":true,"type":"correctness"},{"id":2,"security":false,"type":"security"},{"id":3}]"#);
     // The server's mark decides, not the free-text type.

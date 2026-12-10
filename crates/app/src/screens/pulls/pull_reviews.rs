@@ -2,8 +2,9 @@
 //! its keys and back.
 
 use super::internal::*;
+use super::pull_review_decisions::review_decisions_load;
 use super::pull_review_outcome::review_outcome_take;
-use super::pull_review_writes::{review_approvals_reset, reviews_writing};
+use super::pull_review_writes::{review_approvals_load, review_approvals_reset, reviews_writing};
 use crate::doc::Doc;
 use crate::pane::Pane;
 use crate::screens::{Cx, Screen};
@@ -133,7 +134,12 @@ fn done(s: &mut PullScreen, cx: &Cx, req: Request) {
 
 /// Reads the reviews, again on `refresh` (C `screen_pulls_reviews_load`).
 pub(crate) fn reviews_load(s: &mut PullScreen, cx: &Cx, refresh: bool) {
-    if !reviews_sync(s) {
+    let supported = reviews_sync(s);
+    if s.reviews.visible && s.tab == PR_TAB_CODE_REVIEWS && !reviews_writing(&s.reviews) {
+        review_approvals_load(s, cx, refresh);
+        review_decisions_load(s, cx, refresh);
+    }
+    if !supported {
         return;
     }
     let now = review_time(s);
@@ -183,6 +189,8 @@ pub(crate) fn reviews_visible(s: &mut PullScreen, cx: &Cx, shown: bool) {
     s.reviews.visible = shown;
     if !shown {
         s.reviews.req = None;
+        s.reviews.req_approvals = None;
+        s.reviews.req_decisions = None;
         return;
     }
     reviews_load(s, cx, false);

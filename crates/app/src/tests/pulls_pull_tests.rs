@@ -351,6 +351,152 @@ fn pull_tabs_keep_destinations_and_summary() {
     cleanup(t);
 }
 
+#[test]
+fn pull_check_details_and_commit_pages_follow_their_routes() {
+    let base_routes = [
+        route("GET", "/pulls/{number}", "read"),
+        route("GET", "/pulls/{number}/checks", "read"),
+        route("GET", "/pulls/{number}/commits", "read"),
+    ];
+    let mut f = ScreenFixture::new(base_routes.to_vec());
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let seen = requests.clone();
+    f.wrap_transport(move |_, request| {
+        assert_eq!(request.method, "GET");
+        let (path, query) = request.url.split_once('?').unwrap();
+        seen.lock().unwrap().push((path.to_string(), query.to_string()));
+        let body = match path {
+            "https://example.com/api/v1/pulls/12" => r#"{"pr":{
+                "title":"Fixture PR","body":"Body stays available","state":"open","headSha":"first-head"
+            }}"#,
+            "https://example.com/api/v1/pulls/12/checks" => r#"{"checks":[
+                {"name":"Windows CI","status":"completed","conclusion":"failure","failed":true,"url":"https://example.com/ci",
+                 "startedAt":"2026-12-10T10:00:00Z","completedAt":"2026-12-10T10:01:30Z"},
+                {"name":"Lint","status":"in_progress","failed":false}
+            ]}"#,
+            "https://example.com/api/v1/pulls/12/commits" if query.split('&').any(|p| p == "page=1") => r#"{
+                "pr":{"headSha":"first-head","baseSha":"first-base"},"nextPage":2,
+                "commits":[{"sha":"abcdef123","message":"First commit","author":"ada"}]
+            }"#,
+            "https://example.com/api/v1/pulls/12/commits" => r#"{"commits":[{"sha":"def012345","message":"Later commit","author":"lin"}],"nextPage":null}"#,
+            _ => panic!("unexpected request {}", request.url),
+        };
+        Ok(TransportResponse { status: 200, content_type: Some("application/json".into()), body: body.as_bytes().to_vec(), ..Default::default() })
+    });
+    let s = crate::screens::pulls::pull_detail_new(&project(), 12, None, None);
+    f.mount(&s);
+    refresh(&s);
+    f.pump(3);
+    for value in ["Windows CI", "failure · 1m 30s", "Lint", "in progress", "First commit", "ada"] {
+        assert!(layout_contains(&s, value), "{value}");
+    }
+    let doc = draw_at(&s, 800);
+    assert!(doc.items.iter().enumerate().any(|(i, item)| {
+        item.action == crate::doc::ACTION_OPEN_LINK
+            && doc.link_at(i, item.rc.left + 1, item.rc.top + 1).as_deref() == Some("https://example.com/ci")
+    }));
+    crate::testing::click(&s, "More commits");
+    f.pump(1);
+    assert!(layout_contains(&s, "First commit") && layout_contains(&s, "Later commit"));
+    assert!(!layout_has_action(&s, ACT_MORE_COMMITS));
+    {
+        let requests = requests.lock().unwrap();
+        for (path, query) in requests.iter().filter(|(path, _)| path.ends_with("/checks") || path.ends_with("/commits")) {
+            assert!(query.split('&').any(|p| p == "headSha=first-head"), "{path}");
+        }
+        let (path, query) = requests.last().unwrap();
+        assert_eq!(path, "https://example.com/api/v1/pulls/12/commits");
+        let mut args: Vec<_> = query.split('&').collect();
+        args.sort_unstable();
+        assert_eq!(args, ["baseSha=first-base", "headSha=first-head", "page=2", "repo=o%2Fr"]);
+    }
+    with_store(|st| st.routes = base_routes[..1].to_vec());
+    assert!(!layout_contains(&s, "Windows CI"));
+    assert!(crate::testing::find(&draw_at(&s, 800), "Commits").is_none());
+    assert!(layout_contains(&s, "Body stays available"));
+    refresh(&s);
+    f.pump(1);
+    assert_eq!(requests.lock().unwrap().len(), 5);
+    s.destroy();
+}
+
+#[test]
+fn failed_check_details_leave_the_body_and_commits_available() {
+    let mut f = ScreenFixture::new(vec![
+        route("GET", "/pulls/{number}", "read"),
+        route("GET", "/pulls/{number}/checks", "read"),
+        route("GET", "/pulls/{number}/commits", "read"),
+    ]);
+    f.wrap_transport(|_, request| {
+        let (status, body) = if request.url.contains("/checks?") {
+            (502, r#"{"error":"GitHub checks unavailable"}"#)
+        } else if request.url.contains("/commits?") && request.url.contains("page=2") {
+            (409, r#"{"error":"Pull request changed"}"#)
+        } else if request.url.contains("/commits?") {
+            (200, r#"{"commits":[{"sha":"abc","message":"Commit is available"}],"nextPage":2}"#)
+        } else {
+            (200, r#"{"pr":{"body":"Description is available"}}"#)
+        };
+        Ok(TransportResponse { status, content_type: Some("application/json".into()), body: body.as_bytes().to_vec(), ..Default::default() })
+    });
+    let s = crate::screens::pulls::pull_detail_new(&project(), 12, None, None);
+    f.mount(&s);
+    refresh(&s);
+    f.pump(3);
+    for value in ["GitHub checks unavailable", "Commit is available", "Description is available"] {
+        assert!(layout_contains(&s, value));
+    }
+    crate::testing::click(&s, "More commits");
+    f.pump(1);
+    assert!(layout_contains(&s, "Pull request changed"));
+    assert!(layout_contains(&s, "Commit is available"));
+    s.destroy();
+}
+
+#[test]
+fn pull_poll_refreshes_check_rows_on_the_same_head() {
+    let mut f = ScreenFixture::new(vec![
+        route("GET", "/pulls/{number}", "read"),
+        route("GET", "/pulls/{number}/checks", "read"),
+    ]);
+    let checks = Arc::new(AtomicUsize::new(0));
+    let calls = checks.clone();
+    f.wrap_transport(move |transport, req| {
+        assert_eq!(req.method, "GET");
+        let body = if req.url.contains("/pulls/12/checks?") {
+            assert!(req.url.contains("headSha=same-head"));
+            if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                r#"{"checks":[{"name":"Lint","status":"in_progress"}]}"#
+            } else {
+                transport.entered.set();
+                assert!(transport.resume.wait(5000));
+                r#"{"checks":[{"name":"Lint","status":"completed","conclusion":"failure","failed":true}]}"#
+            }
+        } else {
+            assert!(req.url.contains("/pulls/12?"));
+            r#"{"pr":{"title":"Fixture PR","headSha":"same-head","baseRef":"main"}}"#
+        };
+        Ok(TransportResponse { status: 200, content_type: Some("application/json".into()), body: body.as_bytes().to_vec(), ..Default::default() })
+    });
+    let s = crate::screens::pulls::pull_detail_new(&project(), 12, None, None);
+    let pane = f.mount(&s);
+    pane.set_root(Some(s.clone()));
+    timer(&s, TIMER_POLL);
+    f.pump(2);
+    assert!(layout_contains(&s, "Lint") && layout_contains(&s, "in progress"));
+
+    timer(&s, TIMER_POLL);
+    f.pump(1);
+    assert!(f.entered().wait(5000));
+    assert!(layout_contains(&s, "Lint") && layout_contains(&s, "in progress"));
+    f.resume().set();
+    f.pump(1);
+    assert!(layout_contains(&s, "Lint") && layout_contains(&s, "failure"));
+    assert!(!layout_contains(&s, "in progress"));
+    assert_eq!(n(&checks), 2);
+    pane.set_root(None);
+}
+
 /// The parts of the screen this module owns, without the header, sidebar and tab layouts of the other modules: the
 /// Sessions and Run tabs and the retired tab ids, driven by action rather than by the tab row.
 #[test]
@@ -424,7 +570,7 @@ mod pullview {
     }
 
     #[test]
-    fn sidebar_checks_are_counts_only() {
+    fn sidebar_checks_keep_counts_without_the_details_route() {
         let _f = ScreenFixture::new(routes(&[("GET", "/pulls/{pr}")]));
         let doc = lay(
             |s| {
