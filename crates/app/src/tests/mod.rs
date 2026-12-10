@@ -25,6 +25,7 @@ mod mail_reply_tests;
 mod mail_tests;
 mod mail_wake_tests;
 mod mcp_settings_tests;
+mod memories_tests;
 mod panel_tests;
 mod pictures_tests;
 mod pull_review_approvals_tests;

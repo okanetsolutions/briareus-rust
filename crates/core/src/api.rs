@@ -824,6 +824,7 @@ const fn r_filter(name: &'static str, method: &'static str, path: &'static str, 
 /// server's, with each parameter named after the argument that fills it. A route without a `{}` sends every argument
 /// in the query (GET, DELETE) or the body (the rest).
 pub static ROUTES: &[ApiRoute] = &[
+    r("revoke_token", "DELETE", "token"),
     r("ci_stats", "GET", "stats/ci"),
     r("ci_runs", "GET", "ci/runs"),
     r("attention", "GET", "attention"), // what waits on this token's person; Status keeps the pull request items (pull_attention)
@@ -993,6 +994,14 @@ pub static ROUTES: &[ApiRoute] = &[
     r("me_home_assistant", "GET", "me/home-assistant"),
     r("set_me_home_assistant", "PUT", "me/home-assistant"),
     r("delete_me_home_assistant", "DELETE", "me/home-assistant"),
+    // Memories
+    r("memories", "GET", "memories"),
+    r("create_memory", "POST", "memories"),
+    r("update_memory", "PUT", "memories/{id}"),
+    r("delete_memory", "DELETE", "memories/{id}"),
+    r("memory_policy", "POST", "memories/{id}/policy"),
+    r("merge_memories", "POST", "memories/merge"),
+    r("memories_health", "GET", "memories/health"),
 ];
 
 /// The table entry for a call name, or `None` for a name this app does not make.

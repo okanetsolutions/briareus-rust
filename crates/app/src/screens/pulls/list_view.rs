@@ -9,7 +9,7 @@ use super::list_loading::{run_active_on, runs_on};
 use crate::canvas::text_width;
 use crate::common::{PullRowControls, card_rows, doc_card_begin, doc_card_end, doc_pull_row, doc_row_separator};
 use crate::doc::{ButtonSpec, ButtonStyle, Doc, Paint};
-use crate::project::{ProjectTab, board, db, files, forge, run, sftp, ssh};
+use crate::project::{ProjectTab, board, db, files, forge, memories, run, sftp, ssh};
 use crate::screens::Cx;
 use crate::store;
 use crate::theme::{DT_END_ELLIPSIS, DT_LEFT, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, FontId, Icon, px, tab_width, theme};
@@ -33,6 +33,10 @@ fn doc_tabs(doc: &mut Doc, w: i32, tabs: Vec<TabSpec>, active: i32) {
     let (mut x, h) = (0, px(44));
     for tab in tabs {
         let tw = tab_width(Some(tab.icon), tab.label, tab.count.as_deref());
+        if x > 0 && x + tw > w {
+            x = 0;
+            doc.y += h;
+        }
         let rc = RECT { left: x, top: doc.y, right: x + tw, bottom: doc.y + h };
         let on = tab.id == active;
         let (icon, label, count) = (tab.icon, tab.label, tab.count);
@@ -181,6 +185,11 @@ pub(crate) fn pulls_layout(s: &mut PullsScreen, cx: &Cx, doc: &mut Doc) {
     if forge::offered() {
         tabs.push(tab(TAB_FORGE, Icon::Glyph('\u{E7B8}'), "Forge", None, ""));
     }
+    if memories::offered() {
+        tabs.push(tab(TAB_MEMORIES, Icon::Glyph('\u{E70B}'), "Memories", None, "Memories"));
+    } else if s.tab == TAB_MEMORIES {
+        s.tab = TAB_PULLS;
+    }
     doc_tabs(doc, w, tabs, s.tab);
     doc.space(px(16));
     match s.tab {
@@ -193,6 +202,12 @@ pub(crate) fn pulls_layout(s: &mut PullsScreen, cx: &Cx, doc: &mut Doc) {
         TAB_FILES => {
             if let Some(f) = s.files.as_mut() {
                 ProjectTab::layout(f, cx, doc, w);
+            }
+            return;
+        }
+        TAB_MEMORIES => {
+            if let Some(m) = s.memories.as_mut() {
+                ProjectTab::layout(m, cx, doc, w);
             }
             return;
         }

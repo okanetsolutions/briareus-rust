@@ -4,17 +4,19 @@
 use crate::pane::Pane;
 use crate::screens::ScreenRef;
 use crate::screens::projects::{
-    self, ACT_BACK, ACT_BOARD, ACT_FOLD_SESSION, ACT_OPEN_PROJECT, ACT_OPEN_SESSION, ACT_PICK, SessionsScreen,
+    self, ACT_BACK, ACT_BOARD, ACT_FOLD_SESSION, ACT_OPEN_PROJECT, ACT_OPEN_SESSION, ACT_PICK, ACT_SIGN_OUT, SessionsScreen,
 };
-use crate::store::with_store;
-use crate::testing::{self, ScreenFixture};
+use crate::store::{self, with_store};
+use crate::testing::{self, FIXTURE_TOKEN, ScreenFixture};
 use briareus_core::api::TransportResponse;
 use briareus_core::cache::DiskCache;
+use briareus_core::credentials::{credentials_read, credentials_remove, credentials_save};
 use briareus_core::json::Json;
 use briareus_core::models::{Project, Route};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
+use windows::Win32::UI::WindowsAndMessaging::IDOK;
 
 const ROWS: &str = r#"{"sessions":[{"id":"a","repo":"o/one","status":"idle","title":"First"},{"id":"b","repo":"o/two","status":"running","title":"Second"},{"id":"c","repo":"other/repo","status":"closed"}]}"#;
 const PROJECT_ROWS: &str = r#"{"projects":[{"repo":"o/one"},{"repo":"o/two"}]}"#;
@@ -120,6 +122,120 @@ fn one() -> Project {
 
 fn sessions_of<R>(s: &ScreenRef, f: impl FnOnce(&mut SessionsScreen) -> R) -> R {
     s.with_as(|s: &mut SessionsScreen, _| f(s)).expect("a sessions screen")
+}
+
+struct SignOutCredential(String);
+
+impl SignOutCredential {
+    fn save() -> Self {
+        let origin = testing::unique_origin("projects-sign-out");
+        assert!(credentials_save(FIXTURE_TOKEN, &origin));
+        with_store(|s| s.server = Some(origin.clone()));
+        Self(origin)
+    }
+
+    fn saved(&self) -> bool {
+        credentials_read(&self.0).expect("read the test credential").is_some()
+    }
+}
+
+impl Drop for SignOutCredential {
+    fn drop(&mut self) {
+        credentials_remove(&self.0);
+    }
+}
+
+fn sign_out_fixture() -> ScreenFixture {
+    ScreenFixture::new(vec![Route { method: "DELETE".into(), path: "/token".into(), access: "read".into() }])
+}
+
+#[test]
+fn sign_out_removes_the_credential_while_revocation_is_pending() {
+    let f = sign_out_fixture();
+    f.set_permission("read");
+    f.state().block_write = true;
+    f.state().write_response = Some(r#"{"ok":true}"#.into());
+    let credential = SignOutCredential::save();
+    let s = projects::sessions::new(&one());
+
+    testing::modal_answer(&s, ACT_SIGN_OUT, 0, IDOK.0, None);
+    assert!(!store::connected());
+    assert!(!credential.saved());
+    assert!(f.entered().wait(5000));
+    {
+        let state = f.state();
+        assert_eq!(state.writes, 1);
+        assert_eq!(state.method.as_deref(), Some("DELETE"));
+        assert_eq!(state.url.as_deref(), Some("https://example.com/api/v1/token"));
+    }
+    f.resume().set();
+    f.pump(1);
+
+    assert!(with_store(|s| s.connection_error.is_none()));
+}
+
+#[test]
+fn sign_out_removes_the_credential_and_warns_when_the_request_fails() {
+    let f = sign_out_fixture();
+    f.state().fail_write = true;
+    let credential = SignOutCredential::save();
+    let s = projects::new();
+
+    testing::modal_answer(&s, ACT_SIGN_OUT, 0, IDOK.0, None);
+    assert!(!store::connected());
+    assert!(!credential.saved());
+    f.pump(1);
+
+    assert_eq!(f.writes(), 1);
+    let doc = testing::draw(&crate::screens::pairing::new());
+    assert!(doc.items.iter().any(|item| item.text.as_deref().is_some_and(|text| text.contains("may still be valid"))));
+}
+
+#[test]
+fn sign_out_removes_the_credential_without_warning_when_the_token_is_unauthorized() {
+    let f = sign_out_fixture();
+    f.state().write_status = 401;
+    let credential = SignOutCredential::save();
+    let s = projects::new();
+
+    testing::modal_answer(&s, ACT_SIGN_OUT, 0, IDOK.0, None);
+    f.pump(1);
+
+    assert_eq!(f.writes(), 1);
+    assert!(!store::connected());
+    assert!(!credential.saved());
+    assert!(with_store(|s| s.connection_error.is_none()));
+}
+
+#[test]
+fn sign_out_keeps_the_credential_removed_if_the_app_shuts_down_while_revocation_is_pending() {
+    let f = sign_out_fixture();
+    f.state().block_write = true;
+    let credential = SignOutCredential::save();
+    let s = projects::new();
+
+    testing::modal_answer(&s, ACT_SIGN_OUT, 0, IDOK.0, None);
+    assert!(f.entered().wait(5000));
+    store::store_shutdown();
+    assert!(!credential.saved());
+
+    f.resume().set();
+    f.pump(1);
+}
+
+#[test]
+fn sign_out_removes_the_credential_locally_if_the_route_is_missing() {
+    let f = ScreenFixture::new(Vec::new());
+    let credential = SignOutCredential::save();
+    let s = projects::new();
+
+    testing::modal_answer(&s, ACT_SIGN_OUT, 0, IDOK.0, None);
+    f.pump(0);
+
+    assert_eq!(f.reads() + f.writes(), 0);
+    assert!(!store::connected());
+    assert!(!credential.saved());
+    assert!(with_store(|s| s.connection_error.is_none()));
 }
 
 #[test]

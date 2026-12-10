@@ -420,15 +420,32 @@ pub fn connect(server: &str, token: &str) {
     };
     start_pairing(PairJob { client, address, token, saved: None });
 }
+/// Starts server-side revocation before sign-out drops the client.
+pub(crate) fn revoke_token() {
+    call_background("revoke_token", Json::Null, 0, |req| {
+        if !req.ok
+            && !req.error.as_ref().is_some_and(ApiError::unauthorized)
+            && with_store(|s| s.client.is_none() && s.connection_error.is_none())
+        {
+            set_error(Some(
+                "You signed out of this computer. The device token may still be valid on the server. Ask your server admin to revoke it.",
+            ));
+            notify();
+        }
+    }).detach();
+}
+
 /// Removes local credentials and saved conversations only.
-pub fn forget() {
+pub fn forget(notice: Option<&str>) {
     let server = with_store(|s| s.server.clone().unwrap_or_default());
     if let Some(address) = ServerAddress::parse(&server) {
         credentials_remove(&address.origin);
     }
     drop_client();
-    set_error(None);
+    set_error(notice);
     cache_remove_all();
+    // Tests clear their own credentials without changing the Windows user's saved server.
+    #[cfg(not(test))]
     credentials::settings_remove_origin();
     with_store(|s| s.server = Some(String::new()));
     notify();

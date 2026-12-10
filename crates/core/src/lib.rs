@@ -22,6 +22,7 @@ pub mod mail_reply;
 pub mod mail_wake;
 pub mod markdown;
 pub mod mcp;
+pub mod memories;
 pub mod models;
 pub mod personal_connections;
 pub mod provider_settings;
