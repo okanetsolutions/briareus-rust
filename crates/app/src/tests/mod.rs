@@ -17,6 +17,7 @@ mod home_assistant_tests;
 mod image_cache_tests;
 mod leave_tests;
 mod github_settings_tests;
+mod personal_connections_tests;
 mod mail_consent_tests;
 mod mail_delete_tests;
 mod mail_inbox_tests;

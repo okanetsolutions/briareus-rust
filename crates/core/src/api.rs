@@ -683,9 +683,22 @@ impl ApiClient {
                 ApiError::http(400, "Invalid saved prompt title or body (limits: 120 and 20000 UTF-16 units).")
             })?;
         }
-        let result = self.call_route(name, route, &mut rest, timeout_ms);
+        let mut result = self.call_route(name, route, &mut rest, timeout_ms);
         if scrub {
             ssh_secrets_scrub(&mut rest);
+        }
+        if matches!(name, "set_me_github" | "set_me_home_assistant") && let Some(Json::String(token)) = rest.get_mut("token") {
+            // A refusal can come from an upstream service. Keep the submitted token out of its displayed diagnostics.
+            if let Err(error) = &mut result && !token.is_empty() {
+                for text in [&mut error.message, &mut error.code].into_iter().flatten() {
+                    if text.contains(token.as_str()) {
+                        let redacted = text.replace(token.as_str(), "[redacted]");
+                        wipe_string(text);
+                        *text = redacted;
+                    }
+                }
+            }
+            wipe_string(token);
         }
         result
     }
@@ -974,6 +987,12 @@ pub static ROUTES: &[ApiRoute] = &[
     r("set_forge_deploy_script", "PUT", "forge/accounts/{account}/servers/{server}/sites/{site}/deployment-script"),
     r("forge_env", "GET", "forge/accounts/{account}/servers/{server}/sites/{site}/env"),
     r("set_forge_env", "PUT", "forge/accounts/{account}/servers/{server}/sites/{site}/env"),
+    r("me_github", "GET", "me/github"),
+    r("set_me_github", "PUT", "me/github"),
+    r("delete_me_github", "DELETE", "me/github"),
+    r("me_home_assistant", "GET", "me/home-assistant"),
+    r("set_me_home_assistant", "PUT", "me/home-assistant"),
+    r("delete_me_home_assistant", "DELETE", "me/home-assistant"),
 ];
 
 /// The table entry for a call name, or `None` for a name this app does not make.
