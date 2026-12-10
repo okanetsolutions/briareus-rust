@@ -4,10 +4,10 @@ use crate::screens::settings::{self, slack as settings_slack};
 use crate::screens::{ScreenRef, projects, slack_inbox};
 use crate::store;
 use crate::testing::{self, Event, FixtureTransport, ScreenFixture};
-use briareus_core::api::{TransportRequest, TransportResponse};
+use briareus_core::api::{ApiError, TransportRequest, TransportResponse};
 use briareus_core::json::Json;
 use briareus_core::models::Route;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -338,6 +338,7 @@ fn sidebar_offers_slack_inbox_and_findings_independently() {
 #[derive(Default)]
 struct StubSlackStream {
     packets: Vec<(&'static str, &'static [u8])>,
+    error: Option<ApiError>,
     entered: Event,
     emit: Event,
     emitted: Event,
@@ -345,7 +346,7 @@ struct StubSlackStream {
 }
 
 impl slack_inbox::InboxStream for StubSlackStream {
-    fn read(&self, emit: &mut dyn FnMut(&str, &[u8])) {
+    fn read(&self, emit: &mut dyn FnMut(&str, &[u8])) -> Result<(), ApiError> {
         self.entered.set();
         self.emit.wait(10_000);
         for &(name, data) in &self.packets {
@@ -353,6 +354,7 @@ impl slack_inbox::InboxStream for StubSlackStream {
         }
         self.emitted.set();
         self.end.wait(10_000);
+        self.error.clone().map_or(Ok(()), Err)
     }
 
     fn cancel(&self) {
@@ -386,7 +388,7 @@ fn end_stream(stub: &StubSlackStream, screen: &ScreenRef) {
 }
 
 #[test]
-fn slack_refresh_and_the_next_poll_reopen_a_terminated_stream_for_the_same_workspace() {
+fn slack_refresh_and_the_next_poll_reopen_a_cleanly_ended_stream_for_the_same_workspace() {
     let mut f = stream_fixture();
     let streams = [Arc::new(StubSlackStream::default()), Arc::new(StubSlackStream::default()), Arc::new(StubSlackStream::default())];
     let open_stubs = streams.clone();
@@ -414,6 +416,59 @@ fn slack_refresh_and_the_next_poll_reopen_a_terminated_stream_for_the_same_works
 
     s.destroy();
     assert!(streams[2].end.is_set());
+}
+
+#[test]
+fn slack_stream_conflict_shows_the_error_and_waits_for_refresh() {
+    let mut f = stream_fixture();
+    let reason = "Set the Slack signing secret and enable Event Subscriptions first";
+    let refused = Arc::new(StubSlackStream { error: Some(ApiError::http(409, reason)), ..Default::default() });
+    let reopened = Arc::new(StubSlackStream::default());
+    let (first, next) = (refused.clone(), reopened.clone());
+    let opens = Rc::new(Cell::new(0));
+    let count = opens.clone();
+    let s = slack_inbox::new_with_stream(move |_, _| {
+        count.set(count.get() + 1);
+        if count.get() == 1 { first.clone() } else { next.clone() }
+    });
+    mount_inbox(&mut f, &s);
+    end_stream(&refused, &s);
+
+    events_tick(&s);
+    events_tick(&s);
+    assert_eq!(opens.get(), 1);
+    assert!(store::connected());
+    let doc = testing::draw(&s);
+    assert!(doc.items.iter().any(|item| item.text.as_deref().is_some_and(|text| text.contains(reason))));
+
+    testing::click(&s, "Refresh Slack");
+    f.pump(3);
+    assert_eq!(opens.get(), 2);
+    assert!(reopened.entered.wait(10_000));
+    s.destroy();
+}
+
+#[test]
+fn slack_stream_unauthorized_disconnects_the_revoked_device_without_reopening() {
+    let mut f = stream_fixture();
+    let refused = Arc::new(StubSlackStream { error: Some(ApiError::http(401, "Unauthorized")), ..Default::default() });
+    let stub = refused.clone();
+    let opens = Rc::new(Cell::new(0));
+    let count = opens.clone();
+    let s = slack_inbox::new_with_stream(move |_, _| {
+        count.set(count.get() + 1);
+        stub.clone()
+    });
+    mount_inbox(&mut f, &s);
+    assert!(store::connected());
+    end_stream(&refused, &s);
+
+    events_tick(&s);
+    assert!(!store::connected());
+    assert!(store::with_store(|state| !state.has_device));
+    events_tick(&s);
+    assert_eq!(opens.get(), 1);
+    s.destroy();
 }
 
 #[test]

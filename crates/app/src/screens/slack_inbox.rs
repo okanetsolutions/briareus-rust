@@ -35,13 +35,13 @@ enum HistoryLoad {
 }
 
 pub(crate) trait InboxStream: Send + Sync {
-    fn read(&self, emit: &mut dyn FnMut(&str, &[u8]));
+    fn read(&self, emit: &mut dyn FnMut(&str, &[u8])) -> Result<(), ApiError>;
     fn cancel(&self);
 }
 
 impl InboxStream for StoreStream {
-    fn read(&self, emit: &mut dyn FnMut(&str, &[u8])) {
-        let _ = StoreStream::read(self, emit);
+    fn read(&self, emit: &mut dyn FnMut(&str, &[u8])) -> Result<(), ApiError> {
+        StoreStream::read(self, emit)
     }
     fn cancel(&self) {
         StoreStream::cancel(self);
@@ -53,6 +53,7 @@ struct StreamEvents {
     history_changed: bool,
     workspace_changed: bool,
     ended: bool,
+    error: Option<ApiError>,
     updates: Vec<(String, MessageUpdate)>,
 }
 
@@ -118,6 +119,7 @@ struct Inbox {
     write: Slot,
     download: Option<Arc<ApiStreamCancel>>,
     stream: Option<Follow>,
+    stream_failed: bool,
     #[cfg(test)]
     open_stream: Option<StreamOpener>,
     error: Option<String>,
@@ -491,6 +493,7 @@ impl Inbox {
             return;
         }
         self.cancel_stream();
+        self.stream_failed = false;
         // SAFETY: this pane owns the timer. It keeps ticking between connections until stop_stream kills it.
         unsafe { SetTimer(Some(hwnd), EVENTS_TIMER, 500, None) };
         let Some(stream) = self.open_events() else { return };
@@ -498,7 +501,7 @@ impl Inbox {
         let worker = stream.clone();
         let pending = events.clone();
         if store::async_try_run(move || {
-            worker.read(&mut |event, data| match event {
+            let result = worker.read(&mut |event, data| match event {
                 "ready" | "message" | "message.changed" | "message.deleted" => {
                     let update = if matches!(event, "message.changed" | "message.deleted") {
                         MessageUpdate::parse(event, data)
@@ -512,7 +515,9 @@ impl Inbox {
                 "workspace.changed" | "workspace.removed" => pending.lock().unwrap().workspace_changed = true,
                 _ => {}
             });
-            pending.lock().unwrap().ended = true;
+            let mut events = pending.lock().unwrap();
+            events.ended = true;
+            events.error = result.err();
         }, |_| {}) {
             self.stream = Some(Follow { stream, events });
         }
@@ -555,7 +560,7 @@ impl Screen for Inbox {
     }
 
     fn timer(&mut self, cx: &Cx, id: usize) {
-        if id != EVENTS_TIMER {
+        if id != EVENTS_TIMER || self.stream_failed {
             return;
         }
         if self.workspace == 0 || !self.current() || !store::supports("slack_events") {
@@ -570,6 +575,17 @@ impl Screen for Inbox {
             return;
         };
         let events = std::mem::take(&mut *follow.events.lock().unwrap());
+        if let Some(error) = events.error {
+            self.stop_stream(cx);
+            self.stream_failed = true;
+            if error.unauthorized() {
+                store::invalidate_credentials(&error);
+            } else {
+                self.error = Some(error.description());
+            }
+            cx.relayout();
+            return;
+        }
         if events.ended {
             self.cancel_stream();
         }
