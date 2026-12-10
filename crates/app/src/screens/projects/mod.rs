@@ -26,6 +26,7 @@ use crate::common::Poller;
 use crate::doc::Doc;
 use crate::pane::Pane;
 use crate::session_cache;
+use crate::session_feed::SessionFeed;
 use crate::sidebar_footer_controls::FooterRects;
 use crate::ssh_approvals;
 use crate::store::{self, Request, Slot};
@@ -50,6 +51,8 @@ pub struct ProjectsScreen {
     req: Slot,
     req_sessions: Slot,
     poller: Poller,
+    feed: Option<SessionFeed>,
+    reload_counts: bool,
     footer: FooterRects,
 }
 
@@ -118,11 +121,19 @@ impl ProjectsScreen {
             session_cache::save(&self.projects, &items);
         }
         self.count();
-        self.poller.finished(!req.ok, req.error.as_ref().map_or(-1.0, |e| e.retry_after));
+        if self.feed.is_none() {
+            self.poller.finished(!req.ok, req.error.as_ref().map_or(-1.0, |e| e.retry_after));
+        }
         cx.relayout();
     }
 
+    fn load_counts(&mut self, cx: &Cx) {
+        let done = cx.deliver(|s: &mut ProjectsScreen, cx: &Cx, req: Request| s.count_done(cx, req));
+        self.req_sessions = Some(store::call("sessions", Json::object(), 0, done));
+    }
+
     fn done(&mut self, cx: &Cx, req: Request) {
+        let reload_counts = std::mem::take(&mut self.reload_counts);
         if req.ok {
             if let Some(result) = &req.result {
                 self.show(result);
@@ -131,10 +142,11 @@ impl ProjectsScreen {
             cache_store(&projects_json(&self.projects), "projects");
             cx.relayout();
             // Every project's conversations, for the counts and the dots.
-            if store::supports("sessions") {
-                let done = cx.deliver(|s: &mut ProjectsScreen, cx: &Cx, req: Request| s.count_done(cx, req));
-                self.req_sessions = Some(store::call("sessions", Json::object(), 0, done));
-                return;
+            if (self.feed.is_none() || reload_counts) && store::supports("sessions") {
+                self.load_counts(cx);
+                if self.feed.is_none() {
+                    return;
+                }
             }
         } else {
             store::request_error_into(&mut self.error, &req);
@@ -144,14 +156,19 @@ impl ProjectsScreen {
         cx.relayout();
     }
 
-    fn load(&mut self, cx: &Cx) {
+    fn show_saved(&mut self, cx: &Cx) {
         if !self.loaded
             && let Some(saved) = cache_value("projects")
         {
             self.show(&saved);
             cx.relayout();
         }
+    }
+
+    fn load(&mut self, cx: &Cx) {
+        self.show_saved(cx);
         if store::is_pending(&self.req) || store::is_pending(&self.req_sessions) {
+            self.poller.finished(false, -1.0);
             return;
         }
         let done = cx.deliver(|s: &mut ProjectsScreen, cx: &Cx, req: Request| {
@@ -163,7 +180,12 @@ impl ProjectsScreen {
 }
 
 impl Screen for ProjectsScreen {
+    fn flags(&self) -> super::ScreenFlags {
+        super::ScreenFlags { effective_visibility: true, ..Default::default() }
+    }
+
     fn destroy(&mut self, _cx: &Cx) {
+        self.feed = None;
         self.req = None;
         self.req_sessions = None;
         self.poller.stop();
@@ -217,6 +239,20 @@ impl Screen for ProjectsScreen {
     }
 
     fn timer(&mut self, cx: &Cx, id: usize) {
+        if let Some(feed) = self.feed.as_ref().filter(|feed| feed.timer == id) {
+            if self.loaded && !store::is_pending(&self.req) && !store::is_pending(&self.req_sessions) {
+                let batch = feed.drain();
+                if batch.end.is_some() {
+                    self.feed = None;
+                    if let Some(pane) = cx.pane() {
+                        self.poller.start(&pane, TIMER_POLL, 30000);
+                    }
+                } else if (batch.opened || batch.sessions_changed(None)) && store::supports("sessions") {
+                    self.load_counts(cx);
+                }
+            }
+            return;
+        }
         if self.poller.fired(id) {
             self.load(cx);
         }
@@ -258,11 +294,14 @@ impl Screen for ProjectsScreen {
             self.footer.hide();
         }
         if shown {
+            self.show_saved(cx);
             self.count();
+            self.feed = SessionFeed::start(cx, "events", Json::object());
             if let Some(pane) = cx.pane() {
                 self.poller.start(&pane, TIMER_POLL, 30000);
             }
         } else {
+            self.feed = None;
             self.poller.stop();
             self.req = None;
             self.req_sessions = None;
@@ -286,12 +325,24 @@ impl Screen for ProjectsScreen {
     fn refresh(&mut self, cx: &Cx) {
         self.req = None;
         self.req_sessions = None;
+        self.reload_counts = true;
         self.load(cx);
     }
 
     fn activated(&mut self, cx: &Cx, active: bool) {
-        if active {
-            self.visible(cx, true);
+        if active && self.poller.running && let Some(pane) = cx.pane() {
+            self.poller.start(&pane, TIMER_POLL, 30000);
+        }
+    }
+
+    fn connection_changed(&mut self, cx: &Cx, offline: bool) {
+        self.feed = SessionFeed::start(cx, "events", Json::object());
+        if offline {
+            if let Some(pane) = cx.pane() {
+                self.poller.start(&pane, TIMER_POLL, 30000);
+            }
+        } else {
+            self.load(cx);
         }
     }
 }

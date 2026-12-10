@@ -72,17 +72,21 @@ pub struct Poller {
     pub retry_after: f64,
 }
 
-/// Window timer ids for pollers: above the screens' own timer ids and the pane's (0x7F01).
-static NEXT_POLL_TIMER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0x1_0000);
+/// Window timer ids for pollers and feeds, above the screens' own ids and the pane's (0x7F01).
+static NEXT_WINDOW_TIMER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0x1_0000);
+
+pub(crate) fn next_timer_id() -> usize {
+    NEXT_WINDOW_TIMER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
 
 impl Poller {
     fn hwnd(&self) -> Option<windows::Win32::Foundation::HWND> {
         self.pane.as_ref().and_then(WeakPane::upgrade).map(|p| p.hwnd())
     }
-    /// Starts polling every `base_ms`: the first read comes at once (C `poller_start`).
+    /// Starts polling every `base_ms`; while online the first read comes at once (C `poller_start`).
     pub fn start(&mut self, pane: &Pane, timer_id: usize, base_ms: i32) {
         if self.window_timer == 0 {
-            self.window_timer = NEXT_POLL_TIMER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.window_timer = next_timer_id();
         }
         crate::trace!(
             "poll start timer {timer_id} ({:#x}) on {:?} every {base_ms} ms (top {:?})",
@@ -103,7 +107,8 @@ impl Poller {
         self.base_ms = base_ms;
         self.running = true;
         // SAFETY: a timer on the pane's own window; it is killed in `stop`, and the window ignores it once destroyed.
-        unsafe { SetTimer(Some(pane.hwnd()), self.window_timer, 1, None) };
+        let delay = if store::offline() { store::poll_delay_ms(base_ms, self.failures, self.retry_after) as u32 } else { 1 };
+        unsafe { SetTimer(Some(pane.hwnd()), self.window_timer, delay, None) };
     }
     pub fn stop(&mut self) {
         crate::trace!("poll stop timer {} ({:#x}, running={})", self.timer_id, self.window_timer, self.running);

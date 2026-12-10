@@ -390,6 +390,7 @@ const ROUTE_TABLE: &[Expected] = &[
     Expected { name: "review", method: "POST", path: "sessions", set: Some("review"), filter: None, list: None },
     Expected { name: "qa", method: "POST", path: "sessions", set: Some("qa"), filter: None, list: None },
     x("session", "GET", "sessions/{sessionId}"),
+    x("session_events", "GET", "sessions/{sessionId}/events"),
     x("rename", "PATCH", "sessions/{sessionId}"),
     x("delete", "DELETE", "sessions/{sessionId}"),
     x("message", "POST", "sessions/{sessionId}/messages"),
@@ -1418,14 +1419,13 @@ fn browser_stream_route_and_cancellation() {
     let cancel = ApiStreamCancel::new();
     cancel.cancel();
     let args = parse("{\"sessionId\":\"s1\"}");
-    assert_eq!(c.stream("browser_stream", &args, &cancel, &mut emit).unwrap_err().kind, ApiErrorKind::Cancelled);
+    assert_eq!(c.stream("browser_stream", &args, &cancel, &mut || {}, &mut emit).unwrap_err().kind, ApiErrorKind::Cancelled);
     assert_eq!(calls(&stub), 0);
     let cancel = ApiStreamCancel::new();
-    assert_eq!(c.stream("browser_stream", &Json::Null, &cancel, &mut emit).unwrap_err().status, 400);
-    assert_eq!(c.stream("browser_on", &args, &cancel, &mut emit).unwrap_err().status, 400);
-    assert_eq!(c.stream("unknown_stream", &args, &cancel, &mut emit).unwrap_err().status, 400);
+    assert_eq!(c.stream("browser_stream", &Json::Null, &cancel, &mut || {}, &mut emit).unwrap_err().status, 400);
+    assert_eq!(c.stream("browser_on", &args, &cancel, &mut || {}, &mut emit).unwrap_err().status, 400);
+    assert_eq!(c.stream("unknown_stream", &args, &cancel, &mut || {}, &mut emit).unwrap_err().status, 400);
     assert_eq!(calls(&stub), 0);
-    // A stream that reaches the network always goes over WinHTTP, so it is not exercised offline.
 }
 
 

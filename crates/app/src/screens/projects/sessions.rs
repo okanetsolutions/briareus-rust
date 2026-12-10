@@ -9,7 +9,8 @@ use crate::app;
 use crate::canvas::Canvas;
 use crate::common::Poller;
 use crate::doc::Doc;
-use crate::screens::{Cx, Screen, ScreenRef};
+use crate::screens::{Cx, Screen, ScreenFlags, ScreenRef};
+use crate::session_feed::SessionFeed;
 use crate::sidebar_footer_controls::FooterRects;
 use crate::store::{self, Request, Slot};
 use crate::theme::{DT_LEFT, DT_WORDBREAK, FontId, px, theme};
@@ -30,6 +31,7 @@ pub struct SessionsScreen {
     pub(crate) req: Slot,
     pub(crate) req_bulk: Slot,
     pub(crate) poller: Poller,
+    pub(crate) feed: Option<SessionFeed>,
     pub(crate) footer: FooterRects,
     pub select_mode: bool,
     pub picked: Vec<String>,
@@ -128,8 +130,7 @@ impl SessionsScreen {
         cx.relayout();
     }
 
-    pub(crate) fn load(&mut self, cx: &Cx) {
-        crate::trace!("sessions {} load (loaded={}, pending={})", self.project.repo, self.loaded, store::is_pending(&self.req));
+    fn show_saved(&mut self, cx: &Cx) {
         if !self.loaded
             && let Some(saved) = cache_value(&self.cache_key())
         {
@@ -137,6 +138,11 @@ impl SessionsScreen {
             crate::trace!("sessions {} shown from the cache ({} rows)", self.project.repo, self.sessions.len());
             cx.relayout();
         }
+    }
+
+    pub(crate) fn load(&mut self, cx: &Cx) {
+        crate::trace!("sessions {} load (loaded={}, pending={})", self.project.repo, self.loaded, store::is_pending(&self.req));
+        self.show_saved(cx);
         if store::is_pending(&self.req) {
             return;
         }
@@ -144,6 +150,21 @@ impl SessionsScreen {
         args.set_str("repo", Some(&self.project.repo));
         let done = cx.deliver(|s: &mut SessionsScreen, cx: &Cx, req: Request| s.done(cx, req));
         self.req = Some(store::call("sessions", args, 0, done));
+    }
+
+    fn start_polling(&mut self, cx: &Cx) {
+        if let Some(pane) = cx.pane() {
+            self.poller.start(&pane, TIMER_POLL, 7000);
+        }
+    }
+
+    fn follow(&mut self, cx: &Cx) {
+        self.feed = SessionFeed::start(cx, "events", Json::object());
+        if self.feed.is_some() {
+            self.poller.stop();
+        } else {
+            self.start_polling(cx);
+        }
     }
 
     fn forget_shown(&mut self, cx: &Cx, repo: Option<&str>, id: &str) {
@@ -215,7 +236,12 @@ impl SessionsScreen {
 }
 
 impl Screen for SessionsScreen {
+    fn flags(&self) -> ScreenFlags {
+        ScreenFlags { effective_visibility: true, ..Default::default() }
+    }
+
     fn destroy(&mut self, _cx: &Cx) {
+        self.feed = None;
         self.footer.destroy();
         self.req = None;
         self.req_bulk = None;
@@ -310,6 +336,18 @@ impl Screen for SessionsScreen {
 
     fn timer(&mut self, cx: &Cx, id: usize) {
         crate::trace!("sessions {} timer {id}", self.project.repo);
+        if let Some(feed) = self.feed.as_ref().filter(|feed| feed.timer == id) {
+            if !store::is_pending(&self.req) {
+                let batch = feed.drain();
+                if batch.end.is_some() {
+                    self.feed = None;
+                    self.start_polling(cx);
+                } else if batch.opened || batch.sessions_changed(Some(&self.project.repo)) {
+                    self.load(cx);
+                }
+            }
+            return;
+        }
         if self.poller.fired(id) {
             self.load(cx);
         }
@@ -348,10 +386,10 @@ impl Screen for SessionsScreen {
             self.footer.hide();
         }
         if shown {
-            if let Some(pane) = cx.pane() {
-                self.poller.start(&pane, TIMER_POLL, 7000);
-            }
+            self.show_saved(cx);
+            self.follow(cx);
         } else {
+            self.feed = None;
             self.poller.stop();
             self.req = None;
         }
@@ -388,8 +426,16 @@ impl Screen for SessionsScreen {
     }
 
     fn activated(&mut self, cx: &Cx, active: bool) {
-        if active && let Some(pane) = cx.pane() {
-            self.poller.start(&pane, TIMER_POLL, 7000);
+        if active && self.poller.running {
+            self.start_polling(cx);
+        }
+    }
+
+    fn connection_changed(&mut self, cx: &Cx, offline: bool) {
+        self.feed = None;
+        self.follow(cx);
+        if !offline && self.feed.is_none() {
+            self.load(cx);
         }
     }
 }

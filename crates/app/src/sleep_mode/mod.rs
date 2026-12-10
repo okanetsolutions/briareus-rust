@@ -599,7 +599,11 @@ impl State {
             let _ = GetClientRect(self.main, &mut rc);
         }
         self.fx.push(Fx::Place(self.window, rc.right, rc.bottom));
-        if self.follow.is_none() && now >= self.retry {
+        let offline = store::offline();
+        if offline && let Some(follow) = self.follow.take() {
+            follow.cancel();
+        }
+        if !offline && self.follow.is_none() && now >= self.retry {
             self.follow = (hooks().follow_new)();
             self.stream_since = now;
             if self.follow.is_none() {
@@ -646,7 +650,9 @@ impl State {
             self.sessions = Some(store::call_with("sessions", Json::object(), 15000, options, |r| run(|s| s.sessions_done(&r))));
         }
         sleep_tick(&mut self.wall, now);
-        self.reads(now);
+        if !offline {
+            self.reads(now);
+        }
         if now >= self.replay_at {
             self.replay_at = now + 2400;
             if let Some((i, step)) = sleep_replay_next(&mut self.replay) {

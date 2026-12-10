@@ -1234,12 +1234,12 @@ fn list_deadline_retries(issue: bool) {
     let t = Suite::new();
     set_routes(3);
     let s = t.root(if issue { issue_screen() } else { crate::screens::pulls::new(&project()) });
-    t.wire.cfg().network_fail = true;
+    t.set_list(503, r#"{"error":"Unavailable"}"#, None);
     refresh(&s);
     t.drain(if issue { 3 } else { 2 });
     assert!(header(&s).subtitle.contains("retry after"));
     let (sessions, details) = (t.session_calls(), Wire::count(&t.wire.detail_calls));
-    t.wire.cfg().network_fail = false;
+    t.set_list(200, KEEP_BODY, None);
     // Removing the base timer lets us detect if the list retry resets ancillary polling.
     assert!(kill_timer(&t.pane, poll_timer(&s)));
     // Observe the actual deadline timer, without a base poll or manual refresh.

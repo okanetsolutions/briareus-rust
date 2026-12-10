@@ -86,7 +86,7 @@ impl BrowserScreen {
     }
 
     fn start_feed(&mut self) {
-        if self.feed.is_some() || !self.shown || !self.state.running || !store::supports("browser_stream") {
+        if self.feed.is_some() || !self.shown || !self.state.running || store::offline() || !store::supports("browser_stream") {
             return;
         }
         let Some(view) = self.view else { return };
@@ -388,6 +388,17 @@ impl Screen for BrowserScreen {
             self.send_input(cx, Some(simple_input("reload")));
         }
         self.read_state(cx);
+    }
+
+    fn connection_changed(&mut self, cx: &Cx, offline: bool) {
+        if offline {
+            self.stop_feed(cx);
+            if let Some(pane) = cx.pane() {
+                self.poller.start(&pane, TIMER_POLL, 5000);
+            }
+        } else {
+            self.read_state(cx);
+        }
     }
 
     fn key(&mut self, _cx: &Cx, vk: u32, ctrl: bool, _shift: bool) -> bool {

@@ -50,6 +50,7 @@ mod saved_prompt_tests;
 mod screenshot_tests;
 mod secret_cleanup_tests;
 mod security_tests;
+mod session_feed_tests;
 mod server_resources_tests;
 mod settings_tests;
 mod sftp_picker_tests;
