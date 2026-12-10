@@ -306,7 +306,7 @@ impl ProjectForge {
             doc.text(
                 0,
                 w,
-                "The Forge servers are read with the Forge accounts in Settings, which needs an Admin token. Create one on the web dashboard under Settings \u{2192} Devices and clients and connect with it.",
+                "The Forge servers are read with the Forge accounts in Settings, which needs an Admin token. Ask an admin to issue one on the server with npm run create-token -- --label Desktop --permission admin, then connect with it.",
                 FontId::Footnote,
                 t.muted,
                 DT_WORDBREAK,

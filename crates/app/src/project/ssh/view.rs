@@ -183,7 +183,7 @@ impl ProjectSsh {
         self.term_rc = RECT::default();
         if !offered() {
             let t = theme();
-            doc.text(0, w, "The SSH servers are read from Settings, which needs an Admin token. Create one on the web dashboard under Settings \u{2192} Devices and clients and connect with it.", FontId::Footnote, t.muted, DT_WORDBREAK);
+            doc.text(0, w, "The SSH servers are read from Settings, which needs an Admin token. Ask an admin to issue one on the server with npm run create-token -- --label Desktop --permission admin, then connect with it.", FontId::Footnote, t.muted, DT_WORDBREAK);
             return;
         }
         self.load(cx);
