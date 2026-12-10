@@ -3,15 +3,18 @@
 
 use super::attach_tests::route;
 use crate::doc::{ACTION_TIP, Doc};
-use crate::screens::conversation::{self, ACT_MENU_ITEM, ConversationScreen, MENU_PULL};
-use crate::screens::{HeaderInfo, ScreenRef};
+use crate::screens::conversation::{self, ACT_MENU_ITEM, ConversationScreen, MENU_LINK_PR, MENU_PULL, MENU_QA_LOOP};
+use crate::screens::{HEADER_BUTTONS, HeaderInfo, ScreenRef};
 use crate::store::{self, with_store};
-use crate::testing::{ScreenFixture, draw};
+use crate::testing::{ScreenFixture, action, draw, modal_answer};
 use briareus_core::cache::DiskCache;
 use briareus_core::json::Json;
 use briareus_core::models::Session;
 use std::path::PathBuf;
 use std::sync::Arc;
+use windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
+use windows::Win32::UI::WindowsAndMessaging::{IDCANCEL, IDOK, SetDlgItemTextW};
+use windows::core::{PCWSTR, w};
 
 fn routes() -> Vec<briareus_core::models::Route> {
     vec![route("GET", "/sessions/{sessionId}", "read")]
@@ -157,8 +160,7 @@ fn deleted_review_stops_polling_without_claiming_verdict_and_keeps_pr_navigation
             });
             assert_eq!(f.reads(), 1);
             assert_eq!(f.writes(), 0);
-            let mut info = HeaderInfo::default();
-            screen.with(|s, cx| s.header(cx, &mut info));
+            let info = header(&screen);
             assert_eq!(info.buttons.len(), 1);
             assert_eq!(info.buttons[0].action, ACT_MENU_ITEM + MENU_PULL);
             assert!(info.buttons[0].enabled);
@@ -171,4 +173,125 @@ fn deleted_review_stops_polling_without_claiming_verdict_and_keeps_pr_navigation
         screen.destroy();
         close_saved_responses(&dir);
     }
+}
+
+fn header(screen: &ScreenRef) -> HeaderInfo {
+    let mut info = HeaderInfo::default();
+    screen.with(|s, cx| s.header(cx, &mut info)).expect("the screen is not busy");
+    info
+}
+
+#[test]
+fn qa_loop_posts_the_opposite_state_and_refreshes_the_header() {
+    let mut f = ScreenFixture::new(vec![
+        route("GET", "/sessions/{sessionId}", "read"),
+        route("POST", "/sessions/{sessionId}/qa-loop", "manage"),
+    ]);
+    f.set_permission("manage");
+    let screen = conversation::new(&session(r#"{"id":"s1","status":"idle","qaLoop":null}"#));
+    f.mount(&screen);
+    let toggle = ACT_MENU_ITEM + MENU_QA_LOOP;
+    let button = || header(&screen).buttons.into_iter().find(|b| b.action == toggle).expect("a QA loop control");
+    assert!(button().label.ends_with("Off"));
+    for (writes, on) in [(1, true), (2, false)] {
+        assert!(button().enabled);
+        let old_glyph = button().glyph;
+        let qa_loop = if on { r#"{"running":false}"# } else { "null" };
+        f.state().read_response = Some(format!(r#"{{"session":{{"id":"s1","status":"idle","qaLoop":{qa_loop}}}}}"#));
+        action(&screen, toggle, 0);
+        assert!(!button().enabled);
+        f.pump(2);
+        {
+            let st = f.state();
+            assert_eq!(st.writes, writes);
+            assert_eq!(st.reads, writes);
+            assert_eq!(st.method.as_deref(), Some("POST"));
+            assert_eq!(st.url.as_deref(), Some("https://example.com/api/v1/sessions/s1/qa-loop"));
+            assert_eq!(st.body, Json::parse_str(&format!(r#"{{"on":{on}}}"#)));
+        }
+        assert!(button().label.ends_with(if on { "On" } else { "Off" }));
+        assert_ne!(button().glyph, old_glyph);
+    }
+    screen.destroy();
+}
+
+#[test]
+fn link_pr_posts_a_valid_number_and_refreshes_the_session() {
+    let mut f = ScreenFixture::new(vec![
+        route("GET", "/sessions/{sessionId}", "read"),
+        route("POST", "/sessions/{sessionId}/link-pr", "manage"),
+    ]);
+    f.set_permission("manage");
+    let screen = conversation::new(&session(r#"{"id":"s1","status":"idle"}"#));
+    f.mount(&screen);
+    let link = ACT_MENU_ITEM + MENU_LINK_PR;
+    let offered = || header(&screen).buttons.iter().any(|b| b.action == link && b.enabled);
+    assert!(offered());
+    modal_answer(&screen, link, 0, IDCANCEL.0, None);
+    assert!(offered());
+    assert_eq!(f.writes(), 0);
+    let enter = |input: PCWSTR| {
+        modal_answer(&screen, link, 0, IDOK.0, Some(Box::new(move || {
+            // SAFETY: the hook runs on the text dialog's thread as it receives OK.
+            unsafe { SetDlgItemTextW(GetActiveWindow(), crate::dialogs::ids::IDC_TITLE, input) }.expect("the number is entered");
+        })));
+    };
+    for input in [w!("not a number"), w!("0")] {
+        enter(input);
+        assert!(offered());
+        assert_eq!(f.writes(), 0);
+    }
+    f.state().read_response = Some(r#"{"session":{"id":"s1","status":"idle","prStatus":{"number":42}}}"#.into());
+    enter(w!(" 42 "));
+    assert!(!offered());
+    f.pump(2);
+    {
+        let st = f.state();
+        assert_eq!(st.writes, 1);
+        assert_eq!(st.reads, 1);
+        assert_eq!(st.method.as_deref(), Some("POST"));
+        assert_eq!(st.url.as_deref(), Some("https://example.com/api/v1/sessions/s1/link-pr"));
+        assert_eq!(st.body, Json::parse_str(r#"{"pr":"42"}"#));
+    }
+    assert_eq!(with(&screen, |s| s.session().pull_number()), 42);
+    screen.destroy();
+}
+
+#[test]
+fn conversation_qa_and_link_pr_controls_require_their_route_and_manage_permission() {
+    let qa_path = "/sessions/{sessionId}/qa-loop";
+    let link_path = "/sessions/{sessionId}/link-pr";
+    let f = ScreenFixture::new(vec![
+        route("GET", "/sessions/{sessionId}/stats", "read"),
+        route("GET", "/sessions/{sessionId}/browser", "read"),
+        route("GET", "/sessions/{sessionId}/webhook", "admin"),
+        route("GET", "/sessions/{sessionId}/mail-wake", "manage"),
+        route("POST", "/sessions/{sessionId}/cancel", "manage"),
+        route("POST", "/sessions/{sessionId}/close", "manage"),
+        route("DELETE", "/sessions/{sessionId}", "manage"),
+        route("POST", qa_path, "manage"),
+        route("POST", link_path, "manage"),
+    ]);
+    let screen = conversation::new(&session(r#"{"id":"s1","status":"running"}"#));
+    let shown = |menu| header(&screen).buttons.iter().any(|b| b.action == ACT_MENU_ITEM + menu);
+    assert!(shown(MENU_QA_LOOP));
+    assert!(shown(MENU_LINK_PR));
+    assert!(header(&screen).buttons.len() < HEADER_BUTTONS, "there is still room to detach");
+
+    with_store(|s| s.routes.retain(|r| r.path != qa_path));
+    assert!(!shown(MENU_QA_LOOP));
+    assert!(shown(MENU_LINK_PR));
+    with_store(|s| {
+        s.routes.retain(|r| r.path != link_path);
+        s.routes.push(route("POST", qa_path, "manage"));
+    });
+    assert!(shown(MENU_QA_LOOP));
+    assert!(!shown(MENU_LINK_PR));
+
+    // Check the permission gate independently of the catalog's access labels.
+    with_store(|s| s.routes = vec![route("POST", qa_path, "read"), route("POST", link_path, "read")]);
+    f.set_permission("read");
+    assert!(!shown(MENU_QA_LOOP));
+    assert!(!shown(MENU_LINK_PR));
+    screen.destroy();
 }
