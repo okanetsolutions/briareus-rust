@@ -811,6 +811,7 @@ const fn r_filter(name: &'static str, method: &'static str, path: &'static str, 
 /// server's, with each parameter named after the argument that fills it. A route without a `{}` sends every argument
 /// in the query (GET, DELETE) or the body (the rest).
 pub static ROUTES: &[ApiRoute] = &[
+    r("revoke_token", "DELETE", "token"),
     r("ci_stats", "GET", "stats/ci"),
     r("ci_runs", "GET", "ci/runs"),
     r("attention", "GET", "attention"), // what waits on this token's person; Status keeps the pull request items (pull_attention)

@@ -344,6 +344,7 @@ const fn x(name: &'static str, method: &'static str, path: &'static str) -> Expe
 }
 
 const ROUTE_TABLE: &[Expected] = &[
+    x("revoke_token", "DELETE", "token"),
     x("ci_stats", "GET", "stats/ci"),
     x("ci_runs", "GET", "ci/runs"),
     x("attention", "GET", "attention"),
@@ -485,6 +486,16 @@ fn every_route_has_its_method_path_and_flags() {
             assert_ne!(y.name, x.name);
         }
     }
+}
+
+#[test]
+fn revoke_token_sends_delete_to_the_token_endpoint() {
+    let stub = StubTransport::new();
+    stub_json(&stub, 200, r#"{"ok":true}"#);
+    let c = client(&stub);
+    check_url(&c, &stub, "revoke_token", None, base!("token"));
+    assert_eq!(method(&stub), "DELETE");
+    assert!(body(&stub).is_none());
 }
 
 #[test]
