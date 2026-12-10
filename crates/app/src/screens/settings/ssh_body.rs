@@ -15,6 +15,7 @@ impl SshForm {
         self.error_tab = ST_SERVER;
         let mut body = if self.row.is_object() { self.row.clone() } else { Json::object() };
         body.remove("id");
+        body.remove("monitoringEnabled");
         body.remove("hasDbCredentials");
         body.remove("dbUsername");
         body.remove("dbPassword");

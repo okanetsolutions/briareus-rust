@@ -15,7 +15,7 @@ use briareus_core::json::Json;
 use briareus_core::models::{Device, Route, Session};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{
     DestroyWindow, GA_ROOT, GetAncestor, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOWNOACTIVATE, ShowWindow,
@@ -755,6 +755,13 @@ fn refusal_epochs_reject_overlapping_successes_in_live_detached_and_hidden_views
 
 const AUTH_TOKEN: &str = "brm_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
+/// Credential Manager can lose a delete when writes overlap, even for distinct targets.
+/// Hold this guard through each auth fixture's cleanup in both Resources suites.
+pub(super) fn lock_credentials() -> MutexGuard<'static, ()> {
+    static CREDENTIALS: Mutex<()> = Mutex::new(());
+    CREDENTIALS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// C `auth_init`: real auth invalidation drops the store's device, routes and client and removes its scoped
 /// credential and cache.
 struct Auth {
@@ -764,10 +771,12 @@ struct Auth {
     /// every test process of this user, which the C suite ran one at a time.
     origin: String,
     other: String,
+    _credentials: MutexGuard<'static, ()>,
 }
 
 impl Auth {
     fn new(tag: &str) -> Auth {
+        let credentials = lock_credentials();
         let fx = Fx::new();
         let origin = crate::testing::unique_origin(&format!("resources-auth-tests-{tag}"));
         let other = crate::testing::unique_origin(&format!("resources-other-auth-tests-{tag}"));
@@ -781,7 +790,7 @@ impl Auth {
         assert!(cache.store(&private, "resource-auth-private"));
         assert!(credentials_save(AUTH_TOKEN, &origin));
         assert!(credentials_save(AUTH_TOKEN, &other));
-        Auth { fx, cache, origin, other }
+        Auth { fx, cache, origin, other, _credentials: credentials }
     }
 }
 

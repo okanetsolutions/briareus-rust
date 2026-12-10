@@ -7,6 +7,7 @@ pub(crate) const A_TAB_CLOSE: i32 = 2;
 pub(crate) const A_RECONNECT: i32 = 3;
 pub(crate) const A_CLOSE: i32 = 4;
 pub(crate) const A_FOLDER: i32 = 5;
+pub(crate) const A_HISTORY: i32 = 6;
 
 pub(crate) const LIST_W: i32 = 260;
 pub(crate) const TAB_H: i32 = 30;
