@@ -15,6 +15,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
+use windows::Win32::UI::WindowsAndMessaging::KillTimer;
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 const TRANSCRIPT: &str = r#"{"session":{"id":"a/b","status":"running"},"events":[{"seq":4,"kind":"text","text":"Initial"}]}"#;
@@ -144,7 +145,18 @@ fn conversation_appends_and_resumes_from_its_last_sequence_without_polling() {
     });
     let resumed = streams.recv_timeout(TIMEOUT).expect("the stream reconnects once");
     assert_eq!(resumed.url, "https://example.com/api/v1/sessions/a%2Fb/events?since=5");
+    resumed.data(b"id: 6\ndata: {\"seq\":6,\"kind\":\"text\",\"text\":\"After reconnect\"}\n\n");
+    feed_tick(&screen);
+    let resumed_timer = screen.with_as(|s: &mut ConversationScreen, _| s.feed.as_ref().unwrap().timer).unwrap();
     resumed.send.send(Step::End).unwrap();
+    eventually(|| {
+        feed_tick(&screen);
+        screen.with_as(|s: &mut ConversationScreen, _| s.feed.as_ref().is_some_and(|feed| feed.timer != resumed_timer)).unwrap()
+    });
+    let next = streams.recv_timeout(TIMEOUT).expect("a stream that delivered events can reconnect again");
+    assert_eq!(next.url, "https://example.com/api/v1/sessions/a%2Fb/events?since=6");
+    // Two consecutive ends without an event switch the conversation back to polling.
+    next.send.send(Step::End).unwrap();
     eventually(|| {
         feed_tick(&screen);
         screen.with_as(|s: &mut ConversationScreen, _| s.feed.is_none()).unwrap()
@@ -288,6 +300,51 @@ fn sessions_refresh_on_global_session_events_and_fall_back_when_the_feed_ends() 
     screen.with(|s, cx| s.timer(cx, projects::TIMER_POLL));
     f.pump(1);
     assert_eq!(f.reads(), 4);
+}
+
+#[test]
+fn sessions_retry_a_failed_load_while_the_feed_stays_open() {
+    let (mut f, streams) = with_streams(vec![route("GET", "/events", "read"), route("GET", "/sessions", "read")]);
+    let project = Project { repo: "o/r".into(), ..Default::default() };
+    let screen = projects::sessions::new(&project);
+    let pane = f.mount(&screen);
+    f.state().read_status = 503;
+    pane.set_root(Some(screen.clone()));
+    let stream = streams.recv_timeout(TIMEOUT).expect("the session list follows /events");
+    let feed_timer = screen.with_as(|s: &mut SessionsScreen, cx| {
+        let timer = s.feed.as_ref().unwrap().timer;
+        s.timer(cx, timer);
+        timer
+    }).unwrap();
+    f.pump(1);
+    let retry_timer = screen.with_as(|s: &mut SessionsScreen, _| {
+        assert!(s.error.is_some());
+        assert!(s.poller.running);
+        assert_eq!(s.poller.failures, 1);
+        s.poller.window_timer
+    }).unwrap();
+    stream.data(b"event: session\ndata: {\"id\":\"a\",\"repo\":\"o/r\",\"status\":\"idle\"}\n\n");
+    screen.with_as(|s: &mut SessionsScreen, cx| {
+        s.timer(cx, feed_timer);
+        assert!(!store::is_pending(&s.req));
+    }).unwrap();
+    // SAFETY: the scheduled retry belongs to this pane. Deliver it below without waiting for the backoff.
+    unsafe { KillTimer(Some(pane.hwnd()), retry_timer) }.expect("the failed load armed a retry timer");
+    {
+        let mut state = f.state();
+        state.read_status = 200;
+        state.read_response = Some(r#"{"sessions":[{"id":"a","repo":"o/r","status":"idle"}]}"#.into());
+    }
+    screen.with(|s, cx| s.timer(cx, retry_timer));
+    f.pump(1);
+    screen.with_as(|s: &mut SessionsScreen, cx| {
+        assert!(s.error.is_none());
+        assert_eq!(s.sessions[0].id(), "a");
+        assert_eq!(s.feed.as_ref().unwrap().timer, feed_timer);
+        s.timer(cx, retry_timer);
+        assert!(!store::is_pending(&s.req));
+    }).unwrap();
+    assert_eq!(f.reads(), 2);
 }
 
 #[test]

@@ -125,8 +125,14 @@ impl SessionsScreen {
         } else {
             store::request_error_into(&mut self.error, &req);
             self.loaded = true;
+            if self.feed.is_some() && !self.poller.running {
+                self.start_polling(cx);
+            }
         }
         self.poller.finished(!req.ok, retry_after);
+        if req.ok && self.feed.is_some() {
+            self.poller.stop();
+        }
         cx.relayout();
     }
 
@@ -339,10 +345,13 @@ impl Screen for SessionsScreen {
         if let Some(feed) = self.feed.as_ref().filter(|feed| feed.timer == id) {
             if !store::is_pending(&self.req) {
                 let batch = feed.drain();
+                // Keep the retry deadline if the feed ends or reports another change during backoff.
                 if batch.end.is_some() {
                     self.feed = None;
-                    self.start_polling(cx);
-                } else if batch.opened || batch.sessions_changed(Some(&self.project.repo)) {
+                    if !self.poller.running {
+                        self.start_polling(cx);
+                    }
+                } else if !self.poller.running && (batch.opened || batch.sessions_changed(Some(&self.project.repo))) {
                     self.load(cx);
                 }
             }
@@ -426,7 +435,7 @@ impl Screen for SessionsScreen {
     }
 
     fn activated(&mut self, cx: &Cx, active: bool) {
-        if active && self.poller.running {
+        if active && self.poller.running && self.feed.is_none() {
             self.start_polling(cx);
         }
     }
