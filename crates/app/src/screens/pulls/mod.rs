@@ -10,6 +10,7 @@ pub(crate) mod list;
 pub(crate) mod list_header;
 pub(crate) mod list_issues;
 pub(crate) mod list_loading;
+mod list_review_quality;
 pub(crate) mod list_view;
 
 // The issue (screen_pulls_issue*.c).
@@ -24,6 +25,7 @@ pub(crate) mod pull;
 pub(crate) mod pull_actions;
 pub(crate) mod pull_badges;
 pub(crate) mod pull_conversation;
+mod pull_details;
 pub(crate) mod pull_header;
 pub(crate) mod pull_issue_projects;
 pub(crate) mod pull_loading;
@@ -33,6 +35,7 @@ pub(crate) mod pull_writes;
 
 // Its Code reviews tab (screen_pulls_pull_review*.c).
 pub(crate) mod pull_review_details;
+mod pull_review_decisions;
 pub(crate) mod pull_review_editor;
 pub(crate) mod pull_review_outcome;
 pub(crate) mod pull_review_page;

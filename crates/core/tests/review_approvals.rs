@@ -24,6 +24,17 @@ fn parse_requirement(text: &str) -> ReviewApprovals {
 }
 
 #[test]
+fn pull_approvals_reads_the_requirement_from_the_get_envelope() {
+    let answer = Json::parse_str(&format!(r#"{{"approvals":{REQUIREMENT},"reviewOutcome":{{"outcome":"passed"}}}}"#)).unwrap();
+    assert_eq!(pull_approvals_parse(&answer), Some(parse_requirement(REQUIREMENT)));
+    let disabled = Json::parse_str(r#"{"approvals":{"result":"not_required","enabled":false}}"#).unwrap();
+    let requirement = pull_approvals_parse(&disabled).unwrap();
+    assert!(!requirement.enabled);
+    assert_eq!(requirement.result.as_deref(), Some("not_required"));
+    assert!(pull_approvals_parse(&Json::object()).is_none());
+}
+
+#[test]
 fn an_approval_requirement_reads_its_risk_reasons_and_every_approval_on_record() {
     let a = parse_requirement(REQUIREMENT);
     assert!(a.present && a.enabled && a.review_current);

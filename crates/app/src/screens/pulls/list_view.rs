@@ -6,6 +6,7 @@ use super::internal::*;
 use super::list_header::{current_filter_ref, number_key, row_filter_passes, rows_of};
 use super::list_issues::{issues_layout, listed_issues};
 use super::list_loading::{run_active_on, runs_on};
+use super::list_review_quality::review_quality_layout;
 use crate::canvas::text_width;
 use crate::common::{PullRowControls, card_rows, doc_card_begin, doc_card_end, doc_pull_row, doc_row_separator};
 use crate::doc::{ButtonSpec, ButtonStyle, Doc, Paint};
@@ -265,6 +266,7 @@ pub(crate) fn pulls_layout(s: &mut PullsScreen, cx: &Cx, doc: &mut Doc) {
         }
         doc_card_end(doc, card);
         doc.space(px(16));
+        review_quality_layout(s, doc, w);
         return;
     }
     let listed = listed_issues(s);

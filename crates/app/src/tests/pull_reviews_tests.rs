@@ -191,6 +191,118 @@ fn is_open(s: &ScreenRef) -> bool {
     with(s, |p, _| p.reviews.open)
 }
 
+const DECISIONS: &str = r#"{"decisions":[
+    {"id":7,"findingRef":"claim","threadId":"thread","title":"Missing guard","filePath":"src/app.rs","line":90,"verdict":"fix"},
+    {"id":8,"findingRef":"earlier","title":"Reopened claim","threadId":"earlier-thread","supersededBy":"later-thread","verdict":"optional"}
+]}"#;
+
+fn decision_setup(permission: &str, read_decisions: bool, write_decisions: Option<&str>) -> (ScreenFixture, ScreenRef) {
+    let route = |m: &str, p: &str, a: &str| Route { method: m.into(), path: p.into(), access: a.into() };
+    let mut routes = vec![route("GET", "/pulls/{number}/code-reviews", "read")];
+    if read_decisions {
+        routes.push(route("GET", "/pulls/{number}/code-review-decisions", "read"));
+    }
+    if let Some(access) = write_decisions {
+        routes.push(route("PATCH", "/pulls/{number}/code-review-decisions/{decisionId}", access));
+    }
+    let mut f = ScreenFixture::new(routes);
+    f.set_permission(permission);
+    f.wrap_transport(|transport, req| {
+        if req.method == "PATCH" {
+            return transport.round_trip(req);
+        }
+        assert_eq!(req.method, "GET");
+        let body = match req.url {
+            "https://example.com/api/v1/pulls/12/code-review-decisions?repo=o%2Fr" => DECISIONS,
+            "https://example.com/api/v1/pulls/12/code-reviews?repo=o%2Fr" => r#"{
+                "codeReviews":[
+                    {"id":21,"status":"completed","findings":[{"id":100,"title":"Newer review","severity":"low","findingRef":"claim"}]},
+                    {"id":20,"status":"completed","findings":[{"id":99,"title":"Governing review","severity":"low","findingRef":"claim"}]}
+                ],
+                "reviewOutcome":{"outcome":"changes_required","reviewId":20}
+            }"#,
+            _ => panic!("unexpected request {}", req.url),
+        };
+        Ok(briareus_core::api::TransportResponse { status: 200, body: body.as_bytes().to_vec(), ..Default::default() })
+    });
+    let project = Project { repo: "o/r".into(), ..Default::default() };
+    let s = crate::screens::pulls::pull_code_reviews_new(&project, 12);
+    f.mount(&s);
+    window_visible(&s, true);
+    f.pump(1 + usize::from(read_decisions));
+    (f, s)
+}
+
+#[test]
+fn a_claim_verdict_is_saved_with_the_governing_finding_and_new_evidence() {
+    use crate::dialogs::ids::IDC_TITLE;
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, IDOK, SetDlgItemTextW};
+    use windows::core::{PCWSTR, w};
+
+    let (f, s) = decision_setup("manage", true, Some("manage"));
+    let mut d = Doc::new();
+    draw(&s, &mut d, 1000);
+    assert!(contains(&d, "Missing guard") && contains(&d, "Fix"));
+    assert!(contains(&d, "src/app.rs:90"));
+    assert!(find(&d, ACT_REVIEW_DECISION_EDIT, 7).is_some());
+    assert!(find(&d, ACT_REVIEW_DECISION_EDIT, 8).is_none());
+    act(&s, ACT_REVIEW_DECISION_EDIT, 7);
+    act(&s, ACT_REVIEW_DECISION_VERDICT, 2);
+    act(&s, ACT_REVIEW_DECISION_VERIFICATION, 1);
+    draw(&s, &mut d, 1000);
+    assert!(find(&d, ACT_REVIEW_DECISION_SAVE, 7).is_none());
+    act(&s, ACT_REVIEW_DECISION_VERIFICATION, 0);
+    draw(&s, &mut d, 1000);
+    assert!(find(&d, ACT_REVIEW_DECISION_SAVE, 7).is_some());
+    f.state().write_response = Some(r#"{
+        "decision":{"id":7,"findingRef":"claim","threadId":"thread","title":"Missing guard","verdict":"dismiss",
+                    "verification":"confirmed","rationale":"The guard handles it"},
+        "reviewOutcome":{"outcome":"passed","reviewId":20}
+    }"#.into());
+    crate::testing::modal_answer(&s, ACT_REVIEW_DECISION_SAVE, 7, IDOK.0, Some(Box::new(|| {
+        // SAFETY: the test's own dialog and text control.
+        unsafe {
+            let dialog = FindWindowW(PCWSTR::null(), w!("Change verdict")).expect("the verdict dialog");
+            SetDlgItemTextW(dialog, IDC_TITLE, w!("The guard handles it")).expect("the reason is set");
+        }
+    })));
+    f.pump(1);
+    {
+        let st = f.state();
+        assert_eq!(st.writes, 1);
+        assert_eq!(st.method.as_deref(), Some("PATCH"));
+        assert_eq!(st.url.as_deref(), Some("https://example.com/api/v1/pulls/12/code-review-decisions/7"));
+        assert_eq!(st.body.as_ref(), Json::parse_str(r#"{
+            "repo":"o/r","findingId":99,"verdict":"dismiss","verification":"confirmed","rationale":"The guard handles it"
+        }"#).as_ref());
+    }
+    draw(&s, &mut d, 1000);
+    assert!(contains(&d, "Dismissed") && contains(&d, "Confirmed") && contains(&d, "The guard handles it"));
+    assert!(find(&d, ACT_REVIEW_DECISION_SAVE, 7).is_none());
+    s.destroy();
+}
+
+#[test]
+fn review_decisions_follow_read_and_write_route_permissions() {
+    for (permission, read_decisions, write_decisions) in [
+        ("manage", false, Some("manage")),
+        ("manage", true, None),
+        ("read", true, Some("read")),
+    ] {
+        let (f, s) = decision_setup(permission, read_decisions, write_decisions);
+        let mut d = Doc::new();
+        draw(&s, &mut d, 1000);
+        assert_eq!(contains(&d, "Review decisions"), read_decisions);
+        assert_eq!(contains(&d, "Missing guard"), read_decisions);
+        assert!(find(&d, ACT_REVIEW_DECISION_EDIT, 7).is_none());
+        act(&s, ACT_REVIEW_DECISION_EDIT, 7);
+        draw(&s, &mut d, 1000);
+        assert!(find(&d, ACT_REVIEW_DECISION_VERDICT, 0).is_none());
+        assert_eq!(f.writes(), 0);
+        s.destroy();
+    }
+}
+
 #[test]
 fn table_opens_review_findings() {
     let t = setup();

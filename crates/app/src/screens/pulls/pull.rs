@@ -10,6 +10,7 @@ use super::internal::*;
 use super::pull_actions::pull_action;
 use super::pull_badges::col_make;
 use super::pull_conversation::{layout_conversation, layout_description};
+use super::pull_details::{layout_commits, pull_details_reset};
 use super::pull_header::{layout_header, layout_tabs};
 use super::pull_loading::{conv_cancel, conv_load, pull_load, send};
 use super::pull_preview::{kill_timer, layout_run, layout_runs, profiles_load, run_changed, run_log_tick, run_open, set_timer, web_changed};
@@ -51,7 +52,10 @@ fn layout_main(s: &mut PullScreen, cx: &Cx, doc: &mut Doc, c: Col) {
         }
         PR_TAB_CONVERSATION => layout_conversation(s, cx, doc, c),
         PR_TAB_SESSIONS => layout_runs(s, doc, c),
-        _ => layout_description(s, cx, doc, c),
+        _ => {
+            layout_description(s, cx, doc, c);
+            layout_commits(s, doc, c);
+        }
     }
 }
 
@@ -89,7 +93,15 @@ pub(crate) fn pull_refresh(s: &mut PullScreen, cx: &Cx) {
     s.req_issue = None;
     s.issues_read = false;
     s.issue_incoming = None;
+    pull_details_reset(s);
     s.reviews.req = None;
+    s.reviews.req_approvals = None;
+    s.reviews.approval_requirement = None;
+    s.reviews.approvals_error = None;
+    s.reviews.req_decisions = None;
+    s.reviews.decisions = None;
+    s.reviews.decisions_error = None;
+    s.reviews.decision_edit = None;
     reviews_load(s, cx, true);
     s.req_pull = None;
     pull_load(s, cx);
@@ -115,6 +127,7 @@ impl Screen for PullScreen {
         s.req_issue = None;
         s.req_edit = None;
         s.req_update_branch = None;
+        pull_details_reset(s);
         reviews_clear(s);
         s.poller.stop();
         if let Some(files) = &mut s.files {
@@ -327,6 +340,8 @@ impl Screen for PullScreen {
             }
         } else {
             s.reviews.req = None;
+            s.reviews.req_approvals = None;
+            s.reviews.req_decisions = None;
             // C passes no content; with the screen hidden, the editor's place hides the reason box whatever the rect.
             review_editor_place(s, cx, &RECT::default(), 0);
             review_approvals_place(s, cx, None, 0, false);
