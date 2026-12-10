@@ -1,8 +1,9 @@
-//! Port of app/screen_home_assistant.c: Smart home, an Admin token's view of the server's Home Assistant: the
+//! Port of app/screen_home_assistant.c: Smart home, the user's view of their Home Assistant: the
 //! connection, entities by domain, action discovery with a JSON data draft, and events. A command whose outcome is
 //! unknown (`Store::home_uncertain`) blocks the next until an unfiltered entity read reconciles it; read cooldowns
 //! (`Store::home_retry_until`) survive reopening.
 
+use super::settings::personal_connections as personal;
 use super::{Cx, HeaderButton, HeaderInfo, Screen, ScreenFlags, ScreenKind, ScreenRef};
 use crate::common::{Poller, doc_tab, epoch_milliseconds};
 use crate::doc::{ButtonStyle, Doc};
@@ -10,6 +11,7 @@ use crate::store::{self, Request, RequestHandle, RequestOptions, poll_delay_ms, 
 use crate::theme::{DT_LEFT, DT_WORDBREAK, FontId, px, theme};
 use briareus_core::api::{ApiClient, api_error_description};
 use briareus_core::json::Json;
+use briareus_core::personal_connections::PersonalConnection;
 use std::sync::Arc;
 use windows::Win32::Foundation::POINT;
 use windows::Win32::UI::WindowsAndMessaging::SetTimer;
@@ -64,11 +66,13 @@ pub(crate) struct HomeScreen {
     pub(crate) connected: bool,
     pub(crate) response: bool,
     pub(crate) tab: usize,
+    personal_address: Option<String>,
+    personal_save: store::Slot,
 }
 
-/// Whether this connection may open Smart home: an Admin token on a server offering Home Assistant.
+/// Whether this connection may read Smart home state.
 pub fn home_assistant_offered() -> bool {
-    with_store(|s| s.has_device && s.device.permission == "admin") && store::supports("home_assistant")
+    store::supports("home_assistant")
 }
 
 /// C `home_assistant_screen_new`.
@@ -115,6 +119,8 @@ impl HomeScreen {
             connected: false,
             response: false,
             tab: 0,
+            personal_address: None,
+            personal_save: None,
         }
     }
 
@@ -267,6 +273,33 @@ impl HomeScreen {
         self.read_call(cx, READ_STATUS, "home_assistant", Json::object());
     }
 
+    fn offers_personal_setup(&self) -> bool {
+        self.status.as_ref().is_some_and(|s| s.get("configured").bool_is(false)) && personal::can_write("set_me_home_assistant")
+    }
+
+    fn connect_personal(&mut self, cx: &Cx) {
+        let Some(address) = self.personal_address.as_deref() else { return };
+        let Some(args) = personal::home_connect_body(cx, address, || self.current() && self.offers_personal_setup()) else { return };
+        self.error = None;
+        self.personal_save = Some(store::call("set_me_home_assistant", args, 0, cx.deliver(|s: &mut Self, cx, req: Request| {
+            s.personal_save = None;
+            if !s.current() {
+                return;
+            }
+            if req.ok && matches!(req.result.as_ref().and_then(PersonalConnection::home_assistant), Some(PersonalConnection::Connected { .. })) {
+                s.personal_address = None;
+                s.status = None;
+                s.reads[READ_STATUS] = None;
+                s.load(cx);
+            } else if req.ok {
+                s.error = Some(req.error_or_unexpected());
+            } else {
+                store::request_write_error_into(&mut s.error, &req);
+            }
+            Self::repaint(cx);
+        })));
+    }
+
     fn ask_text(cx: &Cx, label: &str, value: Option<&str>) -> Option<String> {
         #[cfg(test)]
         if let Some(answer) = test_hooks::dialog() {
@@ -324,12 +357,13 @@ impl Screen for HomeScreen {
         self.poll.stop();
         self.reads = Default::default();
         self.write = None;
+        self.personal_save = None;
         self.shown = false;
     }
 
     fn layout(&mut self, _cx: &Cx, doc: &mut Doc) {
         if !self.current() {
-            note(doc, "Smart home requires an Admin token and a server offering Home Assistant. Reopen this screen after reconnecting.");
+            note(doc, "Smart home requires access to Home Assistant on this server. Reopen this screen after reconnecting.");
             return;
         }
         let w = doc.width;
@@ -347,7 +381,14 @@ impl Screen for HomeScreen {
             return;
         };
         if status.get("configured").bool_is(false) {
-            note(doc, "Home Assistant is not configured. Set HOME_ASSISTANT_URL and HOME_ASSISTANT_TOKEN on the server.");
+            if self.offers_personal_setup() {
+                note(doc, "Home Assistant is not configured.");
+                let idle = self.personal_save.is_none();
+                personal::layout_address(doc, self.personal_address.as_deref(), idle);
+                button(doc, "Connect Home Assistant", personal::ACT_CONNECT, 0, idle && self.personal_address.is_some());
+            } else {
+                note(doc, "Home Assistant is not configured. Set HOME_ASSISTANT_URL and HOME_ASSISTANT_TOKEN on the server.");
+            }
             return;
         }
         if !self.connected {
@@ -437,6 +478,14 @@ impl Screen for HomeScreen {
             return;
         }
         match act {
+            personal::ACT_ADDRESS if self.offers_personal_setup() && self.personal_save.is_none() => {
+                if let Some(address) = personal::edit_address(cx, self.personal_address.as_deref())
+                    && cx.screen().is_live() && self.current() && self.offers_personal_setup()
+                {
+                    self.personal_address = (!address.is_empty()).then_some(address);
+                }
+            }
+            personal::ACT_CONNECT if self.offers_personal_setup() && self.personal_save.is_none() => self.connect_personal(cx),
             ACT_REFRESH => {
                 self.services = None;
                 self.load(cx);

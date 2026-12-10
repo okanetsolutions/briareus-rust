@@ -363,6 +363,73 @@ pub fn code_reviews_replace_finding(reviews: &mut Json, review_id: i64, finding:
 pub const CODE_REVIEW_VERDICT_CHOICES: [Option<&str>; 4] = [Some("fix"), Some("optional"), Some("dismiss"), None];
 pub const CODE_REVIEW_VERIFICATION_CHOICES: [Option<&str>; 3] = [Some("confirmed"), Some("plausible"), None];
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct CodeReviewDecision {
+    pub id: i64,
+    pub finding_ref: String,
+    pub thread_id: Option<String>,
+    pub title: Option<String>,
+    pub file_path: Option<String>,
+    pub line: Option<i32>,
+    pub verdict: Option<String>,
+    pub verification: Option<String>,
+    pub rationale: Option<String>,
+    pub superseded_by: Option<String>,
+}
+
+pub fn code_review_decision_parse(row: &Json) -> Option<CodeReviewDecision> {
+    Some(CodeReviewDecision {
+        id: row.get("id").num().filter(|&id| id > 0.0)? as i64,
+        finding_ref: row.get("findingRef").dup_nonempty()?,
+        thread_id: row.get("threadId").dup_nonempty(),
+        title: row.get("title").dup_nonempty(),
+        file_path: row.get("filePath").dup_nonempty(),
+        line: row.get("line").num().map(|line| line as i32),
+        verdict: row.get("verdict").dup_nonempty(),
+        verification: row.get("verification").dup_nonempty(),
+        rationale: row.get("rationale").dup_nonempty(),
+        superseded_by: row.get("supersededBy").dup_nonempty(),
+    })
+}
+
+pub fn code_review_decisions_parse(answer: &Json) -> Option<Vec<CodeReviewDecision>> {
+    let rows = answer.get("decisions");
+    rows.is_array().then(|| rows.items().iter().filter_map(code_review_decision_parse).collect())
+}
+
+/// The current review's finding for the claim, when it has one. A suppressed finding can refer to the earlier
+/// thread without having a thread of its own.
+pub fn code_review_decision_finding(
+    decisions: &[CodeReviewDecision], decision: &CodeReviewDecision, review: &Json,
+) -> Option<i64> {
+    review.get("findings").items().iter().find_map(|finding| {
+        let thread = finding.get("threadId").str_nonempty().or_else(|| {
+            (finding.get("reconciliation").str() == Some("suppressed"))
+                .then(|| finding.get("priorThreadId").str_nonempty()).flatten()
+        });
+        let same_claim = finding.get("findingRef").str() == Some(&decision.finding_ref)
+            || thread.is_some() && decisions.iter().any(|row| {
+                row.finding_ref == decision.finding_ref && row.thread_id.as_deref() == thread
+            });
+        let id = code_review_id(finding);
+        (same_claim && id > 0).then_some(id)
+    })
+}
+
+pub fn code_review_decision_args(
+    mut pull: Json, decision_id: i64, finding_id: Option<i64>, verdict: &str, verification: Option<&str>, rationale: &str,
+) -> Json {
+    pull.set_num("decisionId", decision_id as f64);
+    if let Some(id) = finding_id {
+        pull.set_num("findingId", id as f64);
+    }
+    pull.set_str("verdict", Some(verdict));
+    pull.set("verification", verification.map_or(Json::Null, Json::from));
+    let rationale = strutil::trim(rationale);
+    pull.set("rationale", if rationale.is_empty() { Json::Null } else { rationale.into() });
+    pull
+}
+
 /// "Fix", "Optional", "Dismissed" or "None".
 pub fn code_review_verdict_title(verdict: Option<&str>) -> &'static str {
     match verdict {
