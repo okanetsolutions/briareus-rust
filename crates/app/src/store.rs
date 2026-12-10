@@ -705,8 +705,14 @@ enum Work {
     Upload { name: String, bytes: Vec<u8>, cancel: Arc<ApiStreamCancel> },
 }
 
-fn scrubs(operation: &str) -> bool {
-    operation == "create_ssh_server" || operation == "update_ssh_server"
+fn scrub_secrets(req: &mut Request) {
+    match req.operation.as_str() {
+        "create_ssh_server" | "update_ssh_server" => ssh_secrets_scrub(&mut req.args),
+        briareus_core::slack::CREATE_WORKSPACE | briareus_core::slack::UPDATE_WORKSPACE => {
+            briareus_core::slack::scrub_workspace_secrets(&mut req.args);
+        }
+        _ => {}
+    }
 }
 
 /// C `request_thread`: performs the request on `client`.
@@ -715,9 +721,7 @@ fn perform(mut req: Request, work: Work, client: &ApiClient) -> Request {
         Work::Call => {
             let result = client.call(&req.operation, &req.args, req.timeout_ms);
             // The body may hold a password, which no completion reads back.
-            if scrubs(&req.operation) {
-                ssh_secrets_scrub(&mut req.args);
-            }
+            scrub_secrets(&mut req);
             result.map(|j| req.result = Some(j))
         }
         Work::Transcribe { audio, content_type } => client.transcribe(&audio, Some(&content_type)).map(|t| req.text = Some(t)),
@@ -750,6 +754,7 @@ fn request_new(done: Done, options: RequestOptions, upload_cancel: Option<Arc<Ap
 
 /// C `request_refuse`: a 403 delivered through the queue, as an answer would be.
 fn request_refuse(id: u64, mut req: Request, message: &str) {
+    scrub_secrets(&mut req);
     req.ok = false;
     req.error = Some(ApiError::new(ApiErrorKind::Http, 403, Some(message), -1.0));
     Waker::current().send(Arrival::Request(id, Box::new(req)), WM_APP_REQUEST_DONE);
@@ -947,16 +952,13 @@ pub fn store_handle_message(msg: u32, wp: WPARAM, lp: LPARAM) {
 /// C `store_handle_message` for one arrival; whether it was a request's.
 fn run_arrival(arrival: Arrival) -> bool {
     match arrival {
-        Arrival::Request(id, mut req) => {
+        Arrival::Request(id, req) => {
             crate::trace!("request {id} {} delivered", req.operation);
             let Some(mut pending) = RUNTIME.with(|r| r.borrow_mut().requests.remove(&id)) else { return true };
             if let Some(completed) = pending.completed.take() {
                 completed(&req);
             }
             if pending.state.cancelled.get() {
-                if scrubs(&req.operation) {
-                    ssh_secrets_scrub(&mut req.args);
-                }
                 return true;
             }
             pending.state.finished.set(true);

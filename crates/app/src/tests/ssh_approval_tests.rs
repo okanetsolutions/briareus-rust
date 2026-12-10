@@ -306,7 +306,7 @@ fn findings_ssh<R>(base: &ScreenRef, f: impl FnOnce(&mut SshApprovals) -> R) -> 
 }
 
 #[test]
-fn findings_screen_reads_only_ssh_requests() {
+fn findings_screen_reads_only_ssh_requests_when_slack_is_unavailable() {
     let mut f = Fixture::new();
     let base = findings::new();
     // The conversations' held review rounds are retired (core #228): Findings reads no project or session list.
@@ -706,4 +706,70 @@ fn ssh_approval_expiry_refused_and_stale_clicks() {
     s.visible(false);
     s.action(SSH_APPROVE, token);
     assert!(!pending(&s.write));
+}
+
+#[test]
+fn findings_shows_slack_requests_and_sends_both_decisions() {
+    use crate::slack_approvals;
+    for (action, decision, status) in [(slack_approvals::APPROVE, "approve", "sent"), (slack_approvals::DENY, "deny", "denied")] {
+        let mut all = routes();
+        all.push(route("GET", "/slack/requests", "manage"));
+        all.push(route("POST", "/slack/requests/{id}/decision", "manage"));
+        let f = ScreenFixture::new(all);
+        f.state().read_response = Some(r#"{"requests":[]}"#.into());
+        f.state().write_response = Some(format!(r#"{{"request":{{"status":"{status}"}}}}"#));
+        f.wrap_transport(|t, r| {
+            if r.url.ends_with("/slack/requests") && t.state().writes == 0 {
+                return Ok(TransportResponse {
+                    status: 200, content_type: Some("application/json".into()), retry_after: None,
+                    body: br#"{"requests":[{"id":"slack-1","status":"pending","workspaceLabel":"Acme","sendsAs":"sam","to":{"id":"U1","label":"Alex"},"text":"Please check the build"}]}"#.to_vec(),
+                });
+            }
+            t.round_trip(r)
+        });
+        let screen = findings::new();
+        screen.with(|s, cx| s.visible(cx, true));
+        f.pump(2);
+        let doc = testing::draw(&screen);
+        assert!(testing::find(&doc, "Please check the build").is_some());
+        assert!(doc.items.iter().any(|item| item.action == SSH_REFRESH));
+        let item = doc.items.iter().find(|item| item.action == action).expect("Slack decision control");
+        testing::action(&screen, item.action, item.arg);
+        f.pump(2);
+        assert_eq!(f.writes(), 1);
+        {
+            let sent = f.state();
+            assert_eq!(sent.method.as_deref(), Some("POST"));
+            assert_eq!(sent.url.as_deref(), Some("https://example.com/api/v1/slack/requests/slack-1/decision"));
+            assert_eq!(sent.body, Json::parse_str(&format!(r#"{{"decision":"{decision}"}}"#)));
+        }
+        assert!(testing::find(&testing::draw(&screen), "Please check the build").is_none());
+        screen.destroy();
+    }
+}
+
+#[test]
+fn findings_hides_slack_decisions_without_route_or_manage_permission() {
+    use crate::slack_approvals;
+    for (permission, decision_route) in [("manage", false), ("read", true)] {
+        let mut routes = vec![route("GET", "/slack/requests", "read")];
+        if decision_route {
+            // Advertise the decision to read tokens so this also exercises the local manage gate.
+            routes.push(route("POST", "/slack/requests/{id}/decision", "read"));
+        }
+        let f = ScreenFixture::new(routes);
+        f.set_permission(permission);
+        f.state().read_response = Some(r#"{"requests":[{"id":"slack-1","status":"pending","text":"A queued send"}]}"#.into());
+        let screen = findings::new();
+        screen.with(|s, cx| s.refresh(cx));
+        f.pump(1);
+        let doc = testing::draw(&screen);
+        assert!(testing::find(&doc, "A queued send").is_some());
+        for (action, text) in [(slack_approvals::APPROVE, "Approve Slack send"), (slack_approvals::DENY, "Deny Slack send")] {
+            assert!(testing::find(&doc, text).is_none());
+            testing::action(&screen, action, 0);
+        }
+        assert_eq!(f.writes(), 0);
+        screen.destroy();
+    }
 }

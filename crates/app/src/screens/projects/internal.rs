@@ -48,6 +48,7 @@ pub(crate) const FOOT_BUTTON: i32 = 32;
 
 /// A project row; the arg is its index.
 pub const ACT_OPEN_PROJECT: i32 = 1000;
+pub const ACT_SLACK: i32 = 1009;
 
 /// The lists' poll.
 pub const TIMER_POLL: usize = 1;
