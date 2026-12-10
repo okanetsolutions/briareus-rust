@@ -40,6 +40,13 @@
 #define IDD_MAIL_REPLY          900
 #define IDD_ACTION_RUNTIME      1000
 
+#define IDD_EDIT_MEMORY         1100
+#define IDC_MEMORY_NAME         1101
+#define IDC_MEMORY_TYPE         1102
+#define IDC_MEMORY_DESCRIPTION  1103
+#define IDC_MEMORY_BODY         1104
+#define IDD_MERGE_MEMORIES      1200
+
 #define IDS_APP_TITLE           1000
 
 #endif

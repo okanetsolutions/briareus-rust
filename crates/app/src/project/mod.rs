@@ -18,6 +18,7 @@ pub mod db;
 pub mod files;
 pub mod forge;
 pub mod github;
+pub mod memories;
 pub mod run;
 pub mod sftp;
 pub mod ssh;
