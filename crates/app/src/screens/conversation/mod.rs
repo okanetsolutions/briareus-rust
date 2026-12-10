@@ -121,6 +121,7 @@ pub struct ConversationScreen {
     pub poller: Poller,
     pub(crate) feed: Option<SessionFeed>,
     reading: bool,
+    window_shown: bool,
     follow_allowed: bool,
     reconnected: bool,
     pub composer: Option<HWND>,
@@ -179,6 +180,7 @@ pub fn new(initial: &Session) -> ScreenRef {
         poller: Poller::default(),
         feed: None,
         reading: false,
+        window_shown: false,
         follow_allowed: false,
         reconnected: false,
         composer: None,
@@ -292,7 +294,7 @@ impl ConversationScreen {
     }
 
     fn follow(&mut self, cx: &Cx) -> bool {
-        if !self.reading || !self.follow_allowed || store::offline() {
+        if !self.reading || !self.window_shown || !self.follow_allowed || store::offline() {
             return false;
         }
         let mut args = Json::object();
@@ -792,7 +794,13 @@ impl Screen for ConversationScreen {
     }
 
     fn window_visible(&mut self, cx: &Cx, shown: bool) {
-        self.set_reading(cx, shown);
+        self.window_shown = shown;
+        // A temporary hide stops streaming. Navigation owns the pending read and poller cleanup.
+        if !shown {
+            self.feed = None;
+        } else if self.feed.is_none() && !self.poller.running {
+            self.start_polling(cx);
+        }
         self.prompts().visible(shown);
     }
 

@@ -212,13 +212,34 @@ fn conversation_stream_network_failure_uses_offline_polling_until_a_read_succeed
 fn conversation_cancels_the_stream_on_hide_and_destroy() {
     let (mut f, streams) = with_streams(conversation_routes(true));
     let screen = open_conversation(&mut f);
+    let pane = f.pane.clone().unwrap();
     let stream = streams.recv_timeout(TIMEOUT).unwrap();
-    f.pane.as_ref().unwrap().show(false);
+    pane.show(false);
     assert!(stream.cancelled.wait(10000));
-    f.pane.as_ref().unwrap().show(true);
+    pane.show(true);
+
+    // A transcript read that finishes behind a temporarily hidden pane still advances the cursor.
+    {
+        let mut state = f.state();
+        state.block_read = true;
+        state.read_response = Some(r#"{"events":[{"seq":5,"kind":"text","text":"While hidden"}]}"#.into());
+    }
+    screen.with(|s, cx| s.timer(cx, conversation::TIMER_POLL));
+    assert!(f.entered().wait(10000));
+    pane.show(false);
+    f.state().block_read = false;
+    f.resume().set();
+    f.pump(1);
+    screen.with_as(|s: &mut ConversationScreen, _| {
+        assert_eq!(s.transcript.cursor, 5);
+        assert!(s.feed.is_none());
+    }).unwrap();
+
+    pane.show(true);
     screen.with(|s, cx| s.timer(cx, conversation::TIMER_POLL));
     f.pump(1);
     let stream = streams.recv_timeout(TIMEOUT).expect("showing the pane starts a fresh follow");
+    assert!(stream.url.ends_with("?since=5"));
     screen.destroy();
     assert!(stream.cancelled.wait(10000));
 }
