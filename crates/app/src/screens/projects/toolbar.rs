@@ -381,7 +381,7 @@ pub(crate) fn sign_out() {
     let message = if store::supports(operation) {
         "The device token will be revoked on the server. The token and saved conversations will be removed from this computer."
     } else {
-        "The device token and the saved conversations are removed from this computer. Revoke the token itself in web Settings."
+        "The device token and the saved conversations are removed from this computer. Ask your server admin to revoke it."
     };
     if !app::confirm("Sign out of this dashboard?", message, Some("Sign out"), true) {
         return;
@@ -389,7 +389,7 @@ pub(crate) fn sign_out() {
     if store::supports(operation) {
         let request = store::call(operation, Json::Null, 0, |req| {
             let notice = (!req.ok).then_some(
-                "You signed out of this computer. The device token may still be valid on the server. Revoke it in web Settings.",
+                "You signed out of this computer. The device token may still be valid on the server. Ask your server admin to revoke it.",
             );
             store::forget(notice);
         });
