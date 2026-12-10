@@ -54,8 +54,8 @@ pub mod webhook;
 
 // MARK: - Header
 
-/// The most buttons a header shows (C `HEADER_BUTTONS`).
-pub const HEADER_BUTTONS: usize = 8;
+/// The most buttons a header shows, including the dock or detach button.
+pub const HEADER_BUTTONS: usize = 10;
 
 /// A header button: a glyph alone, or a labelled pill when `label` is set and the header has room for the labels.
 /// `prominent` fills it with the accent, as the dashboard's `.btn-primary` (Save).
