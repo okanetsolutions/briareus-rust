@@ -16,6 +16,7 @@ pub use internal::{
     ACT_STATUS, ACT_WHATSAPP, TIMER_POLL, status_count, waiting,
 };
 pub use sessions::{SessionsScreen, forget as sessions_forget};
+pub(crate) use toolbar::sign_out;
 pub use toolbar::{sidebar_common_action, sidebar_footer_height, sidebar_footer_paint, sidebar_top};
 
 use super::{Cx, Screen, ScreenKind, ScreenRef};

@@ -344,6 +344,7 @@ const fn x(name: &'static str, method: &'static str, path: &'static str) -> Expe
 }
 
 const ROUTE_TABLE: &[Expected] = &[
+    x("revoke_token", "DELETE", "token"),
     x("ci_stats", "GET", "stats/ci"),
     x("ci_runs", "GET", "ci/runs"),
     x("attention", "GET", "attention"),
@@ -465,6 +466,13 @@ const ROUTE_TABLE: &[Expected] = &[
     x("delete_mcp_server", "DELETE", "settings/mcp/servers/{id}"),
     x("connect_mcp_server", "POST", "settings/mcp/servers/{id}/connect"),
     x("finish_mcp_sign_in", "POST", "settings/mcp/servers/{id}/finish-sign-in"),
+    x("memories", "GET", "memories"),
+    x("create_memory", "POST", "memories"),
+    x("update_memory", "PUT", "memories/{id}"),
+    x("delete_memory", "DELETE", "memories/{id}"),
+    x("memory_policy", "POST", "memories/{id}/policy"),
+    x("merge_memories", "POST", "memories/merge"),
+    x("memories_health", "GET", "memories/health"),
 ];
 
 #[test]
@@ -484,6 +492,16 @@ fn every_route_has_its_method_path_and_flags() {
             assert_ne!(y.name, x.name);
         }
     }
+}
+
+#[test]
+fn revoke_token_sends_delete_to_the_token_endpoint() {
+    let stub = StubTransport::new();
+    stub_json(&stub, 200, r#"{"ok":true}"#);
+    let c = client(&stub);
+    check_url(&c, &stub, "revoke_token", None, base!("token"));
+    assert_eq!(method(&stub), "DELETE");
+    assert!(body(&stub).is_none());
 }
 
 #[test]

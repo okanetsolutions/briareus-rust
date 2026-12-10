@@ -171,6 +171,11 @@ pub(crate) fn pulls_header(s: &mut PullsScreen, cx: &Cx, info: &mut HeaderInfo) 
             info.buttons.push(refresh_button("Read the tree and the open files again"));
             return;
         }
+        TAB_MEMORIES => {
+            info.subtitle = s.project.repo.clone();
+            info.buttons.push(refresh_button("Read the project’s memories again"));
+            return;
+        }
         TAB_SSH => {
             if let Some(ssh) = s.ssh.as_mut() {
                 ssh.header(cx, info);
