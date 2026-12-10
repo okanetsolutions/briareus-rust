@@ -216,44 +216,61 @@ fn qa_loop_posts_the_opposite_state_and_refreshes_the_header() {
 }
 
 #[test]
-fn link_pr_posts_a_valid_number_and_refreshes_the_session() {
+fn link_pr_posts_references_and_shows_server_validation_errors() {
     let mut f = ScreenFixture::new(vec![
         route("GET", "/sessions/{sessionId}", "read"),
         route("POST", "/sessions/{sessionId}/link-pr", "manage"),
     ]);
     f.set_permission("manage");
-    let screen = conversation::new(&session(r#"{"id":"s1","status":"idle"}"#));
+    let screen = conversation::new(&session(r#"{"id":"s1","status":"idle","repo":"o/r"}"#));
     f.mount(&screen);
     let link = ACT_MENU_ITEM + MENU_LINK_PR;
     let offered = || header(&screen).buttons.iter().any(|b| b.action == link && b.enabled);
     assert!(offered());
-    modal_answer(&screen, link, 0, IDCANCEL.0, None);
-    assert!(offered());
-    assert_eq!(f.writes(), 0);
-    let enter = |input: PCWSTR| {
-        modal_answer(&screen, link, 0, IDOK.0, Some(Box::new(move || {
-            // SAFETY: the hook runs on the text dialog's thread as it receives OK.
-            unsafe { SetDlgItemTextW(GetActiveWindow(), crate::dialogs::ids::IDC_TITLE, input) }.expect("the number is entered");
+    let answer = |button, input: PCWSTR| {
+        modal_answer(&screen, link, 0, button, Some(Box::new(move || {
+            // SAFETY: the hook runs on the text dialog's thread before the answer is handled.
+            unsafe { SetDlgItemTextW(GetActiveWindow(), crate::dialogs::ids::IDC_TITLE, input) }.expect("the PR reference is entered");
         })));
     };
-    for input in [w!("not a number"), w!("0")] {
-        enter(input);
+    for (button, input) in [(IDCANCEL.0, w!("#42")), (IDOK.0, w!("")), (IDOK.0, w!("   "))] {
+        answer(button, input);
         assert!(offered());
         assert_eq!(f.writes(), 0);
     }
-    f.state().read_response = Some(r#"{"session":{"id":"s1","status":"idle","prStatus":{"number":42}}}"#.into());
-    enter(w!(" 42 "));
-    assert!(!offered());
+    f.state().read_response = Some(r#"{"session":{"id":"s1","status":"idle","repo":"o/r","prStatus":{"number":42}}}"#.into());
+    let cases = [
+        (w!(" 42 "), "42"),
+        (w!("#42"), "#42"),
+        (w!("https://github.com/o/r/pull/42"), "https://github.com/o/r/pull/42"),
+    ];
+    for (i, (input, pr)) in cases.into_iter().enumerate() {
+        answer(IDOK.0, input);
+        assert!(!offered());
+        f.pump(2);
+        assert_eq!(with(&screen, |s| s.session().pull_number()), 42);
+        let st = f.state();
+        assert_eq!(st.writes, i + 1);
+        assert_eq!(st.reads, i + 1);
+        assert_eq!(st.method.as_deref(), Some("POST"));
+        assert_eq!(st.url.as_deref(), Some("https://example.com/api/v1/sessions/s1/link-pr"));
+        assert_eq!(st.body, Json::parse_str(&format!(r#"{{"pr":"{pr}"}}"#)));
+    }
+
+    let error = "Enter a pull request number, #number, or GitHub pull request URL";
+    {
+        let mut st = f.state();
+        st.write_status = 400;
+        st.write_response = Some(format!(r#"{{"error":"{error}"}}"#));
+    }
+    answer(IDOK.0, w!("not a number"));
     f.pump(2);
     {
         let st = f.state();
-        assert_eq!(st.writes, 1);
-        assert_eq!(st.reads, 1);
-        assert_eq!(st.method.as_deref(), Some("POST"));
-        assert_eq!(st.url.as_deref(), Some("https://example.com/api/v1/sessions/s1/link-pr"));
-        assert_eq!(st.body, Json::parse_str(r#"{"pr":"42"}"#));
+        assert_eq!(st.writes, cases.len() + 1);
+        assert_eq!(st.body, Json::parse_str(r#"{"pr":"not a number"}"#));
     }
-    assert_eq!(with(&screen, |s| s.session().pull_number()), 42);
+    assert!(draw(&screen).items.iter().any(|i| i.text.as_deref().is_some_and(|text| text.contains(error))));
     screen.destroy();
 }
 

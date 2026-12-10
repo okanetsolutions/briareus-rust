@@ -361,11 +361,11 @@ impl ConversationScreen {
             }
             MENU_LINK_PR => {
                 self.dialog_open = true;
-                let input = crate::dialogs::dialog_text(app::dialog_owner(), "Link a pull request", "Pull request number", "Link", None);
+                let input = crate::dialogs::dialog_text(app::dialog_owner(), "Link a pull request", "Pull request number or URL", "Link", None);
                 self.dialog_open = false;
-                if let Some(pr) = input.and_then(|text| text.trim().parse::<i32>().ok()).filter(|&pr| pr > 0) {
+                if let Some(pr) = input.as_deref().map(str::trim).filter(|pr| !pr.is_empty()) {
                     let mut extra = Json::object();
-                    extra.set_str("pr", Some(&pr.to_string()));
+                    extra.set_str("pr", Some(pr));
                     self.mutate(cx, "link_pr", Some(extra));
                 }
             }
