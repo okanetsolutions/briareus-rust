@@ -62,7 +62,7 @@ struct PersonalConnections {
 }
 
 pub(super) fn offered() -> bool {
-    store::can_manage() || SERVICES.iter().any(|s| store::supports(s.get))
+    SERVICES.iter().any(|s| store::supports(s.get) || can_write(s.set))
 }
 
 pub(crate) fn new() -> ScreenRef {

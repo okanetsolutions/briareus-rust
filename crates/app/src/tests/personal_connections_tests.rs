@@ -1,7 +1,9 @@
+use crate::app;
 use crate::dialogs::ids::IDC_TITLE;
+use crate::screens::settings::internal::ACT_PERSONAL_CONNECTIONS;
 use crate::screens::{ScreenRef, home_assistant, settings};
 use crate::store::{self, with_store};
-use crate::testing::{ScreenFixture, draw, find, modal_answer};
+use crate::testing::{ScreenFixture, action, click, draw, find, modal_answer};
 use briareus_core::json::Json;
 use briareus_core::models::Route;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
@@ -105,6 +107,27 @@ fn personal_connections_save_and_disconnect_on_the_user_routes() {
         assert!(find(&draw(&screen), "Not connected").is_some());
         assert!(find(&draw(&screen), &state_label).is_none());
     }
+}
+
+#[test]
+fn settings_offers_personal_connections_when_one_service_can_be_read_or_connected() {
+    let f = ScreenFixture::new(Vec::new());
+    f.set_permission("manage");
+    let sidebar = settings::new();
+    assert!(find(&draw(&sidebar), "Personal connections").is_none());
+
+    app::open_test_window(900, 600);
+    let detail = app::detail_pane().expect("the detail pane");
+    let previous = detail.root();
+    action(&sidebar, ACT_PERSONAL_CONNECTIONS, 0);
+    assert!(detail.root() == previous);
+
+    with_store(|s| s.routes = vec![route("GET", "/me/github", "read")]);
+    button(&sidebar, "Personal connections");
+    with_store(|s| s.routes = vec![route("PUT", "/me/home-assistant", "manage")]);
+    click(&sidebar, "Personal connections");
+    assert!(detail.root().is_some_and(|screen| screen.has_id("settings-personal-connections")));
+    app::close_test_window();
 }
 
 #[test]
