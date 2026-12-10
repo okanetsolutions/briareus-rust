@@ -145,9 +145,13 @@ impl Drop for SignOutCredential {
     }
 }
 
+fn sign_out_fixture() -> ScreenFixture {
+    ScreenFixture::new(vec![Route { method: "DELETE".into(), path: "/token".into(), access: "read".into() }])
+}
+
 #[test]
-fn sign_out_revokes_the_token_before_removing_the_credential() {
-    let f = ScreenFixture::new(vec![Route { method: "DELETE".into(), path: "/token".into(), access: "read".into() }]);
+fn sign_out_removes_the_credential_while_revocation_is_pending() {
+    let f = sign_out_fixture();
     f.set_permission("read");
     f.state().block_write = true;
     f.state().write_response = Some(r#"{"ok":true}"#.into());
@@ -155,27 +159,42 @@ fn sign_out_revokes_the_token_before_removing_the_credential() {
     let s = projects::sessions::new(&one());
 
     testing::modal_answer(&s, ACT_SIGN_OUT, 0, IDOK.0, None);
+    assert!(!store::connected());
+    assert!(!credential.saved());
     assert!(f.entered().wait(5000));
-    assert!(credential.saved());
     {
         let state = f.state();
         assert_eq!(state.writes, 1);
         assert_eq!(state.method.as_deref(), Some("DELETE"));
         assert_eq!(state.url.as_deref(), Some("https://example.com/api/v1/token"));
     }
-    s.destroy();
     f.resume().set();
     f.pump(1);
 
-    assert!(!store::connected());
-    assert!(!credential.saved());
     assert!(with_store(|s| s.connection_error.is_none()));
 }
 
 #[test]
 fn sign_out_removes_the_credential_and_warns_when_the_request_fails() {
-    let f = ScreenFixture::new(vec![Route { method: "DELETE".into(), path: "/token".into(), access: "read".into() }]);
+    let f = sign_out_fixture();
     f.state().fail_write = true;
+    let credential = SignOutCredential::save();
+    let s = projects::new();
+
+    testing::modal_answer(&s, ACT_SIGN_OUT, 0, IDOK.0, None);
+    assert!(!store::connected());
+    assert!(!credential.saved());
+    f.pump(1);
+
+    assert_eq!(f.writes(), 1);
+    let doc = testing::draw(&crate::screens::pairing::new());
+    assert!(doc.items.iter().any(|item| item.text.as_deref().is_some_and(|text| text.contains("may still be valid"))));
+}
+
+#[test]
+fn sign_out_removes_the_credential_without_warning_when_the_token_is_unauthorized() {
+    let f = sign_out_fixture();
+    f.state().write_status = 401;
     let credential = SignOutCredential::save();
     let s = projects::new();
 
@@ -185,8 +204,23 @@ fn sign_out_removes_the_credential_and_warns_when_the_request_fails() {
     assert_eq!(f.writes(), 1);
     assert!(!store::connected());
     assert!(!credential.saved());
-    let doc = testing::draw(&crate::screens::pairing::new());
-    assert!(doc.items.iter().any(|item| item.text.as_deref().is_some_and(|text| text.contains("may still be valid"))));
+    assert!(with_store(|s| s.connection_error.is_none()));
+}
+
+#[test]
+fn sign_out_keeps_the_credential_removed_if_the_app_shuts_down_while_revocation_is_pending() {
+    let f = sign_out_fixture();
+    f.state().block_write = true;
+    let credential = SignOutCredential::save();
+    let s = projects::new();
+
+    testing::modal_answer(&s, ACT_SIGN_OUT, 0, IDOK.0, None);
+    assert!(f.entered().wait(5000));
+    store::store_shutdown();
+    assert!(!credential.saved());
+
+    f.resume().set();
+    f.pump(1);
 }
 
 #[test]
