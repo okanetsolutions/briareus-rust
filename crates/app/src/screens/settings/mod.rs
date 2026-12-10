@@ -3,8 +3,8 @@
 //! GitHub accounts and the MCP servers, each with ＋ New) and a form in the detail pane: a project's, its sections as
 //! tabs, or an SSH server's, a Forge account's or a GitHub account's, saved through /settings/projects,
 //! /settings/ssh/servers, /settings/forge/accounts and /settings/github/accounts. The provider, MCP, mail and smart home
-//! forms are other screens (see `external`). Those routes need an Admin token; any other token gets a sentence saying
-//! so.
+//! forms are other screens (see `external`). Personal connections have their own page and follow the server's
+//! read and manage permissions.
 //!
 //! The family's modules follow the C files: `internal` (screen_settings_internal.h), `loading`, `rows`, `repos`,
 //! `sidebar_view`, the project form (`project*`), the SSH server form (`ssh*`), the Forge account form (`forge*`) and
@@ -35,6 +35,7 @@ pub mod github_list;
 pub mod github_view;
 pub mod internal;
 pub mod loading;
+pub(crate) mod personal_connections;
 pub mod project;
 pub mod project_controls;
 pub mod project_fields;
@@ -165,6 +166,7 @@ pub fn is_form_id(id: Option<&str>) -> bool {
         .iter()
         .any(|p| id.starts_with(p))
         || id == "settings-home"
+        || id == personal_connections::ID
         || id == "mail-settings"
 }
 
@@ -378,6 +380,11 @@ impl Screen for SettingsScreen {
             ACT_OPEN_HOME => {
                 if external::home_assistant_offered() {
                     app::show_detail(external::home_assistant_screen_new());
+                }
+            }
+            ACT_PERSONAL_CONNECTIONS => {
+                if personal_connections::offered() {
+                    app::show_detail(personal_connections::new());
                 }
             }
             ACT_SLEEP => {

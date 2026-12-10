@@ -91,6 +91,9 @@ pub(crate) const ACTION_STRIDE: isize = 64;
 #[derive(Default)]
 pub(crate) struct PullsScreen {
     pub project: Project,
+    pub review_quality: Option<briareus_core::review_quality::ReviewQuality>,
+    pub req_review_quality: Slot,
+    pub review_quality_error: Option<String>,
     /// The `pulls` answer; `Json::Null` until read.
     pub board: Json,
     pub pulls: Vec<PullSummary>,
@@ -191,6 +194,12 @@ pub(crate) const ACT_REVIEW_SECURITY: i32 = 1133;
 /// The approvals card's actions, APPROVAL_ACTIONS of them.
 pub(crate) const ACT_REVIEW_APPROVALS: i32 = 1134;
 pub(crate) const ACT_REVIEW_APPROVALS_LAST: i32 = ACT_REVIEW_APPROVALS + APPROVAL_ACTIONS - 1;
+pub(crate) const ACT_MORE_COMMITS: i32 = 1139;
+pub(crate) const ACT_REVIEW_DECISION_EDIT: i32 = 1140;
+pub(crate) const ACT_REVIEW_DECISION_VERDICT: i32 = 1141;
+pub(crate) const ACT_REVIEW_DECISION_VERIFICATION: i32 = 1142;
+pub(crate) const ACT_REVIEW_DECISION_SAVE: i32 = 1143;
+pub(crate) const ACT_REVIEW_DECISION_CANCEL: i32 = 1144;
 /// The Files changed tab's own actions, PULL_FILES_ACTIONS of them.
 pub(crate) const ACT_FILES_BASE: i32 = 1200;
 
@@ -297,6 +306,14 @@ pub(crate) struct PullReviews {
     pub outcome: Option<ReviewOutcome>,
     /// The approvals card under the outcome, initialised with the reviews (pull_review_writes::review_approvals_init).
     pub approvals: ApprovalForm,
+    pub approval_requirement: Option<briareus_core::review_outcome::ReviewApprovals>,
+    pub req_approvals: Slot,
+    pub approvals_error: Option<String>,
+    pub decisions: Option<Vec<briareus_core::code_reviews::CodeReviewDecision>>,
+    pub req_decisions: Slot,
+    pub decisions_error: Option<String>,
+    /// The decision being edited and the selected verdict and verification.
+    pub decision_edit: Option<(i64, Option<usize>, usize)>,
     /// "What the pass examined" unfolded in the pull request's security block.
     pub security_open: bool,
     /// The opened review whose own security pass is unfolded.
@@ -314,6 +331,12 @@ pub(crate) struct PullScreen {
     pub summary: Option<PullSummary>,
     /// The `pull` answer; `Json::Null` until read.
     pub pr: Json,
+    pub checks: Option<briareus_core::pull_details::PullChecks>,
+    pub req_checks: Slot,
+    pub checks_error: Option<String>,
+    pub commits: Option<briareus_core::pull_details::PullCommitsPage>,
+    pub req_commits: Slot,
+    pub commits_error: Option<String>,
     pub row: Option<PullSummary>,
     pub row_read: bool,
     /// The server's `actions`.

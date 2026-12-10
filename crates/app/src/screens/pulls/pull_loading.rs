@@ -4,6 +4,7 @@
 use super::actions::row_actions;
 use super::internal::*;
 use super::list_loading::pulls_read;
+use super::pull_details::{pull_details_load, pull_details_reset};
 use super::pull_issue_projects::issue_projects_load;
 use super::pull_preview::run_resume;
 use super::pull_reviews::reviews_load;
@@ -197,7 +198,12 @@ fn pull_done(s: &mut PullScreen, cx: &Cx, req: Request) {
         pull_finish_poll(s, cx);
         return;
     }
-    s.pr = req.result.as_ref().unwrap_or(&NULL).get("pr").clone();
+    let pr = req.result.as_ref().unwrap_or(&NULL).get("pr");
+    if !s.pr.is_null() && ["headSha", "baseRef"].iter().any(|key| pr.get(key).str() != s.pr.get(key).str()) {
+        pull_details_reset(s);
+    }
+    s.pr = pr.clone();
+    pull_details_load(s, cx);
     s.error = None;
     // The description is its own read, once per visit and on refresh.
     if s.pr.get("body").str().is_none() && !s.body_read && s.req_body.is_none() && store::supports("pull_description") {

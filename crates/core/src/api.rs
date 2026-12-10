@@ -704,9 +704,22 @@ impl ApiClient {
                 ApiError::http(400, "Invalid saved prompt title or body (limits: 120 and 20000 UTF-16 units).")
             })?;
         }
-        let result = self.call_route(name, route, &mut rest, timeout_ms);
+        let mut result = self.call_route(name, route, &mut rest, timeout_ms);
         if scrub {
             ssh_secrets_scrub(&mut rest);
+        }
+        if matches!(name, "set_me_github" | "set_me_home_assistant") && let Some(Json::String(token)) = rest.get_mut("token") {
+            // A refusal can come from an upstream service. Keep the submitted token out of its displayed diagnostics.
+            if let Err(error) = &mut result && !token.is_empty() {
+                for text in [&mut error.message, &mut error.code].into_iter().flatten() {
+                    if text.contains(token.as_str()) {
+                        let redacted = text.replace(token.as_str(), "[redacted]");
+                        wipe_string(text);
+                        *text = redacted;
+                    }
+                }
+            }
+            wipe_string(token);
         }
         result
     }
@@ -860,6 +873,8 @@ pub static ROUTES: &[ApiRoute] = &[
     r("pull", "GET", "pulls/{pr}"),
     r("pull_description", "GET", "pulls/{pr}/description"),
     r("pull_files", "GET", "pulls/{pr}/files"),
+    r("pull_checks", "GET", "pulls/{pr}/checks"),
+    r("pull_commits", "GET", "pulls/{pr}/commits"),
     r("pull_comments", "GET", "pulls/{pr}/comments"),
     r("pull_reviews", "GET", "pulls/{pr}/reviews"),
     r("pull_review_comments", "GET", "pulls/{pr}/review-comments"),
@@ -869,9 +884,13 @@ pub static ROUTES: &[ApiRoute] = &[
     // with its `verification` and `comments` (code_reviews).
     r("update_code_review", "PATCH", "pulls/{pr}/code-reviews/{reviewId}"),
     r("update_code_review_finding", "PATCH", "pulls/{pr}/code-reviews/{reviewId}/findings/{findingId}"),
+    r("code_review_decisions", "GET", "pulls/{pr}/code-review-decisions"),
+    r("update_code_review_decision", "PATCH", "pulls/{pr}/code-review-decisions/{decisionId}"),
+    r("review_quality", "GET", "review-quality"),
     // A person records their approval of the reviewed head (`headSha`, an optional `note`) or withdraws one of theirs;
     // each answers the requirement and the outcome computed after it (review_approvals).
     r("approve_pull", "POST", "pulls/{pr}/approvals"),
+    r("pull_approvals", "GET", "pulls/{pr}/approvals"),
     r("withdraw_pull_approval", "POST", "pulls/{pr}/approvals/{approvalId}/withdraw"),
     r("merge_pull", "POST", "pulls/{pr}/merge"),
     r("update_pull", "PATCH", "pulls/{pr}"), // its `title`, `body`, `labels` and `assignees`; a list replaces the old one
@@ -996,6 +1015,12 @@ pub static ROUTES: &[ApiRoute] = &[
     r("set_forge_deploy_script", "PUT", "forge/accounts/{account}/servers/{server}/sites/{site}/deployment-script"),
     r("forge_env", "GET", "forge/accounts/{account}/servers/{server}/sites/{site}/env"),
     r("set_forge_env", "PUT", "forge/accounts/{account}/servers/{server}/sites/{site}/env"),
+    r("me_github", "GET", "me/github"),
+    r("set_me_github", "PUT", "me/github"),
+    r("delete_me_github", "DELETE", "me/github"),
+    r("me_home_assistant", "GET", "me/home-assistant"),
+    r("set_me_home_assistant", "PUT", "me/home-assistant"),
+    r("delete_me_home_assistant", "DELETE", "me/home-assistant"),
     // Memories
     r("memories", "GET", "memories"),
     r("create_memory", "POST", "memories"),

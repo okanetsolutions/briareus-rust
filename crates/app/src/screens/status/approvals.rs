@@ -113,7 +113,7 @@ impl StatusScreen {
         let StatusApproval { form, outcome, listed, req, id, .. } = &mut self.approvals[index];
         let id = *id;
         // No other write of Status's holds this one back (C `no_other_write`).
-        let host = ApprovalHost { approvals: if *listed { outcome.as_ref().map(|o| &o.approvals) } else { None }, busy: false };
+        let host = ApprovalHost { approvals: if *listed { outcome.as_ref().map(|o| &o.approvals) } else { None }, ..Default::default() };
         form.action(cx, action, arg, host, |operation, args| {
             // A read under way may predate the write and gives way (the host's `before_write`).
             *req = None;
@@ -204,7 +204,7 @@ impl StatusScreen {
         }
         let Some(outcome) = &a.outcome else { return };
         review_outcome_card(doc, x, w, outcome, true);
-        let host = ApprovalHost { approvals: if a.listed { Some(&outcome.approvals) } else { None }, busy: false };
+        let host = ApprovalHost { approvals: if a.listed { Some(&outcome.approvals) } else { None }, ..Default::default() };
         a.form.layout(doc, x, w, &host);
     }
 
