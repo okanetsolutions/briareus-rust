@@ -21,7 +21,7 @@ impl IssueScreen {
         let t = theme();
         side_heading(doc, c, count, if self.busy { "Actions \u{B7} starting\u{2026}" } else { "Actions" });
         if start && issue_is_epic(&self.issue) {
-            let text = "An epic is worked by an orchestrator, one sub-issue at a time. Start it from the web dashboard, where its models are picked, or start one of its sub-issues here.";
+            let text = "An orchestrator works through an epic one sub-issue at a time. You can start a session on one of its sub-issues here.";
             doc.text(c.x, c.w, text, FontId::Caption, t.secondary, DT_WORDBREAK);
         } else if start {
             let label = if self.busy { "Starting\u{2026}" } else { "Start a session on this issue" };

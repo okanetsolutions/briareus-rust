@@ -202,7 +202,7 @@ impl Screen for PairingScreen {
         doc.y += row_h;
         doc.box_end(bx, 0);
         doc.space(px(8));
-        let help = "Create a token on the web dashboard under Settings \u{2192} Devices and clients, with Manage or Read-only access.";
+        let help = "Ask an admin to issue a token on the server with npm run create-token -- --label Desktop --permission manage --repo owner/name (use read for read-only access).";
         doc.text(x + px(4), col - px(8), help, FontId::Footnote, t.secondary, DT_LEFT | DT_WORDBREAK);
         doc.space(px(24));
         let enabled = self.can_connect();

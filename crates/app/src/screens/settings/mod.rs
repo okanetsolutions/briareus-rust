@@ -180,7 +180,7 @@ fn unavailable(call: &str, path: &str, what: &str, manage: &str) -> Option<Strin
     });
     Some(if listed {
         format!(
-            "{what} need an Admin token, and this device's token is {permission}. Create an Admin token on the web dashboard under Settings \u{2192} Devices and clients and connect with it."
+            "{what} need an Admin token, and this device's token is {permission}. Ask an admin to issue one on the server with npm run create-token -- --label Desktop --permission admin, then connect with it."
         )
     } else {
         format!("This server does not offer {what} (GET /{path}) on its client API. Update the server to manage {manage} here.")
