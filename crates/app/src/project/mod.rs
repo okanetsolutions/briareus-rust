@@ -15,6 +15,8 @@
 
 pub mod board;
 pub mod db;
+pub mod deployments;
+pub mod envoyer;
 pub mod files;
 pub mod forge;
 pub mod github;
