@@ -460,6 +460,13 @@ const ROUTE_TABLE: &[Expected] = &[
     x("delete_mcp_server", "DELETE", "settings/mcp/servers/{id}"),
     x("connect_mcp_server", "POST", "settings/mcp/servers/{id}/connect"),
     x("finish_mcp_sign_in", "POST", "settings/mcp/servers/{id}/finish-sign-in"),
+    x("memories", "GET", "memories"),
+    x("create_memory", "POST", "memories"),
+    x("update_memory", "PUT", "memories/{id}"),
+    x("delete_memory", "DELETE", "memories/{id}"),
+    x("memory_policy", "POST", "memories/{id}/policy"),
+    x("merge_memories", "POST", "memories/merge"),
+    x("memories_health", "GET", "memories/health"),
 ];
 
 #[test]

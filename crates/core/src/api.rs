@@ -975,6 +975,14 @@ pub static ROUTES: &[ApiRoute] = &[
     r("set_forge_deploy_script", "PUT", "forge/accounts/{account}/servers/{server}/sites/{site}/deployment-script"),
     r("forge_env", "GET", "forge/accounts/{account}/servers/{server}/sites/{site}/env"),
     r("set_forge_env", "PUT", "forge/accounts/{account}/servers/{server}/sites/{site}/env"),
+    // Memories
+    r("memories", "GET", "memories"),
+    r("create_memory", "POST", "memories"),
+    r("update_memory", "PUT", "memories/{id}"),
+    r("delete_memory", "DELETE", "memories/{id}"),
+    r("memory_policy", "POST", "memories/{id}/policy"),
+    r("merge_memories", "POST", "memories/merge"),
+    r("memories_health", "GET", "memories/health"),
 ];
 
 /// The table entry for a call name, or `None` for a name this app does not make.
