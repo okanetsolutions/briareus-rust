@@ -2,6 +2,7 @@
 
 use super::internal::*;
 use super::rows::{layout_move_arrows, paint_back, project_row, project_row_form_id, provider_row, section_title};
+use super::server_admin::{ACT_OPEN_ADMIN, Section};
 use super::{
     SettingsScreen, external, forge_form_id, github_list, is_store_client, loading, row_id, rows, settings_unavailable,
     ssh_form_id, ssh_row_id, ssh_unavailable,
@@ -19,6 +20,14 @@ fn row_h() -> i32 {
 
 fn muted_text(doc: &mut Doc, w: i32, text: &str) {
     doc.text(px(8), w - px(16), text, FontId::Footnote, theme().muted, DT_WORDBREAK);
+}
+
+fn layout_server_admin(doc: &mut Doc, w: i32, selected: Option<&str>) {
+    for (i, section) in Section::ALL.into_iter().enumerate().filter(|(_, section)| section.offered()) {
+        doc.space(px(8));
+        let style = if selected == Some(section.id()) { ButtonStyle::Prominent } else { ButtonStyle::Bordered };
+        doc.button(px(8), w - px(16), section.title(), style, ACT_OPEN_ADMIN, i as isize, true);
+    }
 }
 
 fn layout_mcp(s: &SettingsScreen, doc: &mut Doc, w: i32, selected: Option<&str>) {
@@ -231,6 +240,7 @@ pub fn settings_layout(s: &mut SettingsScreen, cx: &Cx, doc: &mut Doc) {
         if external::mcp_settings_supported("settings_mcp_servers") {
             layout_mcp(s, doc, w, selected);
         }
+        layout_server_admin(doc, w, selected);
         doc.space(px(8));
         return;
     }
@@ -252,6 +262,7 @@ pub fn settings_layout(s: &mut SettingsScreen, cx: &Cx, doc: &mut Doc) {
     if external::mcp_settings_supported("settings_mcp_servers") {
         layout_mcp(s, doc, w, selected);
     }
+    layout_server_admin(doc, w, selected);
 }
 
 fn layout_providers(s: &SettingsScreen, doc: &mut Doc, w: i32, selected: Option<&str>) {

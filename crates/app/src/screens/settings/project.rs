@@ -4,6 +4,7 @@
 
 use super::internal::*;
 use super::project_fields::{is_multiline, line_count};
+use super::project_ops::{ACT_BACK_UP_DATABASE, ACT_UPDATE_CHECKOUT, BACKUP, ProjectOperation, UPDATE};
 use super::rows::project_row_form_id;
 use super::{external, form_id, loading, row_id, set_g_tab, settings_select_id};
 use crate::app;
@@ -64,6 +65,7 @@ pub struct FormScreen {
     pub(crate) req_save: Slot,
     pub(crate) req_delete: Slot,
     pub(crate) req_runtimes: Slot,
+    pub(super) operations: [ProjectOperation; 2],
     // C `modal`/`retired` are not needed: a destroy asked for while the leave confirmation is up is deferred until
     // `can_leave` returns, and a second `can_leave` meanwhile finds the screen busy.
     pub(crate) dirty: bool,
@@ -102,6 +104,7 @@ impl FormScreen {
         self.form_set_id(cx, row_id(&self.row));
         self.form_fill(Some(cx));
         self.github.reset(self.row.get("repo").str());
+        self.load_project_operations(cx);
         cx.relayout();
         cx.header_changed();
         loading::settings_projects_changed(self.id);
@@ -220,6 +223,7 @@ impl Screen for FormScreen {
         self.req_save = None;
         self.req_delete = None;
         self.req_runtimes = None;
+        self.operations = Default::default();
         self.github.reset(None);
         self.destroy_edits();
     }
@@ -243,6 +247,8 @@ impl Screen for FormScreen {
             ACT_SAVE => self.form_save(cx),
             ACT_CLONE => self.form_clone(cx),
             ACT_DELETE => self.form_delete(cx),
+            ACT_UPDATE_CHECKOUT => self.run_project_operation(cx, UPDATE),
+            ACT_BACK_UP_DATABASE => self.run_project_operation(cx, BACKUP),
             ACT_TAB => {
                 if arg < 0 || arg as usize >= T_COUNT {
                     return;
@@ -353,6 +359,7 @@ impl Screen for FormScreen {
                 return;
             }
             self.form_ensure_controls(cx);
+            self.load_project_operations(cx);
             // Asked once the screen is up: a screen made and then refused (its predecessor kept its changes) asks nothing.
             if self.catalog.is_none() && !store::is_pending(&self.req_runtimes) {
                 self.load_runtimes(cx);
@@ -373,6 +380,10 @@ impl Screen for FormScreen {
                 }
             }
         }
+    }
+
+    fn refresh(&mut self, cx: &Cx) {
+        self.load_project_operations(cx);
     }
 
     fn can_leave(&mut self, _cx: &Cx) -> bool {
@@ -423,6 +434,7 @@ pub fn project_settings_screen_new(row: Option<&Json>, defaults: Option<&Json>) 
         req_save: None,
         req_delete: None,
         req_runtimes: None,
+        operations: Default::default(),
         dirty: false,
         filling: false,
         shown: false,

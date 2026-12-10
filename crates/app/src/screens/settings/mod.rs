@@ -38,10 +38,12 @@ pub mod loading;
 pub mod project;
 pub mod project_controls;
 pub mod project_fields;
+pub(crate) mod project_ops;
 pub mod project_review;
 pub mod project_view;
 pub mod repos;
 pub mod rows;
+pub(crate) mod server_admin;
 pub mod sidebar_view;
 pub mod ssh;
 pub mod ssh_body;
@@ -161,7 +163,7 @@ pub fn forge_form_id(id: f64) -> String {
 /// account's, an MCP server's, the smart home's or a mailbox's.
 pub fn is_form_id(id: Option<&str>) -> bool {
     let Some(id) = id else { return false };
-    ["settings-project:", "settings-provider:", "settings-ssh:", "settings-forge:", "settings-github:", "settings-mcp:", "mail-settings:"]
+    ["settings-project:", "settings-provider:", "settings-ssh:", "settings-forge:", "settings-github:", "settings-mcp:", "settings-admin:", "mail-settings:"]
         .iter()
         .any(|p| id.starts_with(p))
         || id == "settings-home"
@@ -378,6 +380,11 @@ impl Screen for SettingsScreen {
             ACT_OPEN_HOME => {
                 if external::home_assistant_offered() {
                     app::show_detail(external::home_assistant_screen_new());
+                }
+            }
+            server_admin::ACT_OPEN_ADMIN => {
+                if let Some(&section) = server_admin::Section::ALL.get(arg as usize).filter(|section| section.offered()) {
+                    app::show_detail(server_admin::new(section));
                 }
             }
             ACT_SLEEP => {

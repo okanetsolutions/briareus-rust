@@ -35,6 +35,7 @@ pub mod review_approvals;
 pub mod review_outcome;
 pub mod review_security;
 pub mod saved_prompt;
+pub mod server_admin;
 pub mod server_stats;
 pub mod server_stats_view;
 pub mod session_overview;
