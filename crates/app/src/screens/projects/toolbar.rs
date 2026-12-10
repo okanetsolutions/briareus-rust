@@ -15,6 +15,7 @@ use crate::store;
 use crate::theme::{
     DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, FontId, blend, px, rgb, theme,
 };
+use briareus_core::json::Json;
 use windows::Win32::Foundation::{POINT, RECT};
 use windows::Win32::UI::WindowsAndMessaging::WHEEL_DELTA;
 
@@ -372,12 +373,30 @@ pub fn sidebar_footer_paint(cv: &mut Canvas, rc: &RECT, out: &mut FooterRects, s
     out.signout_rc = c;
 }
 
-fn sign_out() {
-    let message = "The device token and the saved conversations are removed from this computer. Revoke the token itself in web Settings.";
+pub(crate) fn sign_out() {
+    if store::with_store(|s| store::is_pending(&s.revoke_token)) {
+        return;
+    }
+    let operation = "revoke_token";
+    let message = if store::supports(operation) {
+        "The device token will be revoked on the server. The token and saved conversations will be removed from this computer."
+    } else {
+        "The device token and the saved conversations are removed from this computer. Revoke the token itself in web Settings."
+    };
     if !app::confirm("Sign out of this dashboard?", message, Some("Sign out"), true) {
         return;
     }
-    store::forget();
+    if store::supports(operation) {
+        let request = store::call(operation, Json::Null, 0, |req| {
+            let notice = (!req.ok).then_some(
+                "You signed out of this computer. The device token may still be valid on the server. Revoke it in web Settings.",
+            );
+            store::forget(notice);
+        });
+        store::with_store(|s| s.revoke_token = Some(request));
+    } else {
+        store::forget(None);
+    }
 }
 
 /// The strip's own actions, the same on both screens. True when handled (C `screen_projects_sidebar_common_action`).

@@ -62,6 +62,8 @@ pub struct Store {
     pub active: bool,
     /// The saved-response cache of this connection; shared with workers, which take a clone of the `Arc`.
     pub cache: Option<Arc<DiskCache>>,
+    /// Sign-out request shared by the sidebar screens.
+    pub revoke_token: Slot,
     /// Memory-only SSH decision interlocks and shared cooldowns, one queue per device/project scope.
     pub ssh_approvals: Vec<SshApprovalQueue>,
     /// Inbox cooldown (GetTickCount64 ms) surviving navigation.
@@ -130,6 +132,7 @@ fn drop_client() {
     crate::attach_list::attach_lists_disconnect();
     crate::image_cache::reset();
     let client = with_store(|s| {
+        s.revoke_token = None;
         s.status_detail_retry_until = 0.0;
         s.status_message_retry_until = 0.0;
         s.mail_wake_state = Json::Null;
@@ -421,14 +424,16 @@ pub fn connect(server: &str, token: &str) {
     start_pairing(PairJob { client, address, token, saved: None });
 }
 /// Removes local credentials and saved conversations only.
-pub fn forget() {
+pub fn forget(notice: Option<&str>) {
     let server = with_store(|s| s.server.clone().unwrap_or_default());
     if let Some(address) = ServerAddress::parse(&server) {
         credentials_remove(&address.origin);
     }
     drop_client();
-    set_error(None);
+    set_error(notice);
     cache_remove_all();
+    // Tests clear their own credentials without changing the Windows user's saved server.
+    #[cfg(not(test))]
     credentials::settings_remove_origin();
     with_store(|s| s.server = Some(String::new()));
     notify();
