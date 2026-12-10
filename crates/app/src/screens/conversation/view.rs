@@ -285,6 +285,31 @@ impl ConversationScreen {
         if store::supports("delete") {
             header_button(info, 0xE74D, "\u{1F5D1} Delete", ACT_MENU_ITEM + MENU_DELETE, can, true);
         }
+        if store::can_manage() {
+            if store::supports("qa_loop") {
+                let on = ss.qa_loop_on();
+                let label = if on { "QA loop: On" } else { "QA loop: Off" };
+                info.buttons.push(HeaderButton {
+                    glyph: if on { '\u{E73A}' } else { '\u{E739}' },
+                    action: ACT_MENU_ITEM + MENU_QA_LOOP,
+                    enabled: can,
+                    label: label.into(),
+                    tip: Some(label.into()),
+                    ..Default::default()
+                });
+            }
+            if store::supports("link_pr") {
+                let label = "Link a pull request\u{2026}";
+                info.buttons.push(HeaderButton {
+                    glyph: '\u{E71B}',
+                    action: ACT_MENU_ITEM + MENU_LINK_PR,
+                    enabled: can,
+                    label: label.into(),
+                    tip: Some(label.into()),
+                    ..Default::default()
+                });
+            }
+        }
     }
 
     /// C `screen_conversation_menu_choice`.
@@ -329,13 +354,28 @@ impl ConversationScreen {
             MENU_CLOSE => self.confirm_and_mutate(cx, "close"),
             MENU_REOPEN => self.confirm_and_mutate(cx, "reopen"),
             MENU_DELETE => self.confirm_and_mutate(cx, "delete"),
+            MENU_QA_LOOP => {
+                let mut extra = Json::object();
+                extra.set_bool("on", !ss.qa_loop_on());
+                self.mutate(cx, "qa_loop", Some(extra));
+            }
+            MENU_LINK_PR => {
+                self.dialog_open = true;
+                let input = crate::dialogs::dialog_text(app::dialog_owner(), "Link a pull request", "Pull request number or URL", "Link", None);
+                self.dialog_open = false;
+                if let Some(pr) = input.as_deref().map(str::trim).filter(|pr| !pr.is_empty()) {
+                    let mut extra = Json::object();
+                    extra.set_str("pr", Some(pr));
+                    self.mutate(cx, "link_pr", Some(extra));
+                }
+            }
             _ => {}
         }
     }
 
     /// C `screen_conversation_conversation_action`.
     pub(crate) fn action_view(&mut self, cx: &Cx, action: i32, arg: isize) {
-        if action > ACT_MENU_ITEM && action <= ACT_MENU_ITEM + MENU_RESOURCES {
+        if action > ACT_MENU_ITEM && action <= ACT_MENU_ITEM + MENU_LINK_PR {
             self.menu_choice(cx, action - ACT_MENU_ITEM);
             return;
         }
