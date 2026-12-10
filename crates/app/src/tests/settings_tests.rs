@@ -109,11 +109,14 @@ fn settings_sidebar_explains_a_token_without_admin_access() {
     f.mount(&s);
     s.with(|s, cx| s.visible(cx, true));
     let doc = testing::draw(&s);
-    let why = "Project settings need an Admin token, and this device's token is manage. Create an Admin token on the web dashboard under Settings \u{2192} Devices and clients and connect with it.";
-    assert!(testing::find(&doc, why).is_some());
+    for section in ["Project settings", "SSH servers"] {
+        assert!(doc.items.iter().any(|i| i.text.as_deref().is_some_and(|t| {
+            t.starts_with(section) && t.contains("token is manage")
+                && t.contains("npm run create-token -- --label Desktop --permission admin")
+        })));
+    }
+    assert!(doc.items.iter().all(|i| [&i.text, &i.tip].into_iter().flatten().all(|t| !t.contains("web dashboard"))));
     assert!(!doc.items.iter().any(|i| i.action == ACT_NEW_PROJECT));
-    let ssh = "SSH servers need an Admin token, and this device's token is manage. Create an Admin token on the web dashboard under Settings \u{2192} Devices and clients and connect with it.";
-    assert!(testing::find(&doc, ssh).is_some());
     assert_eq!(f.reads(), 0);
 }
 

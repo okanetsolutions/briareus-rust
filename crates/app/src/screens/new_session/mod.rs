@@ -413,7 +413,7 @@ impl Screen for NewSessionScreen {
         doc.text(x, col, "Pick a provider and model below, then describe what to build.", FontId::Body, t.muted, DT_CENTER | DT_WORDBREAK);
         if self.projects.is_empty() {
             doc.space(px(16));
-            doc.text(x, col, "No projects yet, so there is nothing to build. Add one in Settings \u{2192} Projects on the web dashboard.", FontId::Footnote, t.muted, DT_CENTER | DT_WORDBREAK);
+            doc.text(x, col, "No projects yet, so there is nothing to build. Add one in Settings \u{2192} Projects.", FontId::Footnote, t.muted, DT_CENTER | DT_WORDBREAK);
         }
     }
 
