@@ -198,7 +198,7 @@ impl ProjectSsh {
             return;
         }
         self.load(cx);
-        if self.global && !self.show_registry_rows() {
+        if !registry {
             doc.space(px(16));
             self.layout_list(doc, 0, w);
             return;

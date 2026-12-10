@@ -74,6 +74,7 @@ fn ssh_resource_summary_parses_latest_metrics_and_freshness() {
     assert!(!reading.stale);
     let sample = reading.latest.unwrap();
     assert_eq!(sample.at_ms, StatNumber::known(1729000020000.0));
+    assert_eq!(sample.error, None);
     assert_eq!(sample.cpu, StatNumber::known(0.0));
     assert_eq!(sample.memory, StatNumber::known(64.0));
     assert_eq!(sample.load, [1.25, 0.8, 0.5].map(StatNumber::known));
@@ -82,6 +83,15 @@ fn ssh_resource_summary_parses_latest_metrics_and_freshness() {
     assert!(!reading.enabled);
     assert!(reading.stale);
     assert!(reading.latest.is_none());
+}
+
+#[test]
+fn ssh_resource_summary_keeps_the_error_from_a_failed_sample() {
+    let row = Json::parse_str(r#"{"latest":{"at":1729000020000,"metrics":null,"error":"Sampling failed"}}"#).unwrap();
+    let sample = ssh_resource_reading(&row).latest.unwrap();
+    assert_eq!(sample.error.as_deref(), Some("Sampling failed"));
+    assert_eq!(sample.cpu, StatNumber::NONE);
+    assert_eq!(sample.memory, StatNumber::NONE);
 }
 
 #[test]

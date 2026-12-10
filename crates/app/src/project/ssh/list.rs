@@ -13,12 +13,8 @@ use briareus_core::ssh_servers::{ssh_resource_reading, ssh_server_folder_open, s
 use briareus_core::stats::{StatsUnit, stats_axis, stats_percent};
 
 impl ProjectSsh {
-    pub(crate) fn show_registry_rows(&self) -> bool {
-        offered() && (self.rows.count() > 0 || self.resources.is_none() || !store::supports("ssh_servers"))
-    }
-
     pub(crate) fn global_rows(&self) -> &Json {
-        if self.show_registry_rows() {
+        if offered() {
             &self.rows
         } else if store::supports("ssh_servers") {
             self.resources.as_ref().unwrap_or(&Json::Null)
@@ -40,22 +36,28 @@ impl ProjectSsh {
         if !reading.enabled {
             doc.text(x, w, "Monitoring off", FontId::Caption, t.muted, DT_WORDBREAK);
         }
-        if let Some(sample) = reading.latest {
-            let stale = reading.stale || self.resource_error.is_some();
-            let age = stats_age(sample.at_ms, crate::common::now_seconds() as f64);
-            let freshness = if stale { format!("Stale · {age}") } else { format!("Fresh · {age}") };
-            doc.text(x, w, &freshness, FontId::Caption, if stale { t.warning } else { t.muted }, DT_WORDBREAK);
-            let load = sample.load.map(|n| stats_axis(StatsUnit::Number, n));
-            let text = format!("CPU {} · Memory {}", stats_percent(sample.cpu), stats_percent(sample.memory));
-            doc.text(x, w, &text, FontId::Footnote, t.secondary, DT_WORDBREAK);
-            let text = format!("Load {} / {} / {} (1 / 5 / 15 min)", load[0], load[1], load[2]);
-            doc.text(x, w, &text, FontId::Footnote, t.secondary, DT_WORDBREAK);
-            for (mount, value) in sample.disks {
-                let text = format!("Disk {mount} · {} used", stats_percent(value));
-                doc.text(x, w, &text, FontId::Footnote, t.secondary, DT_WORDBREAK);
+        let Some(sample) = reading.latest else {
+            if reading.enabled {
+                doc.text(x, w, "Waiting for a resource sample", FontId::Caption, t.muted, DT_WORDBREAK);
             }
-        } else if reading.enabled {
-            doc.text(x, w, "Waiting for a resource sample", FontId::Caption, t.muted, DT_WORDBREAK);
+            return;
+        };
+        if let Some(error) = &sample.error {
+            doc.text(x, w, error, FontId::Footnote, t.warning, DT_WORDBREAK);
+            return;
+        }
+        let stale = reading.stale || self.resource_error.is_some();
+        let age = stats_age(sample.at_ms, crate::common::now_seconds() as f64);
+        let freshness = if stale { format!("Stale · {age}") } else { format!("Fresh · {age}") };
+        doc.text(x, w, &freshness, FontId::Caption, if stale { t.warning } else { t.muted }, DT_WORDBREAK);
+        let load = sample.load.map(|n| stats_axis(StatsUnit::Number, n));
+        let text = format!("CPU {} · Memory {}", stats_percent(sample.cpu), stats_percent(sample.memory));
+        doc.text(x, w, &text, FontId::Footnote, t.secondary, DT_WORDBREAK);
+        let text = format!("Load {} / {} / {} (1 / 5 / 15 min)", load[0], load[1], load[2]);
+        doc.text(x, w, &text, FontId::Footnote, t.secondary, DT_WORDBREAK);
+        for (mount, value) in sample.disks {
+            let text = format!("Disk {mount} · {} used", stats_percent(value));
+            doc.text(x, w, &text, FontId::Footnote, t.secondary, DT_WORDBREAK);
         }
     }
 
@@ -86,7 +88,7 @@ impl ProjectSsh {
         let rows = self.global_rows();
         let mut history_ids = Vec::new();
         let history_supported = store::supports("ssh_resources");
-        let registry = self.show_registry_rows();
+        let registry = offered();
         let folders = ssh_server_folders(rows, &projects, Some(""));
         for (f, folder) in folders.items().iter().enumerate() {
             let indices = folder.get("indices");

@@ -4,15 +4,19 @@
 use crate::app;
 use crate::canvas::Canvas;
 use crate::doc::{Doc, Paint};
+use crate::project::ssh::{internal::A_TAB, servers_ssh_sessions_reset};
 use crate::screens::projects::ACT_SSH;
 use crate::screens::projects::{sidebar_footer_paint, sidebar_top};
-use crate::screens::ssh_servers::{SSH_ACTION, TIMER_RESOURCES};
+use crate::screens::ssh_servers::{SSH_ACTION, SshServersScreen, TIMER_RESOURCES};
 use crate::screens::{self, HeaderInfo, ScreenKind};
 use crate::sidebar_footer_controls::FooterRects;
 use crate::store::with_store;
+use crate::terminal as term;
 use crate::testing::{self, ScreenFixture};
 use briareus_core::api::TransportResponse;
+use briareus_core::json::Json;
 use briareus_core::models::Route;
+use std::rc::Rc;
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Gdi::{CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject};
 use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, SW_SHOWNA, ShowWindow};
@@ -161,6 +165,26 @@ fn ssh_monitoring_read_token_sees_values_and_the_reported_sample_freshness() {
 }
 
 #[test]
+fn ssh_monitoring_failed_sample_shows_a_warning_in_place_of_readings() {
+    let mut f = ScreenFixture::new(vec![monitoring_route("/ssh/servers")]);
+    f.set_permission("read");
+    f.state().read_response = Some(r#"{"servers":[{"id":1,"label":"Monitored host","monitoringEnabled":true,
+        "stale":false,"latest":{"at":1729000020000,"metrics":null,"error":"Sampling failed"}}],
+        "intervalSeconds":60,"retentionHours":24}"#.into());
+    let s = screens::ssh_servers::new();
+    f.mount(&s);
+    s.with(|s, cx| s.visible(cx, true));
+    f.pump(1);
+    let doc = testing::draw(&s);
+    let warning = testing::find(&doc, "Sampling failed").expect("the sample error");
+    assert_eq!(doc.items[warning].color, crate::theme::theme().warning);
+    assert!(doc.items.iter().filter_map(|i| i.text.as_deref()).all(|text| {
+        !text.starts_with("Fresh") && !text.starts_with("CPU ") && !text.starts_with("Load ")
+    }));
+    s.destroy();
+}
+
+#[test]
 fn ssh_monitor_readings_join_the_terminal_rows_by_server_id() {
     let mut catalog = routes();
     catalog.push(monitoring_route("/ssh/servers"));
@@ -184,6 +208,42 @@ fn ssh_monitor_readings_join_the_terminal_rows_by_server_id() {
     assert!(sample > host);
     assert!(testing::find(&doc, "Monitored host").is_none());
     s.destroy();
+}
+
+#[test]
+fn ssh_admin_keeps_open_terminal_when_registry_read_fails_and_summary_loads() {
+    let mut catalog = routes();
+    catalog.push(monitoring_route("/ssh/servers"));
+    let mut f = ScreenFixture::new(catalog);
+    f.wrap_transport(|_, req| {
+        let (status, answer) = match req.url {
+            "https://example.com/api/v1/settings/ssh/servers" => (503, r#"{"error":"Registry unavailable"}"#),
+            "https://example.com/api/v1/ssh/servers" => (200, SUMMARY),
+            _ => return Err(Some("Unexpected URL".into())),
+        };
+        Ok(TransportResponse { status, content_type: Some("application/json".into()), retry_after: None, body: answer.as_bytes().to_vec() })
+    });
+    let s = screens::ssh_servers::new();
+    f.mount(&s);
+    term::set_launcher(Some(Rc::new(|_| Ok(()))));
+    let row = Json::parse_str(r#"{"id":1729000000001,"repo":"o/r","label":"Open terminal","username":"deploy","host":"fake.example"}"#).unwrap();
+    s.with_as(|s: &mut SshServersScreen, cx| s.ssh.connect_row(cx, &row)).unwrap();
+    assert_eq!(term::count(), 1);
+    s.with(|s, cx| s.visible(cx, true));
+    f.pump(2);
+
+    let doc = testing::draw(&s);
+    assert!(doc.items.iter().any(|i| i.action == SSH_ACTION + A_TAB && i.text.as_deref() == Some("Open terminal")));
+    s.with_as(|s: &mut SshServersScreen, _| {
+        assert_eq!(s.ssh.rows().count(), 0);
+        assert!(s.ssh.error().is_some());
+        assert!(s.ssh.resource_row(1729000000001.0).is_some());
+        let rect = s.ssh.term_rect();
+        assert!(rect.right > rect.left && rect.bottom > rect.top);
+    }).unwrap();
+    s.destroy();
+    servers_ssh_sessions_reset();
+    term::set_launcher(None);
 }
 
 #[test]

@@ -459,6 +459,32 @@ fn ssh_monitor_config_disappears_after_leaving_the_form() {
 }
 
 #[test]
+fn ssh_monitor_issue_survives_covering_the_form_and_blocks_leaving_until_done() {
+    let (f, form) = setup(ROW);
+    with_store(|s| s.routes.push(monitor_route("POST")));
+    {
+        let mut st = f.state();
+        st.write_response = Some(MONITOR_CONFIG.into());
+        st.block_write = true;
+    }
+    let pane = form.pane().unwrap();
+    pane.set_root(Some(form.clone()));
+    modal_answer(&form, ACT_SSH_MONITOR_ISSUE, 0, IDOK.0, None);
+    assert!(f.entered().wait(10000));
+    assert!(!pane.can_leave());
+
+    pane.push(crate::screens::placeholder_screen_new());
+    f.resume().set();
+    f.pump(1);
+    pane.pop();
+    assert_eq!(pane.top().as_ref(), Some(&form));
+    assert_eq!(copyable_config(&form), Json::parse_str(MONITOR_CONFIG));
+    assert!(pane.can_leave());
+    assert_eq!(f.writes(), 1);
+    pane.set_root(None);
+}
+
+#[test]
 fn ssh_monitor_issue_refusal_shows_the_error_and_keeps_unsaved_edits() {
     let (f, form) = setup(ROW);
     with_store(|s| s.routes.push(monitor_route("POST")));

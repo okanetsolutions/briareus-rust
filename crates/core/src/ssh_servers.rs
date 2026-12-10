@@ -106,6 +106,7 @@ pub fn ssh_server_folder_toggle(folded: &mut Json, repo: &str, query: Option<&st
 #[derive(Debug, PartialEq)]
 pub struct SshResourceSample {
     pub at_ms: StatNumber,
+    pub error: Option<String>,
     pub cpu: StatNumber,
     pub memory: StatNumber,
     pub load: [StatNumber; 3],
@@ -121,6 +122,7 @@ fn resource_sample(sample: &Json) -> Option<SshResourceSample> {
     let cpu = metrics.get("cpu");
     Some(SshResourceSample {
         at_ms,
+        error: sample.get("error").dup_nonempty(),
         cpu: stats_number(cpu.get("usagePercent"), false),
         memory: stats_number(metrics.get("memory").get("usedPercent"), false),
         load: std::array::from_fn(|i| stats_number(cpu.get("loadAverage").at(i), false)),

@@ -270,7 +270,7 @@ impl SshForm {
         args.set_num("id", self.id);
         self.req_monitor = Some(store::call(operation, args, 0, cx.deliver(move |s: &mut SshForm, cx, req: Request| {
             s.req_monitor = None;
-            if !s.shown || !s.current() || !s.monitor_offered(operation) {
+            if !s.current() || !s.monitor_offered(operation) {
                 return;
             }
             let result = req.result.as_ref().unwrap_or(&Json::Null);
@@ -288,13 +288,15 @@ impl SshForm {
             } else {
                 s.error = Some("The server did not confirm the monitoring change.".into());
             }
-            if let Some(error) = s.error.take() {
+            if s.error.is_none() {
+                loading::settings_ssh_changed();
+            }
+            if s.shown && let Some(error) = s.error.take() {
                 s.error_tab = ST_SERVER;
                 s.show_error(cx, error);
             } else {
                 cx.relayout();
                 cx.header_changed();
-                loading::settings_ssh_changed();
             }
         })));
         cx.relayout();
@@ -509,7 +511,6 @@ impl Screen for SshForm {
                 }
             }
         } else {
-            self.req_monitor = None;
             self.clear_monitor_config();
             for edit in self.edits.iter().flatten() {
                 // SAFETY: hides our own child Edit.
@@ -521,6 +522,9 @@ impl Screen for SshForm {
     }
 
     fn can_leave(&mut self, cx: &Cx) -> bool {
+        if store::is_pending(&self.req_monitor) {
+            return false;
+        }
         // C refuses while its own confirmation is up (`modal`); a Rust screen asked from inside its running callback is
         // never asked again (the pane treats it as the one navigating).
         if !self.dirty {
