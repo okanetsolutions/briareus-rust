@@ -88,7 +88,7 @@ impl ApiError {
             ApiErrorKind::InvalidAddress => {
                 "Enter an HTTPS server address, optionally ending in /api/v1, without credentials or query parameters.".into()
             }
-            ApiErrorKind::InvalidToken => "Paste the complete token from Settings \u{2192} Devices and clients.".into(),
+            ApiErrorKind::InvalidToken => "Paste the complete token issued by your server admin.".into(),
             ApiErrorKind::Redirected => {
                 "The server redirected this request. Check the Cloudflare Access exception for /api/v1 and /api/v1/*.".into()
             }

@@ -262,7 +262,9 @@ fn error_descriptions_for_every_kind() {
         describe(InvalidAddress, 0, None),
         "Enter an HTTPS server address, optionally ending in /api/v1, without credentials or query parameters."
     );
-    assert_eq!(describe(InvalidToken, 0, None), "Paste the complete token from Settings \u{2192} Devices and clients.");
+    let invalid_token = describe(InvalidToken, 0, None);
+    assert!(invalid_token.contains("Paste the complete token"));
+    assert!(invalid_token.contains("issued by your server admin"));
     assert_eq!(
         describe(Redirected, 302, None),
         "The server redirected this request. Check the Cloudflare Access exception for /api/v1 and /api/v1/*."

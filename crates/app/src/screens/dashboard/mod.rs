@@ -138,7 +138,7 @@ impl DashboardScreen {
         });
         let why = if listed {
             format!(
-                "The dashboard reads every project's spend, which needs an Admin token, and this device's token is {permission}. Create an Admin token on the web dashboard under Settings \u{2192} Devices and clients and connect with it."
+                "The dashboard reads every project's spend, which needs an Admin token, and this device's token is {permission}. Ask an admin to issue one on the server with npm run create-token -- --label Desktop --permission admin, then connect with it."
             )
         } else {
             "This server does not offer the usage ledger (GET /usage/all) on its client API. Update the server to see the dashboard here.".to_string()
