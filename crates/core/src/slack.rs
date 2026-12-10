@@ -183,24 +183,67 @@ pub struct Message {
 }
 
 impl Message {
-    pub fn page(result: &Json) -> Option<Page<Self>> {
-        Page::parse(result, "messages", |row| {
-            Some(Self {
-                ts: row.get("ts").str_nonempty()?.to_string(),
-                author: text(row, "user"),
-                bot_name: row.get("username").str_nonempty().or_else(|| row.get("bot_profile").get("name").str_nonempty()).unwrap_or("").to_string(),
-                text: text(row, "text"),
-                replies: row.get("reply_count").int_or(0),
-                files: row.get("files").items().iter().filter_map(|file| {
-                    let id = file.get("id").str_nonempty()?;
-                    Some(File {
-                        id: id.to_string(),
-                        name: file.get("name").str_nonempty().or_else(|| file.get("title").str_nonempty()).unwrap_or(id).to_string(),
-                    })
-                }).collect(),
-            })
+    fn parse(row: &Json) -> Option<Self> {
+        Some(Self {
+            ts: row.get("ts").str_nonempty()?.to_string(),
+            author: text(row, "user"),
+            bot_name: row.get("username").str_nonempty().or_else(|| row.get("bot_profile").get("name").str_nonempty()).unwrap_or("").to_string(),
+            text: text(row, "text"),
+            replies: row.get("reply_count").int_or(0),
+            files: row.get("files").items().iter().filter_map(|file| {
+                let id = file.get("id").str_nonempty()?;
+                Some(File {
+                    id: id.to_string(),
+                    name: file.get("name").str_nonempty().or_else(|| file.get("title").str_nonempty()).unwrap_or(id).to_string(),
+                })
+            }).collect(),
         })
     }
+
+    pub fn page(result: &Json) -> Option<Page<Self>> {
+        Page::parse(result, "messages", Self::parse)
+    }
+}
+
+pub enum MessageUpdate {
+    Edited(Message),
+    Deleted(String),
+}
+
+impl MessageUpdate {
+    /// The core wraps Slack's original event with its workspace and event ids.
+    pub fn parse(name: &str, data: &[u8]) -> Option<(String, Self)> {
+        let payload = Json::parse(data)?;
+        let event = payload.get("event");
+        let channel = event.get("channel").str_nonempty()?.to_string();
+        let update = match name {
+            "message.changed" => Self::Edited(Message::parse(event.get("message"))?),
+            "message.deleted" => Self::Deleted(event.get("deleted_ts").str_nonempty()?.to_string()),
+            _ => return None,
+        };
+        Some((channel, update))
+    }
+}
+
+/// Replaces the messages in the newest page and preserves previously loaded history.
+/// Edits and deletes can also reach rows outside that page.
+pub fn merge_history(history: &mut Vec<Message>, mut newest: Vec<Message>, updates: Vec<MessageUpdate>) {
+    for update in updates {
+        match update {
+            MessageUpdate::Edited(message) => {
+                if let Some(row) = history.iter_mut().find(|row| row.ts == message.ts) {
+                    *row = message;
+                }
+            }
+            MessageUpdate::Deleted(ts) => {
+                history.retain(|row| row.ts != ts);
+                newest.retain(|row| row.ts != ts);
+            }
+        }
+    }
+    history.retain(|row| newest.iter().all(|new| new.ts != row.ts));
+    history.append(&mut newest);
+    history.sort_by(|a, b| b.ts.cmp(&a.ts));
 }
 
 pub fn send_changed(result: &Json) -> bool {

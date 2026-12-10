@@ -64,6 +64,8 @@ pub struct Store {
     pub cache: Option<Arc<DiskCache>>,
     /// Memory-only SSH decision interlocks and shared cooldowns, one queue per device/project scope.
     pub ssh_approvals: Vec<SshApprovalQueue>,
+    /// Last Slack approval count for the device id and permission that read it.
+    pub slack_approval_count: Option<(String, String, usize)>,
     /// Inbox cooldown (GetTickCount64 ms) surviving navigation.
     pub mail_retry_until: u64,
     pub mail_failures: i32,
@@ -134,6 +136,7 @@ fn drop_client() {
         s.status_message_retry_until = 0.0;
         s.mail_wake_state = Json::Null;
         s.ssh_approvals.clear();
+        s.slack_approval_count = None;
         s.resources_retries = Json::Null;
         s.prompt_state = Json::Null;
         s.status_uncertain = Json::Null;

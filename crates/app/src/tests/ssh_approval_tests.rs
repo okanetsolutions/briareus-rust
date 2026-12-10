@@ -773,3 +773,56 @@ fn findings_hides_slack_decisions_without_route_or_manage_permission() {
         screen.destroy();
     }
 }
+
+#[test]
+fn shared_findings_poll_picks_up_slack_requests_and_counts_both_queues() {
+    use crate::pane::Pane;
+    use crate::screens::projects;
+    use std::sync::atomic::AtomicBool;
+
+    let mut all = routes();
+    all.push(route("GET", "/slack/requests", "manage"));
+    let mut f = ScreenFixture::new(all);
+    f.state().read_response = Some(ssh_requests());
+    let queued = Arc::new(AtomicBool::new(false));
+    let server_queue = queued.clone();
+    f.wrap_transport(move |t, r| {
+        if !r.url.ends_with("/slack/requests") {
+            return t.round_trip(r);
+        }
+        let body: &[u8] = if server_queue.load(Ordering::Acquire) {
+            br#"{"requests":[{"id":"slack-2","status":"pending","text":"Queued since the first poll"}]}"#
+        } else {
+            br#"{"requests":[]}"#
+        };
+        Ok(TransportResponse {
+            status: 200, content_type: Some("application/json".into()), retry_after: None, body: body.to_vec(),
+        })
+    });
+
+    let screen = findings::new();
+    f.mount(&screen);
+    let sidebar = Pane::create(f.dispatcher, true);
+    sidebar.set_root(Some(projects::new()));
+    screen.with(|s, cx| s.visible(cx, true));
+    f.pump(2);
+    assert!(testing::find(&testing::draw(&screen), "Queued since the first poll").is_none());
+    projects::recount(Some(&sidebar));
+    assert_eq!(projects::waiting(), 1);
+
+    queued.store(true, Ordering::Release);
+    screen.with(|s, cx| s.timer(cx, SSH_POLL as usize));
+    f.pump(2);
+    assert!(testing::find(&testing::draw(&screen), "Queued since the first poll").is_some());
+    projects::recount(Some(&sidebar));
+    assert_eq!(projects::waiting(), 2);
+
+    screen.with(|s, cx| {
+        s.visible(cx, false);
+        s.timer(cx, SSH_POLL as usize);
+    });
+    projects::recount(Some(&sidebar));
+    assert_eq!(projects::waiting(), 2);
+    screen.destroy();
+    sidebar.destroy();
+}

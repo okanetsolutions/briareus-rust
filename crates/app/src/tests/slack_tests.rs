@@ -3,10 +3,15 @@ use crate::doc::Doc;
 use crate::screens::settings::{self, slack as settings_slack};
 use crate::screens::{ScreenRef, projects, slack_inbox};
 use crate::store;
-use crate::testing::{self, ScreenFixture};
-use briareus_core::api::TransportResponse;
+use crate::testing::{self, Event, FixtureTransport, ScreenFixture};
+use briareus_core::api::{TransportRequest, TransportResponse};
 use briareus_core::json::Json;
 use briareus_core::models::Route;
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GWL_STYLE, GetDlgItem, GetWindowLongW, IDCANCEL, IDOK, SetDlgItemTextW};
 use windows::core::{PCWSTR, w};
 
@@ -47,34 +52,44 @@ fn inbox_fixture(permission: &str, routes: Vec<Route>) -> (ScreenFixture, Screen
     let mut f = ScreenFixture::new(routes);
     f.set_permission(permission);
     f.state().write_response = Some(r#"{"ok":true}"#.into());
-    f.wrap_transport(|t, r| {
-        if r.method != "GET" {
-            return t.round_trip(r);
-        }
-        let path = r.url.strip_prefix("https://example.com/api/v1").unwrap();
-        let body = match path {
-            "/slack/workspaces" => r#"{"workspaces":[{"id":1791403200000,"label":"Team Slack"},{"id":22,"label":"Second team"}]}"#,
-            "/slack/workspaces/1791403200000/conversations" => r#"{"conversations":[{"id":"C101","name":"general"},{"id":"D101","is_im":true,"user":"U1"}]}"#,
-            "/slack/workspaces/22/conversations" => r#"{"conversations":[{"id":"C202","name":"other-team"}]}"#,
-            "/slack/workspaces/1791403200000/people" => r#"{"people":[{"id":"U1","profile":{"display_name":"Sam"}},{"id":"U2","profile":{"display_name":"Alex"}}]}"#,
-            "/slack/workspaces/22/people" => r#"{"people":[]}"#,
-            "/slack/workspaces/1791403200000/conversations/C101" => r#"{"conversation":{"id":"C101","name":"general","topic":{"value":"Team notices"}}}"#,
-            "/slack/workspaces/1791403200000/conversations/D202" => r#"{"conversation":{"id":"D202","is_im":true,"user":"U2"}}"#,
-            "/slack/workspaces/1791403200000/conversations/C101/messages" => r#"{"messages":[{"ts":"1791403200.000001","user":"U1","text":"First message","reply_count":1,"files":[{"id":"F1","name":"notes.txt"}]}]}"#,
-            "/slack/workspaces/1791403200000/conversations/D202/messages" => r#"{"messages":[]}"#,
-            "/slack/workspaces/1791403200000/conversations/C101/threads/1791403200.000001" => r#"{"messages":[
-                {"ts":"1791403200.000001","user":"U1","text":"First message"},
-                {"ts":"1791403200.000002","user":"U2","text":"Thread reply"}
-            ]}"#,
-            _ => return Err(Some(format!("Unexpected read {path}"))),
-        };
-        Ok(TransportResponse { status: 200, content_type: Some("application/json".into()), retry_after: None, body: body.as_bytes().into() })
-    });
+    f.wrap_transport(inbox_response);
     let s = slack_inbox::new();
-    f.mount(&s);
+    mount_inbox(&mut f, &s);
+    (f, s)
+}
+
+fn inbox_response(t: &FixtureTransport, r: &TransportRequest<'_>) -> Result<TransportResponse, Option<String>> {
+    if r.method != "GET" {
+        return t.round_trip(r);
+    }
+    let path = r.url.strip_prefix("https://example.com/api/v1").unwrap();
+    let body = match path {
+        "/slack/workspaces" => r#"{"workspaces":[{"id":1791403200000,"label":"Team Slack"},{"id":22,"label":"Second team"}]}"#,
+        "/slack/workspaces/1791403200000/conversations" => r#"{"conversations":[{"id":"C101","name":"general"},{"id":"D101","is_im":true,"user":"U1"}]}"#,
+        "/slack/workspaces/22/conversations" => r#"{"conversations":[{"id":"C202","name":"other-team"}]}"#,
+        "/slack/workspaces/1791403200000/people" => r#"{"people":[{"id":"U1","profile":{"display_name":"Sam"}},{"id":"U2","profile":{"display_name":"Alex"}}]}"#,
+        "/slack/workspaces/22/people" => r#"{"people":[]}"#,
+        "/slack/workspaces/1791403200000/conversations/C101" => r#"{"conversation":{"id":"C101","name":"general","topic":{"value":"Team notices"}}}"#,
+        "/slack/workspaces/1791403200000/conversations/D202" => r#"{"conversation":{"id":"D202","is_im":true,"user":"U2"}}"#,
+        "/slack/workspaces/1791403200000/conversations/C101/messages" => r#"{"messages":[{"ts":"1791403200.000001","user":"U1","text":"First message","reply_count":1,"files":[{"id":"F1","name":"notes.txt"}]}]}"#,
+        "/slack/workspaces/1791403200000/conversations/D202/messages" => r#"{"messages":[]}"#,
+        "/slack/workspaces/1791403200000/conversations/C101/threads/1791403200.000001" => r#"{"messages":[
+            {"ts":"1791403200.000001","user":"U1","text":"First message"},
+            {"ts":"1791403200.000002","user":"U2","text":"Thread reply"}
+        ]}"#,
+        _ => return Err(Some(format!("Unexpected read {path}"))),
+    };
+    Ok(json_response(body))
+}
+
+fn json_response(body: &str) -> TransportResponse {
+    TransportResponse { status: 200, content_type: Some("application/json".into()), retry_after: None, body: body.as_bytes().into() }
+}
+
+fn mount_inbox(f: &mut ScreenFixture, s: &ScreenRef) {
+    f.mount(s);
     s.with(|s, cx| s.visible(cx, true));
     f.pump(3);
-    (f, s)
 }
 
 fn expect_write(f: &ScreenFixture, method: &str, path: &str, body: Option<&str>) {
@@ -318,4 +333,147 @@ fn sidebar_offers_slack_inbox_and_findings_independently() {
     assert!(!doc.items.iter().any(|i| i.action == projects::ACT_FINDINGS));
     store::with_store(|s| s.routes.clear());
     assert!(testing::find(&testing::draw(&sidebar), "Slack").is_none());
+}
+
+#[derive(Default)]
+struct StubSlackStream {
+    packets: Vec<(&'static str, &'static [u8])>,
+    entered: Event,
+    emit: Event,
+    emitted: Event,
+    end: Event,
+}
+
+impl slack_inbox::InboxStream for StubSlackStream {
+    fn read(&self, emit: &mut dyn FnMut(&str, &[u8])) {
+        self.entered.set();
+        self.emit.wait(10_000);
+        for &(name, data) in &self.packets {
+            emit(name, data);
+        }
+        self.emitted.set();
+        self.end.wait(10_000);
+    }
+
+    fn cancel(&self) {
+        self.emit.set();
+        self.end.set();
+    }
+}
+
+fn stream_fixture() -> ScreenFixture {
+    let mut routes = inbox_routes();
+    routes.push(route("GET", "/slack/workspaces/{id}/events"));
+    let f = ScreenFixture::new(routes);
+    f.set_permission("read");
+    f.wrap_transport(inbox_response);
+    f
+}
+
+fn events_tick(s: &ScreenRef) {
+    s.with(|s, cx| s.timer(cx, slack_inbox::EVENTS_TIMER));
+}
+
+fn end_stream(stub: &StubSlackStream, screen: &ScreenRef) {
+    assert!(stub.entered.wait(10_000));
+    stub.emit.set();
+    stub.end.set();
+    let until = Instant::now() + Duration::from_secs(10);
+    while !slack_inbox::stream_ended(screen) {
+        assert!(Instant::now() < until, "the stream worker recorded the end");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn slack_refresh_and_the_next_poll_reopen_a_terminated_stream_for_the_same_workspace() {
+    let mut f = stream_fixture();
+    let streams = [Arc::new(StubSlackStream::default()), Arc::new(StubSlackStream::default()), Arc::new(StubSlackStream::default())];
+    let open_stubs = streams.clone();
+    let opened = Rc::new(RefCell::new(Vec::new()));
+    let record = opened.clone();
+    let s = slack_inbox::new_with_stream(move |op, args| {
+        let mut opened = record.borrow_mut();
+        let stub = open_stubs[opened.len()].clone();
+        opened.push((op.to_string(), args.get("id").num()));
+        stub
+    });
+    mount_inbox(&mut f, &s);
+    end_stream(&streams[0], &s);
+
+    testing::click(&s, "Refresh Slack");
+    f.pump(3);
+    assert_eq!(opened.borrow().len(), 2);
+    end_stream(&streams[1], &s);
+
+    events_tick(&s);
+    assert_eq!(opened.borrow().len(), 2);
+    events_tick(&s);
+    assert!(streams[2].entered.wait(10_000));
+    assert_eq!(*opened.borrow(), vec![("slack_events".to_string(), Some(1791403200000.0)); 3]);
+
+    s.destroy();
+    assert!(streams[2].end.is_set());
+}
+
+#[test]
+fn slack_live_history_keeps_older_pages_and_their_next_cursor() {
+    let mut f = stream_fixture();
+    let live = Arc::new(AtomicBool::new(false));
+    let live_response = live.clone();
+    f.wrap_transport(move |t, r| {
+        let body = match r.url.strip_prefix("https://example.com/api/v1/slack/workspaces/1791403200000/conversations/C101/messages") {
+            Some("") if live_response.load(Ordering::Acquire) => r#"{"messages":[
+                {"ts":"1791403200.000003","text":"New message"},
+                {"ts":"1791403200.000002","text":"Edited newest message"}
+            ],"nextCursor":"new-first-page-cursor"}"#,
+            Some("") => r#"{"messages":[{"ts":"1791403200.000002","text":"Newest message"}],"nextCursor":"second-page"}"#,
+            Some("?cursor=second-page") => r#"{"messages":[
+                {"ts":"1791403200.000001","text":"Old message"},
+                {"ts":"1791403199.000001","text":"Deleted older message"},
+                {"ts":"1791403198.000001","text":"Keep this older message"}
+            ],"nextCursor":"third-page"}"#,
+            Some("?cursor=third-page") => r#"{"messages":[{"ts":"1791403197.000001","text":"Third page message"}]}"#,
+            _ => return inbox_response(t, r),
+        };
+        Ok(json_response(body))
+    });
+    let stream = Arc::new(StubSlackStream {
+        packets: vec![
+            ("message", br#"{"workspaceId":1791403200000,"event":{"channel":"C101","ts":"1791403200.000003"}}"#),
+            ("message.changed", br#"{"event":{"channel":"C101","message":{"ts":"1791403200.000001","text":"Edited older message"}}}"#),
+            ("message.deleted", br#"{"event":{"channel":"C101","deleted_ts":"1791403199.000001"}}"#),
+            ("message.deleted", br#"{"event":{"channel":"C202","deleted_ts":"1791403198.000001"}}"#),
+        ],
+        ..Default::default()
+    });
+    let stub = stream.clone();
+    let s = slack_inbox::new_with_stream(move |_, _| stub.clone());
+    mount_inbox(&mut f, &s);
+    testing::click(&s, "#general");
+    f.pump(2);
+    testing::click(&s, "Older messages");
+    f.pump(1);
+    let doc = testing::draw(&s);
+    for text in ["Newest message", "Old message", "Deleted older message", "Keep this older message"] {
+        assert!(testing::find(&doc, text).is_some());
+    }
+
+    live.store(true, Ordering::Release);
+    stream.emit.set();
+    assert!(stream.emitted.wait(10_000));
+    events_tick(&s);
+    f.pump(1);
+    let doc = testing::draw(&s);
+    for text in ["New message", "Edited newest message", "Edited older message", "Keep this older message"] {
+        assert!(testing::find(&doc, text).is_some());
+    }
+    for text in ["Newest message", "Old message", "Deleted older message"] {
+        assert!(testing::find(&doc, text).is_none());
+    }
+
+    testing::click(&s, "Older messages");
+    f.pump(1);
+    assert!(testing::find(&testing::draw(&s), "Third page message").is_some());
+    s.destroy();
 }

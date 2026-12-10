@@ -17,6 +17,17 @@ pub fn offered() -> bool {
     store::supports("slack_requests")
 }
 
+pub fn badge() -> usize {
+    if !offered() {
+        return 0;
+    }
+    store::with_store(|s| {
+        s.slack_approval_count.as_ref()
+            .filter(|(id, permission, _)| *id == s.device.id && *permission == s.device.permission)
+            .map_or(0, |(_, _, count)| *count)
+    })
+}
+
 fn can_decide() -> bool {
     store::can_manage() && store::supports("slack_decide")
 }
@@ -69,6 +80,10 @@ impl SlackApprovals {
             if !queue.loaded && queue.error.is_none() {
                 queue.error = Some(req.error_or_unexpected());
             }
+            store::with_store(|s| {
+                s.slack_approval_count = queue.loaded.then(|| (s.device.id.clone(), s.device.permission.clone(), queue.rows.len()));
+            });
+            crate::screens::projects::recount_findings();
             cx.header_changed();
             cx.relayout();
         })));

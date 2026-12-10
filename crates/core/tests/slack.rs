@@ -1,6 +1,8 @@
 use briareus_core::api::{ApiClient, ApiStreamCancel, ServerAddress, StubTransport};
 use briareus_core::json::Json;
-use briareus_core::slack::{Approval, Conversation, Message, Person, Workspace, decision_result, scrub_workspace_secrets, send_changed};
+use briareus_core::slack::{
+    Approval, Conversation, Message, MessageUpdate, Person, Workspace, decision_result, merge_history, scrub_workspace_secrets, send_changed,
+};
 use std::sync::Arc;
 
 fn json(value: &str) -> Json {
@@ -91,6 +93,26 @@ fn parses_history_and_thread_pages_and_the_send_receipt() {
     assert!(Message::page(&json("{}")).is_none());
     assert!(!send_changed(&json(r#"{"channel":"C1","ts":"1700000000.000003","message":{}}"#)));
     assert!(send_changed(&json(r#"{"channel":"C1","ts":"1700000000.000003","workspaceChanged":true}"#)));
+}
+
+#[test]
+fn a_live_delete_removes_a_message_even_when_the_newest_page_still_has_it() {
+    let payload = br#"{"workspaceId":22,"event":{"channel":"C1","deleted_ts":"1700000000.000001"}}"#;
+    let (channel, deletion) = MessageUpdate::parse("message.deleted", payload).unwrap();
+    assert_eq!(channel, "C1");
+    assert!(MessageUpdate::parse("message.deleted", br#"{"event":{"channel":"C1"}}"#).is_none());
+
+    let mut history = Message::page(&json(r#"{"messages":[
+        {"ts":"1700000000.000001","text":"Deleted"},
+        {"ts":"1699999999.000001","text":"Older"}
+    ]}"#)).unwrap().items;
+    let newest = Message::page(&json(r#"{"messages":[
+        {"ts":"1700000000.000002","text":"New"},
+        {"ts":"1700000000.000001","text":"Deleted"}
+    ]}"#)).unwrap().items;
+    merge_history(&mut history, newest, vec![deletion]);
+    let text: Vec<_> = history.iter().map(|message| message.text.as_str()).collect();
+    assert_eq!(text, ["New", "Older"]);
 }
 
 #[test]

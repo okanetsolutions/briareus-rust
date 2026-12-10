@@ -80,9 +80,9 @@ impl Screen for FindingsScreen {
             self.slack.action(cx, action, arg);
         }
     }
-    fn timer(&mut self, _cx: &Cx, id: usize) {
-        if let Some(ssh) = &mut self.ssh {
-            ssh.timer(id);
+    fn timer(&mut self, cx: &Cx, id: usize) {
+        if self.ssh.as_mut().is_some_and(|ssh| ssh.timer(id)) {
+            self.slack.refresh(cx);
         }
     }
     fn visible(&mut self, cx: &Cx, shown: bool) {
@@ -99,9 +99,9 @@ impl Screen for FindingsScreen {
             ssh.refresh();
         }
     }
-    fn activated(&mut self, _cx: &Cx, active: bool) {
-        if active && let Some(ssh) = &mut self.ssh {
-            ssh.visible(true);
+    fn activated(&mut self, cx: &Cx, active: bool) {
+        if active {
+            self.visible(cx, true);
         }
     }
 }

@@ -7,9 +7,8 @@ use crate::doc::Doc;
 use crate::store::{self, Request, Slot, StoreStream};
 use briareus_core::api::{ApiClient, ApiError, ApiStreamCancel, api_error_description};
 use briareus_core::json::Json;
-use briareus_core::slack::{Conversation, File, Message, Person, Workspace, send_changed};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
+use briareus_core::slack::{Conversation, File, Message, MessageUpdate, Person, Workspace, merge_history, send_changed};
+use std::sync::{Arc, Mutex};
 use windows::Win32::Foundation::POINT;
 use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
 
@@ -27,10 +26,43 @@ pub const MORE_CONVERSATIONS: i32 = 1960;
 pub const MORE_PEOPLE: i32 = 1961;
 pub const MORE_MESSAGES: i32 = 1962;
 pub const MORE_REPLIES: i32 = 1963;
-const EVENTS_TIMER: usize = 1950;
-const HISTORY_CHANGED: u8 = 1;
-const WORKSPACE_CHANGED: u8 = 2;
-const STREAM_ENDED: u8 = 4;
+pub(crate) const EVENTS_TIMER: usize = 1950;
+
+enum HistoryLoad {
+    New { mark: bool },
+    Older,
+    Live(Vec<MessageUpdate>),
+}
+
+pub(crate) trait InboxStream: Send + Sync {
+    fn read(&self, emit: &mut dyn FnMut(&str, &[u8]));
+    fn cancel(&self);
+}
+
+impl InboxStream for StoreStream {
+    fn read(&self, emit: &mut dyn FnMut(&str, &[u8])) {
+        let _ = StoreStream::read(self, emit);
+    }
+    fn cancel(&self) {
+        StoreStream::cancel(self);
+    }
+}
+
+#[derive(Default)]
+struct StreamEvents {
+    history_changed: bool,
+    workspace_changed: bool,
+    ended: bool,
+    updates: Vec<(String, MessageUpdate)>,
+}
+
+struct Follow {
+    stream: Arc<dyn InboxStream>,
+    events: Arc<Mutex<StreamEvents>>,
+}
+
+#[cfg(test)]
+type StreamOpener = Box<dyn Fn(&str, Json) -> Arc<dyn InboxStream>>;
 
 pub fn offered() -> bool {
     store::supports("slack_workspaces")
@@ -42,6 +74,20 @@ fn can_write(op: &str) -> bool {
 
 pub fn new() -> ScreenRef {
     ScreenRef::new(Some("slack"), Inbox { client: store::with_store(|s| s.client.clone()), ..Default::default() })
+}
+
+#[cfg(test)]
+pub(crate) fn new_with_stream(open: impl Fn(&str, Json) -> Arc<dyn InboxStream> + 'static) -> ScreenRef {
+    let screen = new();
+    screen.with_as(|s: &mut Inbox, _| s.open_stream = Some(Box::new(open)));
+    screen
+}
+
+#[cfg(test)]
+pub(crate) fn stream_ended(screen: &ScreenRef) -> bool {
+    screen.with_as(|s: &mut Inbox, _| {
+        s.stream.as_ref().is_some_and(|follow| follow.events.lock().unwrap().ended)
+    }).unwrap_or(false)
 }
 
 #[derive(Default)]
@@ -71,7 +117,9 @@ struct Inbox {
     mark: Slot,
     write: Slot,
     download: Option<Arc<ApiStreamCancel>>,
-    stream: Option<(Arc<StoreStream>, Arc<AtomicU8>)>,
+    stream: Option<Follow>,
+    #[cfg(test)]
+    open_stream: Option<StreamOpener>,
     error: Option<String>,
 }
 
@@ -108,10 +156,11 @@ impl Inbox {
             if let Some(rows) = req.result.as_ref().and_then(Workspace::list) {
                 s.workspaces = rows;
                 if s.workspaces.iter().any(|w| w.id == s.workspace) {
+                    s.start_stream(cx);
                     s.load_conversations(cx, false);
                     s.load_people(cx, false);
                     s.load_details(cx);
-                    s.load_messages(cx, false, false);
+                    s.load_messages(cx, HistoryLoad::New { mark: false });
                     s.load_thread(cx, false);
                 } else {
                     let id = s.workspaces.first().map_or(0, |row| row.id);
@@ -218,7 +267,7 @@ impl Inbox {
         self.channel = channel;
         self.error = None;
         self.load_details(cx);
-        self.load_messages(cx, false, true);
+        self.load_messages(cx, HistoryLoad::New { mark: true });
         cx.relayout();
     }
 
@@ -237,27 +286,36 @@ impl Inbox {
         })));
     }
 
-    fn load_messages(&mut self, cx: &Cx, more: bool, mark: bool) {
+    fn load_messages(&mut self, cx: &Cx, mode: HistoryLoad) {
         if self.channel.is_empty() || !store::supports("slack_messages") || store::is_pending(&self.messages_read) {
             return;
         }
         let mut args = self.conversation_args();
-        if more {
+        if matches!(mode, HistoryLoad::Older) {
             args.set("cursor", self.message_cursor.as_str());
         }
         self.messages_read = Some(store::call("slack_messages", args, 0, cx.deliver(move |s: &mut Inbox, cx, req: Request| {
             s.messages_read = None;
-            if let Some(page) = req.result.as_ref().and_then(Message::page) {
-                if !more {
-                    s.messages.clear();
-                }
-                s.messages.extend(page.items);
-                s.message_cursor = page.next;
-                if mark {
-                    s.mark_read(cx);
-                }
-            } else {
+            let page = req.result.as_ref().and_then(Message::page);
+            if page.is_none() {
                 s.error = Some(req.error_or_unexpected());
+            }
+            match (mode, page) {
+                (HistoryLoad::Live(updates), page) => {
+                    merge_history(&mut s.messages, page.map_or_else(Vec::new, |page| page.items), updates);
+                }
+                (HistoryLoad::Older, Some(page)) => {
+                    s.messages.extend(page.items);
+                    s.message_cursor = page.next;
+                }
+                (HistoryLoad::New { mark }, Some(page)) => {
+                    s.messages = page.items;
+                    s.message_cursor = page.next;
+                    if mark {
+                        s.mark_read(cx);
+                    }
+                }
+                _ => {}
             }
             cx.relayout();
         })));
@@ -359,7 +417,7 @@ impl Inbox {
                 } else {
                     s.messages_read = None;
                     s.thread_read = None;
-                    s.load_messages(cx, false, false);
+                    s.load_messages(cx, HistoryLoad::New { mark: false });
                     s.load_thread(cx, false);
                 }
             } else {
@@ -415,39 +473,62 @@ impl Inbox {
         cx.relayout();
     }
 
+    fn open_events(&self) -> Option<Arc<dyn InboxStream>> {
+        let args = self.workspace_args();
+        #[cfg(test)]
+        if let Some(open) = &self.open_stream {
+            return Some(open("slack_events", args));
+        }
+        StoreStream::new("slack_events", args).ok().map(|stream| stream as Arc<dyn InboxStream>)
+    }
+
     fn start_stream(&mut self, cx: &Cx) {
         let Some(hwnd) = cx.hwnd() else { return };
-        if !store::supports("slack_events") {
+        if self.workspace == 0 || !self.current() || !store::supports("slack_events") {
             return;
         }
-        let Ok(stream) = StoreStream::new("slack_events", self.workspace_args()) else { return };
-        let events = Arc::new(AtomicU8::new(0));
+        if self.stream.as_ref().is_some_and(|follow| !follow.events.lock().unwrap().ended) {
+            return;
+        }
+        self.cancel_stream();
+        // SAFETY: this pane owns the timer. It keeps ticking between connections until stop_stream kills it.
+        unsafe { SetTimer(Some(hwnd), EVENTS_TIMER, 500, None) };
+        let Some(stream) = self.open_events() else { return };
+        let events = Arc::new(Mutex::new(StreamEvents::default()));
         let worker = stream.clone();
-        let flags = events.clone();
+        let pending = events.clone();
         if store::async_try_run(move || {
-            let _ = worker.read(&mut |event, _| {
-                let flag = match event {
-                    "ready" | "message" | "message.changed" | "message.deleted" => HISTORY_CHANGED,
-                    "workspace.changed" | "workspace.removed" => WORKSPACE_CHANGED,
-                    _ => return,
-                };
-                flags.fetch_or(flag, Ordering::Release);
+            worker.read(&mut |event, data| match event {
+                "ready" | "message" | "message.changed" | "message.deleted" => {
+                    let update = if matches!(event, "message.changed" | "message.deleted") {
+                        MessageUpdate::parse(event, data)
+                    } else {
+                        None
+                    };
+                    let mut events = pending.lock().unwrap();
+                    events.history_changed = true;
+                    events.updates.extend(update);
+                }
+                "workspace.changed" | "workspace.removed" => pending.lock().unwrap().workspace_changed = true,
+                _ => {}
             });
-            flags.fetch_or(STREAM_ENDED, Ordering::Release);
+            pending.lock().unwrap().ended = true;
         }, |_| {}) {
-            self.stream = Some((stream, events));
-            // SAFETY: this pane owns the timer and kills it when the stream ends or the screen is destroyed.
-            unsafe { SetTimer(Some(hwnd), EVENTS_TIMER, 500, None) };
+            self.stream = Some(Follow { stream, events });
+        }
+    }
+
+    fn cancel_stream(&mut self) {
+        if let Some(follow) = self.stream.take() {
+            follow.stream.cancel();
         }
     }
 
     fn stop_stream(&mut self, cx: &Cx) {
-        if let Some((stream, _)) = self.stream.take() {
-            stream.cancel();
-            if let Some(hwnd) = cx.hwnd() {
-                // SAFETY: this pane owns the timer.
-                unsafe { let _ = KillTimer(Some(hwnd), EVENTS_TIMER); }
-            }
+        self.cancel_stream();
+        if let Some(hwnd) = cx.hwnd() {
+            // SAFETY: this pane owns the timer.
+            unsafe { let _ = KillTimer(Some(hwnd), EVENTS_TIMER); }
         }
     }
 }
@@ -477,23 +558,29 @@ impl Screen for Inbox {
         if id != EVENTS_TIMER {
             return;
         }
-        if !self.current() || !store::supports("slack_events") {
+        if self.workspace == 0 || !self.current() || !store::supports("slack_events") {
             self.stop_stream(cx);
             return;
         }
         if store::is_pending(&self.write) || store::is_pending(&self.messages_read) || store::is_pending(&self.thread_read) {
             return;
         }
-        let Some((_, events)) = &self.stream else { return };
-        let flags = events.swap(0, Ordering::AcqRel);
-        if flags & STREAM_ENDED != 0 {
-            self.stop_stream(cx);
+        let Some(follow) = &self.stream else {
+            self.start_stream(cx);
+            return;
+        };
+        let events = std::mem::take(&mut *follow.events.lock().unwrap());
+        if events.ended {
+            self.cancel_stream();
         }
-        if flags & WORKSPACE_CHANGED != 0 {
+        if events.workspace_changed {
             self.select_workspace(cx, 0);
             self.load_workspaces(cx);
-        } else if flags & HISTORY_CHANGED != 0 {
-            self.load_messages(cx, false, false);
+        } else if events.history_changed {
+            let updates = events.updates.into_iter()
+                .filter_map(|(channel, update)| (channel == self.channel).then_some(update))
+                .collect();
+            self.load_messages(cx, HistoryLoad::Live(updates));
             self.load_thread(cx, false);
         }
     }
@@ -537,7 +624,7 @@ impl Screen for Inbox {
             FILE => self.download(cx, index),
             MORE_CONVERSATIONS if !self.conversation_cursor.is_empty() => self.load_conversations(cx, true),
             MORE_PEOPLE if !self.people_cursor.is_empty() => self.load_people(cx, true),
-            MORE_MESSAGES if !self.message_cursor.is_empty() => self.load_messages(cx, true, false),
+            MORE_MESSAGES if !self.message_cursor.is_empty() => self.load_messages(cx, HistoryLoad::Older),
             MORE_REPLIES if !self.reply_cursor.is_empty() => self.load_thread(cx, true),
             _ => {}
         }
