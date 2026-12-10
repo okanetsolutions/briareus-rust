@@ -3,6 +3,7 @@
 //! and the inspector beside or below it.
 
 use super::internal::*;
+use super::pull_review_decisions::review_decisions_layout;
 use super::pull_review_details::reviews_details;
 use super::pull_review_outcome::review_outcome;
 use super::pull_review_page::review_page;
@@ -56,6 +57,8 @@ pub(crate) fn layout_reviews(s: &mut PullScreen, cx: &Cx, doc: &mut Doc, c: Col)
             c.iw,
             "Stored code reviews are not supported by this server or token. Update the server or check project read access.",
         );
+        review_approvals_layout(s, cx, doc, c.ix, c.iw);
+        review_decisions_layout(&s.reviews, doc, c);
         return;
     }
     let r = &s.reviews;
@@ -75,6 +78,8 @@ pub(crate) fn layout_reviews(s: &mut PullScreen, cx: &Cx, doc: &mut Doc, c: Col)
         if r.error.is_none() {
             doc.loading(c.ix, c.iw, Some("Loading stored code reviews\u{2026}"));
         }
+        review_approvals_layout(s, cx, doc, c.ix, c.iw);
+        review_decisions_layout(&s.reviews, doc, c);
         return;
     };
     let review = if r.open { code_review_find(items, r.review_id).cloned() } else { None };
@@ -90,9 +95,10 @@ pub(crate) fn layout_reviews(s: &mut PullScreen, cx: &Cx, doc: &mut Doc, c: Col)
     review_approvals_layout(s, cx, doc, c.ix, c.iw);
     if empty {
         doc.text(c.ix, c.iw, "No stored code reviews.", FontId::Body, t.secondary, DT_WORDBREAK);
-        return;
+    } else {
+        review_history(s, doc, c);
     }
-    review_history(s, doc, c);
+    review_decisions_layout(&s.reviews, doc, c);
 }
 
 /// A review's findings table. On a wide pane the selected finding sits beside it: both share the viewport, scroll on

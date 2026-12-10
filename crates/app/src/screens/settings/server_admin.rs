@@ -20,7 +20,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::w;
 
-pub(super) const ACT_OPEN_ADMIN: i32 = 1019;
+pub(super) const ACT_OPEN_ADMIN: i32 = 1020;
 const ACT_SELECT: i32 = 1000;
 const ACT_USER: i32 = 1001;
 const ACT_SAVE: i32 = 1002;

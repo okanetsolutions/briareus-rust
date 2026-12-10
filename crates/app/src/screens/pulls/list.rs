@@ -8,6 +8,7 @@ use super::list_issues::{issue_pages_load, issue_pages_reset, listed_issues};
 use super::list_loading::{
     board_merge, board_pulls_read, board_start, list_retry_arm, list_retry_fired, list_retry_stop, pulls_load, pulls_refresh_list,
 };
+use super::list_review_quality::review_quality_load;
 use super::list_view::{pull_menu, pulls_layout};
 use super::pull::{board_open_run, pull_detail_new};
 use crate::app;
@@ -130,6 +131,7 @@ impl Screen for PullsScreen {
         list_retry_stop(&mut self.poller, &mut self.list_retry_armed);
         self.req_runs = None;
         self.req_status = None;
+        self.req_review_quality = None;
         issue_pages_reset(self);
     }
 
@@ -194,6 +196,7 @@ impl Screen for PullsScreen {
                     || (arg == TAB_MEMORIES && memories::offered())
                     || arg == TAB_REVIEW;
                 self.tab = if offered { arg } else { TAB_PULLS };
+                review_quality_load(self, cx);
                 if self.tab == TAB_RUN
                     && let Some(run) = self.run.as_mut()
                 {
@@ -345,6 +348,7 @@ impl Screen for PullsScreen {
             }
         }
         if shown {
+            review_quality_load(self, cx);
             if let Some(pane) = cx.pane() {
                 self.poller.start(&pane, TIMER_POLL, 45000);
             }
@@ -357,6 +361,7 @@ impl Screen for PullsScreen {
             self.req_actions = None;
             self.req_runs = None;
             self.req_status = None;
+            self.req_review_quality = None;
         }
     }
 
@@ -400,6 +405,13 @@ impl Screen for PullsScreen {
                 if let Some(x) = self.files.as_mut() {
                     ProjectTab::refresh(x, cx);
                 }
+            }
+            TAB_REVIEW => {
+                self.req_review_quality = None;
+                self.review_quality = None;
+                self.review_quality_error = None;
+                review_quality_load(self, cx);
+                pulls_refresh_list(self, cx);
             }
             TAB_MEMORIES => {
                 if let Some(x) = self.memories.as_mut() {

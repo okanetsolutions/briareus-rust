@@ -4,7 +4,7 @@ use super::internal::*;
 use super::rows::{layout_move_arrows, paint_back, project_row, project_row_form_id, provider_row, section_title};
 use super::server_admin::{ACT_OPEN_ADMIN, Section};
 use super::{
-    SettingsScreen, external, forge_form_id, github_list, is_store_client, loading, row_id, rows, settings_unavailable,
+    SettingsScreen, external, forge_form_id, github_list, is_store_client, loading, personal_connections, row_id, rows, settings_unavailable,
     ssh_form_id, ssh_row_id, ssh_unavailable,
 };
 use crate::doc::{ButtonStyle, Doc, ItemPaint};
@@ -222,6 +222,10 @@ pub fn settings_layout(s: &mut SettingsScreen, cx: &Cx, doc: &mut Doc) {
     doc.space(px(16));
     if external::home_assistant_offered() {
         doc.button(0, w, "Smart home", ButtonStyle::Bordered, ACT_OPEN_HOME, 0, true);
+        doc.space(px(16));
+    }
+    if personal_connections::offered() {
+        doc.button(0, w, "Personal connections", ButtonStyle::Bordered, ACT_PERSONAL_CONNECTIONS, 0, true);
         doc.space(px(16));
     }
     if external::mail_settings_offered() {
