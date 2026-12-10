@@ -8,6 +8,7 @@ use crate::screens::pulls::pull_reviews::reviews_load;
 use crate::screens::{Screen, ScreenRef};
 use crate::store::with_store;
 use crate::testing::{self, ScreenFixture};
+use briareus_core::api::TransportResponse;
 use briareus_core::models::{Project, Route};
 use briareus_core::strutil::utf8_to_wide;
 use windows::Win32::UI::WindowsAndMessaging::{IsWindowVisible, SetWindowTextW};
@@ -105,6 +106,36 @@ fn type_note(f: &ScreenFixture, s: &ScreenRef, d: &mut Doc, text: &str) {
         assert!(IsWindowVisible(note_box).as_bool());
         let _ = SetWindowTextW(note_box, PCWSTR(wide.as_ptr()));
     }
+}
+
+#[test]
+fn dedicated_approval_read_supplies_the_cards_risk_and_requirement() {
+    let route = Route { method: "GET".into(), path: "/pulls/{number}/approvals".into(), access: "read".into() };
+    let mut f = ScreenFixture::new(vec![route]);
+    f.set_permission("read");
+    f.wrap_transport(|_, req| {
+        assert_eq!(req.method, "GET");
+        assert_eq!(req.url, "https://example.com/api/v1/pulls/12/approvals?repo=o%2Fr");
+        let body = format!(r#"{{"approvals":{},"reviewOutcome":{{"outcome":"passed"}}}}"#, approvals("pending", "1", THEIRS));
+        Ok(TransportResponse { status: 200, content_type: Some("application/json".into()), body: body.into_bytes(), ..Default::default() })
+    });
+    let project = Project { repo: "o/r".into(), ..Default::default() };
+    let s = crate::screens::pulls::pull_code_reviews_new(&project, 12);
+    f.mount(&s);
+    with(&s, |p, cx| p.window_visible(cx, true));
+    f.pump(1);
+    let mut d = Doc::new();
+    draw_1200(&s, &mut d);
+    assert!(contains(&d, "1 of 2 approvals") && contains(&d, "high risk"));
+    assert!(contains(&d, "One more approval is missing"));
+    act(&s, RISK, 0);
+    draw_1200(&s, &mut d);
+    assert!(contains(&d, "migrations/** matched 2 files"));
+    with_store(|st| st.routes.clear());
+    draw_1200(&s, &mut d);
+    assert!(!contains(&d, "1 of 2 approvals"));
+    assert!(!contains(&d, "migrations/** matched 2 files"));
+    cleanup(f, s);
 }
 
 #[test]
