@@ -354,13 +354,13 @@ fn enter_tool_text(screen: &ScreenRef, act: i32, text: PCWSTR) {
     })));
 }
 
-fn enter_alarm(screen: &ScreenRef, act: i32, time: PCWSTR) {
+fn enter_alarm(screen: &ScreenRef, act: i32, time: PCWSTR, prompt: PCWSTR) {
     modal_answer(screen, act, 0, IDOK.0, Some(Box::new(move || {
         // SAFETY: the hook runs on the alarm dialog's thread.
         unsafe {
             let dialog = GetActiveWindow();
             SetDlgItemTextW(dialog, crate::dialogs::ids::IDC_EDIT_TITLE, time).unwrap();
-            SetDlgItemTextW(dialog, crate::dialogs::ids::IDC_EDIT_BODY, w!("Check the build")).unwrap();
+            SetDlgItemTextW(dialog, crate::dialogs::ids::IDC_EDIT_BODY, prompt).unwrap();
         }
     })));
 }
@@ -474,18 +474,26 @@ fn session_tools_schedule_and_cancel_alarms_after_confirmation() {
     f.pump(1);
     assert_eq!(text_count(&screen, "America/Caracas"), 1);
     modal_answer(&screen, ACT_ALARM_ONCE, 0, IDCANCEL.0, None);
-    enter_alarm(&screen, ACT_ALARM_DAILY, w!("09:30"));
+    enter_alarm(&screen, ACT_ALARM_DAILY, w!("09:30"), w!("Check the build"));
     assert_eq!(text_count(&screen, "IANA timezone"), 1);
     assert_eq!(f.writes(), 0);
+
+    for prompt in [w!(""), w!("   ")] {
+        enter_alarm(&screen, ACT_ALARM_DAILY, w!("09:30 America/Caracas"), prompt);
+        assert_eq!(text_count(&screen, "Enter an instruction for the alarm"), 1);
+        assert_eq!(f.writes(), 0);
+    }
 
     for (act, input, schedule) in [
         (ACT_ALARM_ONCE, w!("2027-03-15T09:30:00-04:00"), r#"{"type":"once","at":"2027-03-15T09:30:00-04:00"}"#),
         (ACT_ALARM_DAILY, w!("14:20 America/Los_Angeles"), r#"{"type":"daily","time":"14:20","timeZone":"America/Los_Angeles"}"#),
     ] {
         f.state().write_response = Some(format!(r#"{{"alarm":{{"id":"{act}","prompt":"New alarm","enabled":true,"schedule":{schedule}}}}}"#));
-        enter_alarm(&screen, act, input);
+        enter_alarm(&screen, act, input, w!("  Check the build  "));
         f.pump(1);
+        assert_eq!(text_count(&screen, "Enter an instruction for the alarm"), 0);
         let st = f.state();
+        assert_eq!(st.method.as_deref(), Some("POST"));
         assert_eq!(st.url.as_deref(), Some("https://example.com/api/v1/sessions/s%2F1/alarms"));
         assert_eq!(st.body, Json::parse_str(&format!(r#"{{"prompt":"Check the build","schedule":{schedule}}}"#)));
     }

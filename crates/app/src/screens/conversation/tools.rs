@@ -201,12 +201,18 @@ impl ConversationScreen {
             ACT_ALARM_ONCE | ACT_ALARM_DAILY => {
                 let daily = action == ACT_ALARM_DAILY;
                 let Some((time, prompt)) = self.tool_dialog(|| dialogs::dialog_alarm(owner, daily)) else { return };
+                let prompt = prompt.trim();
+                if prompt.is_empty() {
+                    self.tools.error = Some("Enter an instruction for the alarm.".to_string());
+                    cx.relayout();
+                    return;
+                }
                 let Some(schedule) = AlarmSchedule::from_input(&time, daily) else {
                     self.tools.error = Some("Enter the time and IANA timezone, for example 09:30 America/Caracas.".to_string());
                     cx.relayout();
                     return;
                 };
-                args.set_str("prompt", Some(prompt.trim()));
+                args.set_str("prompt", Some(prompt));
                 args.set("schedule", schedule.json());
                 ("sessionsCreateAlarm", 0)
             }
