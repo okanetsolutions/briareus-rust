@@ -6,6 +6,7 @@ use super::{ProjectSsh, offered, server_port, session_count};
 use crate::canvas::{Canvas, text_width};
 use crate::doc::{Doc, Item, Paint};
 use crate::screens::{Cx, HeaderButton, HeaderInfo};
+use crate::store;
 use crate::terminal as term;
 use crate::theme::{
     DT_END_ELLIPSIS, DT_LEFT, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, FontId, blend, px, theme,
@@ -92,7 +93,7 @@ fn paint_tab_close(doc: &Doc, it: &Item, cv: &mut Canvas, rc: &RECT) {
 
 impl ProjectSsh {
     /// A server's row (C `project_ssh_layout_server`).
-    pub(crate) fn layout_server(&mut self, doc: &mut Doc, x: i32, w: i32, i: usize) {
+    pub(crate) fn layout_server(&self, doc: &mut Doc, x: i32, w: i32, i: usize) {
         let row = self.rows.at(i);
         let key = ssh_server_key(row);
         let shown = self.shown_term();
@@ -123,6 +124,15 @@ impl ProjectSsh {
             return;
         }
         if self.global {
+            if store::supports("ssh_servers") {
+                if let Some(error) = &self.resource_error {
+                    doc.notice(x, w, error);
+                    doc.space(px(8));
+                } else if self.resources.is_none() && !offered() {
+                    doc.loading(x, w, Some("Loading resources…"));
+                    return;
+                }
+            }
             self.global_list(doc, w);
             return;
         }
@@ -181,12 +191,18 @@ impl ProjectSsh {
         self.attach(cx);
         self.check_scope(cx);
         self.term_rc = RECT::default();
-        if !offered() {
+        let registry = offered();
+        if !(registry || (self.global && store::supports("ssh_servers"))) {
             let t = theme();
             doc.text(0, w, "The SSH servers are read from Settings, which needs an Admin token. Ask an admin to issue one on the server with npm run create-token -- --label Desktop --permission admin, then connect with it.", FontId::Footnote, t.muted, DT_WORDBREAK);
             return;
         }
         self.load(cx);
+        if !registry {
+            doc.space(px(16));
+            self.layout_list(doc, 0, w);
+            return;
+        }
         let view = cx.pane().map(|p| p.content_rect()).unwrap_or_default();
         doc.space(px(16));
         let top = doc.y;

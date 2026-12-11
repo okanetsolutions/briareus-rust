@@ -346,7 +346,7 @@ pub fn sidebar_footer_paint(cv: &mut Canvas, rc: &RECT, out: &mut FooterRects, s
     let vw = text_width(&version, FontId::Caption2);
     let g = RECT { left: right - h, top: y, right, bottom: y + h };
     let c = RECT { left: g.left - px(4) - h, top: y, right: g.left - px(4), bottom: y + h };
-    let ssh = if project_ssh_offered() { RECT { left: c.left - px(4) - h, top: y, right: c.left - px(4), bottom: y + h } } else { RECT::default() };
+    let ssh = if screens::ssh_servers::offered() { RECT { left: c.left - px(4) - h, top: y, right: c.left - px(4), bottom: y + h } } else { RECT::default() };
     let buttons_left = if is_empty(&ssh) { c.left } else { ssh.left };
     let mut a = RECT { left, top: y, right: left + sw, bottom: y + h };
     // The version sits between ☑ Select and the buttons, and gives way when the sidebar is too narrow for it.
@@ -391,7 +391,7 @@ pub(crate) fn sign_out() {
 pub fn sidebar_common_action(pane: Option<&Pane>, action: i32) -> bool {
     match action {
         ACT_SSH => {
-            if project_ssh_offered() {
+            if screens::ssh_servers::offered() {
                 app::show_detail(screens::ssh_servers::new());
             }
         }

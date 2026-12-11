@@ -104,9 +104,6 @@ pub(crate) fn cache_remove(key: &str) {
 
 // MARK: - Other ports' modules
 
-/// SSH servers are offered where the token may list them (C `project_ssh_offered`).
-pub(crate) use crate::project::ssh::offered as project_ssh_offered;
-
 fn admin_device() -> bool {
     with_store(|s| s.has_device && permission_rank(Some(s.device.permission.as_str())) == 2)
 }
