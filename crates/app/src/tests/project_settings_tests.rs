@@ -5,6 +5,7 @@ use crate::doc::Doc;
 use crate::screens::settings::internal::*;
 use crate::screens::settings::project::{FormScreen, project_settings_screen_new};
 use crate::screens::settings::project_fields::field_text;
+use crate::screens::settings::project_ops::{ACT_BACK_UP_DATABASE, ACT_UPDATE_CHECKOUT};
 use crate::screens::settings::{g_tab, set_g_tab};
 use crate::screens::{Cx, Screen, ScreenRef};
 use crate::testing::{self, ScreenFixture, modal_answer};
@@ -354,5 +355,115 @@ fn project_review_rules_neither_shown_nor_sent_when_the_server_lacks_them() {
     let body = f.body().expect("sent");
     for key in ["reviewRoundLimit", "securityReview", "enforceReviewOutcome", "reviewBenchmark"] {
         assert!(!body.has_key(key), "{key}");
+    }
+}
+
+const PROJECT_OPS: [(usize, i32, &str, &str, &str); 2] = [
+    (T_PROJECT, ACT_UPDATE_CHECKOUT, "Update checkout now", "update", "updated"),
+    (T_DATABASE, ACT_BACK_UP_DATABASE, "Back up database", "backup", "uploaded"),
+];
+
+fn project_op_routes(path: &str, method: Option<&str>) -> Vec<Route> {
+    let mut catalog = routes();
+    catalog.extend(["GET", "POST"].into_iter().filter(|m| Some(*m) != method).map(|m| Route {
+        method: m.to_string(),
+        path: format!("/settings/projects/{{id}}/{path}"),
+        access: "admin".to_string(),
+    }));
+    catalog
+}
+
+#[test]
+fn project_operations_show_last_run_and_send_post_only_after_confirmation() {
+    for (tab, action, label, path, state) in PROJECT_OPS {
+        let mut f = ScreenFixture::new(project_op_routes(path, None));
+        let expected_url = format!("https://example.com/api/v1/settings/projects/4/{path}");
+        let get_url = expected_url.clone();
+        let read = format!(r#"{{"status":{{"state":"{state}","finishedAt":1790000000123}}}}"#);
+        f.state().read_response = Some(read);
+        f.wrap_transport(move |transport, req| {
+            assert_eq!(req.url, get_url);
+            transport.round_trip(req)
+        });
+        let s = project_settings_screen_new(Some(&parse(r#"{"id":4,"repo":"o/r"}"#)), None);
+        f.mount(&s);
+        s.with(|s, cx| s.visible(cx, true));
+        set_g_tab(tab);
+        f.pump(1);
+        let doc = testing::draw(&s);
+        let button = &doc.items[testing::find(&doc, label).unwrap()];
+        assert_eq!(button.action, action);
+        assert!(doc.items.iter().any(|it| it.text.as_ref().is_some_and(|text| text.contains(state))));
+
+        modal_answer(&s, action, 0, IDCANCEL.0, None);
+        assert_eq!(f.reads(), 1);
+        assert_eq!(f.writes(), 0);
+        f.state().write_status = 202;
+        f.state().write_response = Some(r#"{"status":{"state":"running","startedAt":1790000000222}}"#.into());
+        modal_answer(&s, action, 0, IDOK.0, None);
+        f.pump(1);
+        {
+            let request = f.state();
+            assert_eq!(request.writes, 1);
+            assert_eq!(request.method.as_deref(), Some("POST"));
+            assert_eq!(request.url.as_deref(), Some(expected_url.as_str()));
+            assert!(request.body.as_ref().is_some_and(|body| body.is_object() && body.count() == 0));
+        }
+        let doc = testing::draw(&s);
+        assert!(doc.items.iter().any(|it| it.text.as_ref().is_some_and(|text| text.contains("running"))));
+        assert_eq!(doc.items[testing::find(&doc, label).unwrap()].action, 0);
+
+        s.with(|s, cx| s.refresh(cx));
+        f.pump(1);
+        let doc = testing::draw(&s);
+        assert_eq!(doc.items[testing::find(&doc, label).unwrap()].action, action);
+        s.destroy();
+        set_g_tab(T_PROJECT);
+    }
+}
+
+#[test]
+fn project_operations_require_both_routes_admin_permission_and_a_saved_project() {
+    for (tab, action, label, path, _) in PROJECT_OPS {
+        for missing in [Some("GET"), Some("POST"), None] {
+            let mut catalog = project_op_routes(path, missing);
+            if missing.is_none() {
+                // Even if the catalog advertises manage access, these controls belong to admins.
+                for route in &mut catalog {
+                    route.access = "manage".to_string();
+                }
+            }
+            let mut f = ScreenFixture::new(catalog);
+            if missing.is_none() {
+                f.set_permission("manage");
+            }
+            f.state().read_response = Some(r#"{"status":null}"#.into());
+            let s = project_settings_screen_new(Some(&parse(r#"{"id":4,"repo":"o/r"}"#)), None);
+            f.mount(&s);
+            s.with(|s, cx| s.visible(cx, true));
+            if missing == Some("POST") {
+                f.pump(1);
+                assert_eq!(f.reads(), 1);
+            } else {
+                assert_eq!(f.reads(), 0);
+            }
+            set_g_tab(tab);
+            assert!(testing::find(&testing::draw(&s), label).is_none());
+            testing::action(&s, action, 0);
+            assert_eq!(f.writes(), 0);
+            s.destroy();
+            set_g_tab(T_PROJECT);
+        }
+        let mut f = ScreenFixture::new(project_op_routes(path, None));
+        let s = project_settings_screen_new(None, None);
+        f.mount(&s);
+        s.with(|s, cx| s.visible(cx, true));
+        set_g_tab(tab);
+        assert!(testing::find(&testing::draw(&s), label).is_none());
+        testing::action(&s, action, 0);
+        assert_eq!(f.reads(), 0);
+        assert_eq!(f.writes(), 0);
+        s.destroy();
+        set_g_tab(T_PROJECT);
     }
 }

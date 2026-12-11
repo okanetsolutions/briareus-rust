@@ -1057,6 +1057,23 @@ pub static ROUTES: &[ApiRoute] = &[
     r("memory_policy", "POST", "memories/{id}/policy"),
     r("merge_memories", "POST", "memories/merge"),
     r("memories_health", "GET", "memories/health"),
+    // Server administration.
+    r("settings_users", "GET", "users"),
+    r("settings_shares", "GET", "settings/shares"),
+    r("set_settings_shares", "PUT", "settings/shares"),
+    r("maintenance", "GET", "maintenance"),
+    r("set_maintenance", "POST", "maintenance"),
+    r("settings_templates", "GET", "settings/templates"),
+    r("set_settings_templates", "PUT", "settings/templates"),
+    r("settings_ci_rates", "GET", "settings/ci-rates"),
+    r("set_settings_ci_rates", "PUT", "settings/ci-rates"),
+    r("settings_workspaces", "GET", "settings/workspaces"),
+    r("clean_settings_workspace", "POST", "settings/workspaces/{slot}/clean"),
+    r("reset_settings_workspace_setup", "POST", "settings/workspaces/{slot}/reset-setup"),
+    r("project_update_status", "GET", "settings/projects/{id}/update"),
+    r("run_project_update", "POST", "settings/projects/{id}/update"),
+    r("project_backup_status", "GET", "settings/projects/{id}/backup"),
+    r("run_project_backup", "POST", "settings/projects/{id}/backup"),
 ];
 
 /// The table entry for a call name, or `None` for a name this app does not make.

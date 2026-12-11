@@ -473,6 +473,22 @@ const ROUTE_TABLE: &[Expected] = &[
     x("memory_policy", "POST", "memories/{id}/policy"),
     x("merge_memories", "POST", "memories/merge"),
     x("memories_health", "GET", "memories/health"),
+    x("settings_users", "GET", "users"),
+    x("settings_shares", "GET", "settings/shares"),
+    x("set_settings_shares", "PUT", "settings/shares"),
+    x("maintenance", "GET", "maintenance"),
+    x("set_maintenance", "POST", "maintenance"),
+    x("settings_templates", "GET", "settings/templates"),
+    x("set_settings_templates", "PUT", "settings/templates"),
+    x("settings_ci_rates", "GET", "settings/ci-rates"),
+    x("set_settings_ci_rates", "PUT", "settings/ci-rates"),
+    x("settings_workspaces", "GET", "settings/workspaces"),
+    x("clean_settings_workspace", "POST", "settings/workspaces/{slot}/clean"),
+    x("reset_settings_workspace_setup", "POST", "settings/workspaces/{slot}/reset-setup"),
+    x("project_update_status", "GET", "settings/projects/{id}/update"),
+    x("run_project_update", "POST", "settings/projects/{id}/update"),
+    x("project_backup_status", "GET", "settings/projects/{id}/backup"),
+    x("run_project_backup", "POST", "settings/projects/{id}/backup"),
 ];
 
 #[test]
