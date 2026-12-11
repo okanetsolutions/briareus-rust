@@ -4,7 +4,7 @@
 //! Screens name a call from the route table ([`api_route`], [`ROUTES`]); [`ApiClient::call`] validates and encodes its
 //! arguments, sends it through the client's replaceable [`Transport`] and returns the JSON answer or a typed
 //! [`ApiError`]. The default transport is WinHTTP ([`WinHttpTransport`]); tests swap in [`StubTransport`] or any
-//! closure with [`ApiClient::set_transport`]. Event streams ([`ApiClient::stream`]) always go over WinHTTP.
+//! closure with [`ApiClient::set_transport`]. Event streams use the same transport.
 //!
 //! The C reference-counted the client (`api_client_retain`/`release`); share an `Arc<ApiClient>` instead.
 
@@ -310,6 +310,33 @@ pub struct TransportResponse {
 /// The replaceable network. `Err` only when nothing was received, with why when known.
 pub trait Transport: Send + Sync {
     fn round_trip(&self, request: &TransportRequest<'_>) -> Result<TransportResponse, Option<String>>;
+
+    /// The stub transport can supply a finite SSE body; WinHTTP reads incrementally.
+    fn stream(
+        &self,
+        url: &str,
+        token: &str,
+        cancel: &ApiStreamCancel,
+        opened: &mut dyn FnMut(),
+        emit: &mut dyn FnMut(&str, &[u8]),
+    ) -> Result<(), ApiError> {
+        let mut auth = format!("Bearer {token}");
+        let response = self.round_trip(&TransportRequest {
+            method: "GET", url, headers: &[("Authorization", &auth), ("Accept", "text/event-stream"), ("Cache-Control", "no-cache")],
+            body: &[], response_limit: MAX_RESPONSE_BYTES, timeout_ms: 60000, cancel: Some(cancel),
+        });
+        wipe_string(&mut auth);
+        if cancel.is_cancelled() {
+            return Err(ApiError::cancelled());
+        }
+        let response = response.map_err(|why| ApiError::network(why.as_deref().unwrap_or("The server could not be reached.")))?;
+        if !(200..300).contains(&response.status) {
+            return Err(http_refusal(response.status, Json::parse(&response.body).as_ref(), response.retry_after.as_deref()));
+        }
+        opened();
+        SseParser::new().feed(&response.body, emit);
+        Ok(())
+    }
 }
 
 impl<F> Transport for F
@@ -485,7 +512,6 @@ pub struct ApiClient {
     address: ServerAddress,
     token: String,
     transport: RwLock<Arc<dyn Transport>>,
-    session: Option<Arc<WinHttpSession>>,
 }
 
 impl std::fmt::Debug for ApiClient {
@@ -560,8 +586,11 @@ impl ApiStreamCancel {
     }
 }
 
-fn json_content_type(content_type: Option<&str>) -> bool {
-    content_type.is_some_and(|t| t.split(';').next().unwrap_or("").trim().eq_ignore_ascii_case("application/json"))
+fn response_is_json(response: &TransportResponse) -> bool {
+    response.content_type.as_deref().is_some_and(|t| {
+        let folded = t.to_ascii_lowercase();
+        crate::strutil::trim(folded.split(';').next().unwrap_or("")) == "application/json"
+    })
 }
 
 impl ApiClient {
@@ -571,8 +600,8 @@ impl ApiClient {
             return Err(ApiError::of(ApiErrorKind::InvalidToken));
         }
         let session = WinHttpSession::open().map(Arc::new);
-        let transport: Arc<dyn Transport> = Arc::new(WinHttpTransport { session: session.clone() });
-        Ok(ApiClient { address: address.clone(), token: token.to_string(), transport: RwLock::new(transport), session })
+        let transport: Arc<dyn Transport> = Arc::new(WinHttpTransport { session });
+        Ok(ApiClient { address: address.clone(), token: token.to_string(), transport: RwLock::new(transport) })
     }
     /// Tests swap the network for a stub.
     pub fn set_transport(&self, transport: Arc<dyn Transport>) {
@@ -591,52 +620,64 @@ impl ApiClient {
         timeout_ms: i32,
         cancel: Option<&ApiStreamCancel>,
     ) -> Result<Json, ApiError> {
-        let headers = [("Accept", "application/json")];
-        let request = TransportRequest {
-            method,
-            url,
-            headers: &headers,
-            body,
-            response_limit: MAX_RESPONSE_BYTES,
-            timeout_ms: if timeout_ms != 0 { timeout_ms } else { REQUEST_TIMEOUT_MS },
-            cancel,
-        };
-        let response = self.send_bytes(request, content_type)?;
-        let status = response.status;
-        if !json_content_type(response.content_type.as_deref()) {
-            return Err(ApiError::new(ApiErrorKind::NonJson, status, None, -1.0));
-        }
-        Json::parse(&response.body).ok_or_else(|| ApiError::new(ApiErrorKind::NonJson, status, None, -1.0))
-    }
-
-    fn send_bytes(&self, request: TransportRequest<'_>, content_type: Option<&str>) -> Result<TransportResponse, ApiError> {
-        if request.cancel.is_some_and(ApiStreamCancel::is_cancelled) {
-            return Err(ApiError::cancelled());
-        }
-        let mut auth = format!("Bearer {}", self.token);
-        let mut headers = vec![("Authorization", auth.as_str())];
-        headers.extend_from_slice(request.headers);
+        let mut headers = vec![("Accept", "application/json")];
         if let Some(t) = content_type {
             headers.push(("Content-Type", t));
         }
-        let transport = self.transport.read().unwrap_or_else(|e| e.into_inner()).clone();
-        // No automatic application-level retries, including for POST reads: the screen owns read backoff.
-        let received = transport.round_trip(&TransportRequest { headers: &headers, ..request });
-        drop(headers);
-        wipe_string(&mut auth);
-        if request.cancel.is_some_and(ApiStreamCancel::is_cancelled) {
+        let response = self.send_bytes(TransportRequest {
+            method, url, headers: &headers, body, response_limit: MAX_RESPONSE_BYTES, timeout_ms, cancel,
+        })?;
+        let invalid = || ApiError::new(ApiErrorKind::NonJson, response.status, None, -1.0);
+        if !response_is_json(&response) {
+            return Err(invalid());
+        }
+        Json::parse(&response.body).ok_or_else(invalid)
+    }
+
+    fn send_bytes(&self, request: TransportRequest<'_>) -> Result<TransportResponse, ApiError> {
+        let cancel = request.cancel;
+        if cancel.is_some_and(ApiStreamCancel::is_cancelled) {
             return Err(ApiError::cancelled());
         }
-        let response = received.map_err(|why| ApiError::network(why.as_deref().unwrap_or("The server could not be reached.")))?;
+        let mut auth = format!("Bearer {}", self.token);
+        let mut headers: Vec<(&str, &str)> = vec![("Authorization", &auth)];
+        headers.extend_from_slice(request.headers);
+        let transport = self.transport.read().unwrap_or_else(|e| e.into_inner()).clone();
+        // No automatic application-level retries, including for POST reads: the screen owns read backoff.
+        let request = TransportRequest {
+            headers: &headers,
+            timeout_ms: if request.timeout_ms != 0 { request.timeout_ms } else { REQUEST_TIMEOUT_MS },
+            ..request
+        };
+        let received = transport.round_trip(&request);
+        drop(headers);
+        wipe_string(&mut auth);
+        if cancel.is_some_and(ApiStreamCancel::is_cancelled) {
+            return Err(ApiError::cancelled());
+        }
+        let response = match received {
+            Ok(r) => r,
+            Err(why) => return Err(ApiError::network(why.as_deref().unwrap_or("The server could not be reached."))),
+        };
         let status = response.status;
         if (300..400).contains(&status) {
             return Err(ApiError::new(ApiErrorKind::Redirected, status, None, -1.0));
         }
         if !(200..300).contains(&status) {
-            let payload = if json_content_type(response.content_type.as_deref()) { Json::parse(&response.body) } else { None };
+            let payload = if response_is_json(&response) { Json::parse(&response.body) } else { None };
             return Err(http_refusal(status, payload.as_ref(), response.retry_after.as_deref()));
         }
         Ok(response)
+    }
+
+    /// Gets a Slack attachment from the paired core using the device token.
+    pub fn slack_file(&self, mut args: Json, cancel: &ApiStreamCancel) -> Result<Vec<u8>, ApiError> {
+        let route = api_route("slack_file").expect("Slack file route");
+        let path = fill_path(route, &mut args)?;
+        let url = format!("{}{}", self.address.base_url, path);
+        self.send_bytes(TransportRequest {
+            method: "GET", url: &url, headers: &[("Accept", "application/json")], body: &[], response_limit: MAX_RESPONSE_BYTES, timeout_ms: 0, cancel: Some(cancel),
+        }).map(|r| r.body)
     }
 
     /// Downloads the repository archive at the ref used by its tree or pull request diff.
@@ -655,7 +696,7 @@ impl ApiClient {
             timeout_ms: REQUEST_TIMEOUT_MS,
             cancel: Some(cancel),
         };
-        let response = self.send_bytes(request, None)?;
+        let response = self.send_bytes(request)?;
         if response.status != 200
             || response.content_type.as_deref() != Some("application/gzip")
             || response.body.len() < 18
@@ -695,6 +736,17 @@ impl ApiClient {
         routes_parse(&j).ok_or_else(|| ApiError::of(ApiErrorKind::NonJson))
     }
 
+    /// Downloads a WhatsApp attachment as bytes with the same authorization and error handling as JSON calls.
+    pub fn whatsapp_media(&self, mut args: Json) -> Result<Vec<u8>, ApiError> {
+        let route = api_route("whatsapp_media").expect("the WhatsApp media route");
+        let path = fill_path(route, &mut args)?;
+        let url = format!("{}{}", self.address.base_url, path);
+        let response = self.send_bytes(TransportRequest {
+            method: route.method, url: &url, headers: &[("Accept", "*/*")], body: &[], response_limit: MAX_RESPONSE_BYTES, timeout_ms: 0, cancel: None,
+        })?;
+        Ok(response.body)
+    }
+
     /// One call by name, on its route. `timeout_ms` is for a call that answers only once its work is done; 0 leaves the
     /// 30-second default. A name not in the table, or a missing path argument, is refused with a 400 before any
     /// network call. Arguments that are not an object count as none.
@@ -722,8 +774,12 @@ impl ApiClient {
         let mut result = self.call_route(name, route, &mut rest, timeout_ms);
         if scrub {
             ssh_secrets_scrub(&mut rest);
+        } else if matches!(name, crate::slack::CREATE_WORKSPACE | crate::slack::UPDATE_WORKSPACE) {
+            crate::slack::scrub_workspace_secrets(&mut rest);
         }
-        if matches!(name, "set_me_github" | "set_me_home_assistant") && let Some(Json::String(token)) = rest.get_mut("token") {
+        if matches!(name, "set_me_github" | "set_me_home_assistant" | "create_envoyer_account" | "update_envoyer_account")
+            && let Some(Json::String(token)) = rest.get_mut("token")
+        {
             // A refusal can come from an upstream service. Keep the submitted token out of its displayed diagnostics.
             if let Err(error) = &mut result && !token.is_empty() {
                 for text in [&mut error.message, &mut error.code].into_iter().flatten() {
@@ -751,6 +807,15 @@ impl ApiClient {
             append_query(rest, &mut path);
             self.request(&path, route.method, None, timeout_ms)?
         } else {
+            if matches!(name, "configure_deployments" | "plan_deployment" | "dispatch_deployment" | "acknowledge_deployment") {
+                let repo = rest.get("repo").str_nonempty().ok_or_else(|| ApiError::http(400, "Missing argument: repo"))?;
+                path.push_str("?repo=");
+                path.push_str(&url_encode(repo));
+                rest.remove("repo");
+                if matches!(name, "plan_deployment" | "acknowledge_deployment") {
+                    return self.request(&path, route.method, None, timeout_ms);
+                }
+            }
             // Keep arbitrary Home Assistant data separate from path and query arguments.
             if name == "home_assistant_action" || name == "home_assistant_event" {
                 let data = rest.get("data");
@@ -779,14 +844,14 @@ impl ApiClient {
         Ok(result)
     }
 
-    /// Reads a GET call's server-sent event stream on the calling thread, handing each event to `emit(event, data)` as
-    /// it completes, until the server ends it (`Ok`), or it fails or is cancelled. Always over WinHTTP, never the test
-    /// transport.
+    /// Reads a GET call's server-sent event stream on the calling thread. Calls `opened` after admission and hands
+    /// each event to `emit(event, data)` until the server ends the stream, it fails, or it is cancelled.
     pub fn stream(
         &self,
         name: &str,
         arguments: &Json,
         cancel: &ApiStreamCancel,
+        opened: &mut dyn FnMut(),
         emit: &mut dyn FnMut(&str, &[u8]),
     ) -> Result<(), ApiError> {
         if cancel.is_cancelled() {
@@ -797,9 +862,8 @@ impl ApiClient {
         let mut path = fill_path(route, &mut rest)?;
         append_query(&rest, &mut path);
         let url = format!("{}{}", self.address.base_url, path);
-        let session = self.session.as_ref().map_or(std::ptr::null_mut(), |s| s.handle());
-        // SAFETY: the session outlives the call (self holds it); winhttp_stream closes every handle it opens.
-        unsafe { winhttp_stream(session, &url, &self.token, cancel, emit) }
+        let transport = self.transport.read().unwrap_or_else(|e| e.into_inner()).clone();
+        transport.stream(&url, &self.token, cancel, opened, emit)
     }
 
     /// The text of a recorded voice note, sent with the content type it was recorded in (audio/mp4 by default).
@@ -932,6 +996,7 @@ pub static ROUTES: &[ApiRoute] = &[
     r_set("review", "POST", "sessions", "review"),
     r_set("qa", "POST", "sessions", "qa"),
     r("session", "GET", "sessions/{sessionId}"),
+    r("session_events", "GET", "sessions/{sessionId}/events"),
     r("rename", "PATCH", "sessions/{sessionId}"),
     r("delete", "DELETE", "sessions/{sessionId}"),
     r("message", "POST", "sessions/{sessionId}/messages"),
@@ -1015,6 +1080,24 @@ pub static ROUTES: &[ApiRoute] = &[
     r("delete_mcp_server", "DELETE", "settings/mcp/servers/{id}"),
     r("connect_mcp_server", "POST", "settings/mcp/servers/{id}/connect"),
     r("finish_mcp_sign_in", "POST", "settings/mcp/servers/{id}/finish-sign-in"),
+    // Slack
+    r("slack_requests", "GET", "slack/requests"),
+    r("slack_decide", "POST", "slack/requests/{id}/decision"),
+    r("slack_workspaces", "GET", "slack/workspaces"),
+    r("slack_conversations", "GET", "slack/workspaces/{id}/conversations"),
+    r("slack_conversation", "GET", "slack/workspaces/{id}/conversations/{channel}"),
+    r("slack_messages", "GET", "slack/workspaces/{id}/conversations/{channel}/messages"),
+    r("slack_send", "POST", "slack/workspaces/{id}/conversations/{channel}/messages"),
+    r("slack_thread", "GET", "slack/workspaces/{id}/conversations/{channel}/threads/{ts}"),
+    r("slack_people", "GET", "slack/workspaces/{id}/people"),
+    r("slack_open_dm", "POST", "slack/workspaces/{id}/direct-messages"),
+    r("slack_file", "GET", "slack/workspaces/{id}/files/{file}"),
+    r("slack_read", "POST", "slack/workspaces/{id}/conversations/{channel}/read"),
+    r("slack_events", "GET", "slack/workspaces/{id}/events"),
+    r(crate::slack::WORKSPACES, "GET", "settings/slack/workspaces"),
+    r(crate::slack::CREATE_WORKSPACE, "POST", "settings/slack/workspaces"),
+    r(crate::slack::UPDATE_WORKSPACE, "PUT", "settings/slack/workspaces/{id}"),
+    r(crate::slack::DELETE_WORKSPACE, "DELETE", "settings/slack/workspaces/{id}"),
     r("mail_messages", "GET", "mail/messages"),
     r("mail_message", "GET", "mail/accounts/{account}/messages/{id}"),
     r("reply_mail_message", "POST", "mail/accounts/{account}/messages/{id}/reply"),
@@ -1049,6 +1132,53 @@ pub static ROUTES: &[ApiRoute] = &[
     r("memory_policy", "POST", "memories/{id}/policy"),
     r("merge_memories", "POST", "memories/merge"),
     r("memories_health", "GET", "memories/health"),
+    // Deployments
+    r("deployments", "GET", "deployments"),
+    r("deployment_config", "GET", "deployments/config"),
+    r("configure_deployments", "POST", "deployments/config"),
+    r("plan_deployment", "POST", "deployments/plan"),
+    r("dispatch_deployment", "POST", "deployments/dispatch"),
+    r("acknowledge_deployment", "POST", "deployments/acknowledge"),
+    // Envoyer
+    r("envoyer_accounts", "GET", "envoyer/accounts"),
+    r("envoyer_projects", "GET", "envoyer/accounts/{id}/projects"),
+    r("envoyer_project", "GET", "envoyer/accounts/{id}/projects/{project}"),
+    r("envoyer_servers", "GET", "envoyer/accounts/{id}/projects/{project}/servers"),
+    r("envoyer_deployments", "GET", "envoyer/accounts/{id}/projects/{project}/deployments"),
+    r("deploy_envoyer_project", "POST", "envoyer/accounts/{id}/projects/{project}/deployments"),
+    r("envoyer_deployment", "GET", "envoyer/accounts/{id}/projects/{project}/deployments/{deployment}"),
+    r("settings_envoyer_accounts", "GET", "settings/envoyer/accounts"),
+    r("create_envoyer_account", "POST", "settings/envoyer/accounts"),
+    r("update_envoyer_account", "PUT", "settings/envoyer/accounts/{id}"),
+    r("delete_envoyer_account", "DELETE", "settings/envoyer/accounts/{id}"),
+    // WhatsApp
+    r("whatsapp_accounts", "GET", "whatsapp/accounts"),
+    r("whatsapp_account", "GET", "whatsapp/accounts/{id}"),
+    r("whatsapp_start", "POST", "whatsapp/accounts/{id}/start"),
+    r("whatsapp_qr", "GET", "whatsapp/accounts/{id}/qr"),
+    r("whatsapp_logout", "POST", "whatsapp/accounts/{id}/logout"),
+    r("whatsapp_conversations", "GET", "whatsapp/accounts/{id}/conversations"),
+    r("whatsapp_messages", "GET", "whatsapp/accounts/{id}/conversations/{chat}/messages"),
+    r("whatsapp_send", "POST", "whatsapp/accounts/{id}/conversations/{chat}/messages"),
+    r("whatsapp_read", "POST", "whatsapp/accounts/{id}/conversations/{chat}/read"),
+    r("whatsapp_media", "GET", "whatsapp/accounts/{id}/conversations/{chat}/messages/{message}/media"),
+    // Server administration.
+    r("settings_users", "GET", "users"),
+    r("settings_shares", "GET", "settings/shares"),
+    r("set_settings_shares", "PUT", "settings/shares"),
+    r("maintenance", "GET", "maintenance"),
+    r("set_maintenance", "POST", "maintenance"),
+    r("settings_templates", "GET", "settings/templates"),
+    r("set_settings_templates", "PUT", "settings/templates"),
+    r("settings_ci_rates", "GET", "settings/ci-rates"),
+    r("set_settings_ci_rates", "PUT", "settings/ci-rates"),
+    r("settings_workspaces", "GET", "settings/workspaces"),
+    r("clean_settings_workspace", "POST", "settings/workspaces/{slot}/clean"),
+    r("reset_settings_workspace_setup", "POST", "settings/workspaces/{slot}/reset-setup"),
+    r("project_update_status", "GET", "settings/projects/{id}/update"),
+    r("run_project_update", "POST", "settings/projects/{id}/update"),
+    r("project_backup_status", "GET", "settings/projects/{id}/backup"),
+    r("run_project_backup", "POST", "settings/projects/{id}/backup"),
 ];
 
 /// The table entry for a call name, or `None` for a name this app does not make.
@@ -1420,6 +1550,19 @@ impl Transport for WinHttpTransport {
         // SAFETY: the session (when any) is kept alive by self for the call.
         unsafe { winhttp_round_trip(session, r) }
     }
+
+    fn stream(
+        &self,
+        url: &str,
+        token: &str,
+        cancel: &ApiStreamCancel,
+        opened: &mut dyn FnMut(),
+        emit: &mut dyn FnMut(&str, &[u8]),
+    ) -> Result<(), ApiError> {
+        let session = self.session.as_ref().map_or(std::ptr::null_mut(), |s| s.handle());
+        // SAFETY: the session outlives the call; winhttp_stream closes every handle it opens.
+        unsafe { winhttp_stream(session, url, token, cancel, opened, emit) }
+    }
 }
 
 /// # Safety
@@ -1565,6 +1708,7 @@ unsafe fn winhttp_stream(
     url: &str,
     token: &str,
     cancel: &ApiStreamCancel,
+    opened: &mut dyn FnMut(),
     emit: &mut dyn FnMut(&str, &[u8]),
 ) -> Result<(), ApiError> {
     use windows::Win32::Networking::WinHttp::*;
@@ -1641,6 +1785,12 @@ unsafe fn winhttp_stream(
         let payload = if kind.as_deref().is_some_and(|t| crate::strutil::icontains(t, "json")) { Json::parse(&body) } else { None };
         return Err(http_refusal(code as i32, payload.as_ref(), retry.as_deref()));
     }
+    // SAFETY: a live request with its response received.
+    let content_type = unsafe { api_winhttp_header(h.request, WINHTTP_QUERY_CONTENT_TYPE) };
+    if !content_type.as_deref().is_some_and(|t| crate::strutil::icontains(t, "text/event-stream")) {
+        return Err(ApiError::new(ApiErrorKind::NonJson, code as i32, None, -1.0));
+    }
+    opened();
     let mut parser = SseParser::new();
     let mut buffer = vec![0u8; 16384];
     loop {

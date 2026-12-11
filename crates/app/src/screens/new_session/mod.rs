@@ -484,6 +484,9 @@ impl Screen for NewSessionScreen {
         self.check_start(cx);
     }
 
+    // Reconnecting should leave the outcome check for the person who started the session.
+    fn connection_changed(&mut self, _cx: &Cx, _offline: bool) {}
+
     fn header(&mut self, _cx: &Cx, _info: &mut HeaderInfo) {}
 
     fn timer(&mut self, cx: &Cx, id: usize) {

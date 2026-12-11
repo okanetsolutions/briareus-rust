@@ -397,6 +397,7 @@ const ROUTE_TABLE: &[Expected] = &[
     Expected { name: "review", method: "POST", path: "sessions", set: Some("review"), filter: None, list: None },
     Expected { name: "qa", method: "POST", path: "sessions", set: Some("qa"), filter: None, list: None },
     x("session", "GET", "sessions/{sessionId}"),
+    x("session_events", "GET", "sessions/{sessionId}/events"),
     x("rename", "PATCH", "sessions/{sessionId}"),
     x("delete", "DELETE", "sessions/{sessionId}"),
     x("message", "POST", "sessions/{sessionId}/messages"),
@@ -474,6 +475,22 @@ const ROUTE_TABLE: &[Expected] = &[
     x("memory_policy", "POST", "memories/{id}/policy"),
     x("merge_memories", "POST", "memories/merge"),
     x("memories_health", "GET", "memories/health"),
+    x("settings_users", "GET", "users"),
+    x("settings_shares", "GET", "settings/shares"),
+    x("set_settings_shares", "PUT", "settings/shares"),
+    x("maintenance", "GET", "maintenance"),
+    x("set_maintenance", "POST", "maintenance"),
+    x("settings_templates", "GET", "settings/templates"),
+    x("set_settings_templates", "PUT", "settings/templates"),
+    x("settings_ci_rates", "GET", "settings/ci-rates"),
+    x("set_settings_ci_rates", "PUT", "settings/ci-rates"),
+    x("settings_workspaces", "GET", "settings/workspaces"),
+    x("clean_settings_workspace", "POST", "settings/workspaces/{slot}/clean"),
+    x("reset_settings_workspace_setup", "POST", "settings/workspaces/{slot}/reset-setup"),
+    x("project_update_status", "GET", "settings/projects/{id}/update"),
+    x("run_project_update", "POST", "settings/projects/{id}/update"),
+    x("project_backup_status", "GET", "settings/projects/{id}/backup"),
+    x("run_project_backup", "POST", "settings/projects/{id}/backup"),
 ];
 
 #[test]
@@ -1452,14 +1469,13 @@ fn browser_stream_route_and_cancellation() {
     let cancel = ApiStreamCancel::new();
     cancel.cancel();
     let args = parse("{\"sessionId\":\"s1\"}");
-    assert_eq!(c.stream("browser_stream", &args, &cancel, &mut emit).unwrap_err().kind, ApiErrorKind::Cancelled);
+    assert_eq!(c.stream("browser_stream", &args, &cancel, &mut || {}, &mut emit).unwrap_err().kind, ApiErrorKind::Cancelled);
     assert_eq!(calls(&stub), 0);
     let cancel = ApiStreamCancel::new();
-    assert_eq!(c.stream("browser_stream", &Json::Null, &cancel, &mut emit).unwrap_err().status, 400);
-    assert_eq!(c.stream("browser_on", &args, &cancel, &mut emit).unwrap_err().status, 400);
-    assert_eq!(c.stream("unknown_stream", &args, &cancel, &mut emit).unwrap_err().status, 400);
+    assert_eq!(c.stream("browser_stream", &Json::Null, &cancel, &mut || {}, &mut emit).unwrap_err().status, 400);
+    assert_eq!(c.stream("browser_on", &args, &cancel, &mut || {}, &mut emit).unwrap_err().status, 400);
+    assert_eq!(c.stream("unknown_stream", &args, &cancel, &mut || {}, &mut emit).unwrap_err().status, 400);
     assert_eq!(calls(&stub), 0);
-    // A stream that reaches the network always goes over WinHTTP, so it is not exercised offline.
 }
 
 
@@ -1696,17 +1712,6 @@ fn mail_transport_contract() {
 
 #[test]
 fn removed_integrations_are_unregistered() {
-    for name in [
-        "slack_workspaces",
-        "slack_events",
-        "slack_send",
-        "settings_slack_workspaces",
-        "create_slack_workspace",
-        "update_slack_workspace",
-        "delete_slack_workspace",
-    ] {
-        assert!(api_route(name).is_none(), "{name}");
-    }
     // The server dropped its per-session database server pool; SSH servers keep their database login.
     for name in ["settings_db_servers", "create_db_server", "update_db_server", "delete_db_server", "test_db_server"] {
         assert!(api_route(name).is_none(), "{name}");

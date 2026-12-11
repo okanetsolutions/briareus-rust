@@ -542,12 +542,12 @@ mod scroll {
     }
 
     #[test]
-    fn sidebar_shows_findings_only_where_ssh_approvals_are_offered() {
+    fn sidebar_hides_findings_when_neither_approval_list_is_offered() {
         let s = start();
         load_projects(&s);
         resize(&s.pane, 320, 300);
         check_strip(&s.pane);
-        // ⚑ Findings holds only SSH approvals: a server without them, or a token that cannot list them, has no button.
+        // The fixture has no Slack approvals. Removing access to SSH approvals also removes Findings.
         for i in 0..2 {
             if i == 0 {
                 with_store(|st| st.routes.truncate(2));

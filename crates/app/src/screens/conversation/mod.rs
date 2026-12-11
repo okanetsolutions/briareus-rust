@@ -31,11 +31,12 @@ use crate::detached;
 use crate::doc::Doc;
 use crate::image_cache;
 use crate::saved_prompts::PromptPicker;
+use crate::session_feed::SessionFeed;
 use crate::store::{self, Request, RequestOptions, Slot, with_store};
 use crate::voice::{VoiceNote, VoiceState};
 use briareus_core::api::ApiErrorKind;
 use briareus_core::json::Json;
-use briareus_core::models::{Session, Transcript};
+use briareus_core::models::{Session, SessionEvent, Transcript};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use windows::Win32::Foundation::{HWND, POINT, RECT};
@@ -110,6 +111,7 @@ pub struct ConversationScreen {
     pub uncertain: bool,
     pub pending_full: bool,
     pub pending_refresh: bool,
+    check_outcome: bool,
     pub renaming: bool,
     pub dialog_open: bool,
     pub error: Option<String>,
@@ -119,6 +121,11 @@ pub struct ConversationScreen {
     /// The arguments of the write under way, as the C kept them on its request.
     pub mutate_args: Option<Json>,
     pub poller: Poller,
+    pub(crate) feed: Option<SessionFeed>,
+    reading: bool,
+    window_shown: bool,
+    follow_allowed: bool,
+    reconnected: bool,
     pub composer: Option<HWND>,
     pub composer_lines: i32,
     pub composer_rc: RECT,
@@ -165,6 +172,7 @@ pub fn new(initial: &Session) -> ScreenRef {
         uncertain: false,
         pending_full: false,
         pending_refresh: false,
+        check_outcome: false,
         renaming: false,
         dialog_open: false,
         error: None,
@@ -173,6 +181,11 @@ pub fn new(initial: &Session) -> ScreenRef {
         req_mutate: None,
         mutate_args: None,
         poller: Poller::default(),
+        feed: None,
+        reading: false,
+        window_shown: false,
+        follow_allowed: false,
+        reconnected: false,
         composer: None,
         composer_lines: 1,
         composer_rc: RECT::default(),
@@ -259,6 +272,116 @@ impl ConversationScreen {
 
     // MARK: - Reading
 
+    fn start_polling(&mut self, cx: &Cx) {
+        if self.reading && !self.removed && let Some(pane) = cx.pane() {
+            self.poller.start(&pane, TIMER_POLL, self.base_poll_ms());
+        }
+    }
+
+    fn set_reading(&mut self, cx: &Cx, reading: bool) {
+        if self.reading == reading {
+            return;
+        }
+        self.reading = reading;
+        if reading {
+            self.follow_allowed = true;
+            self.reconnected = false;
+            self.restore_transcript(cx);
+            self.start_polling(cx);
+        } else {
+            self.feed = None;
+            self.poller.stop();
+            self.req_refresh = None;
+            self.loading = false;
+        }
+    }
+
+    fn follow(&mut self, cx: &Cx) -> bool {
+        if !self.reading || !self.window_shown || !self.follow_allowed || store::offline() {
+            return false;
+        }
+        let mut args = Json::object();
+        args.set_str("sessionId", Some(self.initial.id()));
+        args.set_num("since", f64::from(self.transcript.cursor));
+        self.feed = SessionFeed::start(cx, "session_events", args);
+        self.follow_allowed = self.feed.is_some();
+        if self.follow_allowed {
+            self.poller.stop();
+        }
+        self.follow_allowed
+    }
+
+    fn append_transcript(&mut self, events: &Json, full: bool) {
+        if full {
+            self.transcript = Transcript::new();
+        }
+        self.transcript.append(events);
+        if let Some(cache) = with_store(|s| s.cache.clone()) {
+            let key = self.cache_key();
+            if full || self.unsaved {
+                self.unsaved = !cache.replace(&self.transcript.to_json(), &key);
+            } else if events.count() > 0 {
+                self.unsaved = !cache.append(events, &key);
+            }
+        }
+    }
+
+    fn session_changed(&mut self, cx: &Cx) {
+        self.poller.set_base(self.base_poll_ms());
+        if cx.pane().and_then(|p| p.top()).as_ref() == Some(cx.screen()) {
+            self.show_panel(cx);
+        }
+        Self::set_timer(cx, TIMER_WORKING, 120, self.session().is_active());
+    }
+
+    fn drain_feed(&mut self, cx: &Cx) {
+        let Some(feed) = &self.feed else { return };
+        let batch = feed.drain();
+        // An open stream can stay idle and send only keep-alive comments.
+        if batch.opened || !batch.events.is_empty() {
+            self.reconnected = false;
+        }
+        let mut events = Vec::new();
+        let mut cursor = self.transcript.cursor;
+        let mut snapshot = None;
+        for (name, value) in batch.events {
+            match SessionEvent::parse(&name, &value) {
+                Some(SessionEvent::Transcript(event)) if event.seq > cursor => {
+                    if event.raw.get("hidden").bool_tristate() == 1 {
+                        // A Clear or compaction changes which earlier lines the server shows.
+                        self.refresh(cx, true);
+                        return;
+                    }
+                    cursor = event.seq;
+                    events.push(event.raw);
+                }
+                Some(SessionEvent::Snapshot(session)) if session.id() == self.initial.id() => snapshot = Some(session),
+                _ => {}
+            }
+        }
+        if let Some(session) = snapshot {
+            self.snapshot = Some(session);
+            self.session_changed(cx);
+            cx.header_changed();
+            cx.relayout();
+        }
+        if !events.is_empty() {
+            self.append_transcript(&Json::Array(events), false);
+            cx.relayout();
+        }
+        if let Some(end) = batch.end {
+            self.feed = None;
+            if end.is_ok() && !self.reconnected {
+                self.reconnected = true;
+                if self.follow(cx) {
+                    return;
+                }
+            }
+            self.follow_allowed = false;
+            self.start_polling(cx);
+        }
+    }
+
     fn refresh_done(&mut self, cx: &Cx, req: Request) {
         self.loading = false;
         let full = req.arg != 0;
@@ -282,26 +405,11 @@ impl ConversationScreen {
                 }
                 self.snapshot = Some(next);
             }
-            if full {
-                self.transcript = Transcript::new();
-            }
-            self.transcript.append(events);
+            self.append_transcript(events, full);
             self.error = None;
             self.loaded = true;
-            if let Some(cache) = with_store(|s| s.cache.clone()) {
-                let key = self.cache_key();
-                if full || self.unsaved {
-                    self.unsaved = !cache.replace(&self.transcript.to_json(), &key);
-                } else if events.count() > 0 {
-                    self.unsaved = !cache.append(events, &key);
-                }
-            }
-            self.poller.set_base(self.base_poll_ms());
+            self.session_changed(cx);
             self.poller.finished(false, -1.0);
-            if cx.pane().and_then(|p| p.top()).as_ref() == Some(cx.screen()) {
-                self.show_panel(cx);
-            }
-            Self::set_timer(cx, TIMER_WORKING, 120, self.session().is_active());
         }
         cx.relayout();
         cx.header_changed();
@@ -312,6 +420,22 @@ impl ConversationScreen {
             self.pending_full = false;
             self.pending_refresh = false;
             self.refresh(cx, f);
+        } else if req.ok {
+            self.follow(cx);
+        }
+    }
+
+    fn restore_transcript(&mut self, cx: &Cx) {
+        if !self.restored {
+            // Saved events show at once and move the cursor, so only what happened since is downloaded.
+            self.restored = true;
+            if let Some(cache) = with_store(|s| s.cache.clone()) {
+                let saved = cache.lines(&self.cache_key());
+                self.transcript.append(&saved);
+            }
+            if !self.transcript.events.is_empty() {
+                cx.relayout();
+            }
         }
     }
 
@@ -334,18 +458,10 @@ impl ConversationScreen {
         self.pending_full = false;
         self.pending_refresh = false;
         self.loading = true;
-        let check_outcome = full && self.uncertain;
-        if !self.restored {
-            // Saved events show at once and move the cursor, so only what happened since is downloaded.
-            self.restored = true;
-            if let Some(cache) = with_store(|s| s.cache.clone()) {
-                let saved = cache.lines(&self.cache_key());
-                self.transcript.append(&saved);
-            }
-            if !self.transcript.events.is_empty() {
-                cx.relayout();
-            }
+        if self.feed.take().is_some() {
+            self.start_polling(cx);
         }
+        self.restore_transcript(cx);
         // A transcript saved before messages showed their time has none; it is read again once to get them.
         if !self.retimed && !self.transcript.events.is_empty() && self.transcript.events.iter().all(|e| e.t().is_none()) {
             full = true;
@@ -355,6 +471,7 @@ impl ConversationScreen {
         args.set_str("sessionId", Some(self.initial.id()));
         args.set_num("since", if full { 0.0 } else { self.transcript.cursor as f64 });
         let done = cx.deliver(|s: &mut ConversationScreen, cx: &Cx, req: Request| s.refresh_done(cx, req));
+        let check_outcome = full && std::mem::take(&mut self.check_outcome);
         let tag = if check_outcome { TAG_CHECK_OUTCOME } else { TAG_REFRESH };
         let options = RequestOptions { tag, arg: isize::from(full), ..Default::default() };
         self.req_refresh = Some(store::call_with("session", args, 0, options, done));
@@ -519,6 +636,8 @@ impl ConversationScreen {
     /// Ctrl+R and F5: everything again, the pictures that failed with it.
     fn refresh_all(&mut self, cx: &Cx) {
         image_cache::retry_failed();
+        // A refresh requested by the person can reconcile a write. Feed and reconnect refreshes only update the view.
+        self.check_outcome = self.uncertain;
         self.refresh(cx, true);
     }
 
@@ -555,6 +674,7 @@ impl Screen for ConversationScreen {
     }
 
     fn destroy(&mut self, cx: &Cx) {
+        self.feed = None;
         self.req_refresh = None;
         self.req_mutate = None;
         image_cache::unwatch(self.watch_id);
@@ -587,6 +707,10 @@ impl Screen for ConversationScreen {
     }
 
     fn timer(&mut self, cx: &Cx, id: usize) {
+        if self.feed.as_ref().is_some_and(|feed| feed.timer == id) {
+            self.drain_feed(cx);
+            return;
+        }
         if id == TIMER_WORKING {
             self.tick.set(self.tick.get() + 1);
             if let Some(p) = cx.pane() {
@@ -658,9 +782,7 @@ impl Screen for ConversationScreen {
             self.show_panel(cx);
             pane.stick_to_bottom(true);
             pane.show_bottom_button(true);
-            if !self.removed {
-                self.poller.start(&pane, TIMER_POLL, self.base_poll_ms());
-            }
+            self.set_reading(cx, true);
             if self.session().is_active() {
                 Self::set_timer(cx, TIMER_WORKING, 120, true);
             }
@@ -673,11 +795,9 @@ impl Screen for ConversationScreen {
             }
             self.return_scroll = -1;
         } else {
-            self.poller.stop();
+            self.set_reading(cx, false);
             Self::set_timer(cx, TIMER_WORKING, 0, false);
             Self::set_timer(cx, TIMER_VOICE, 0, false);
-            self.req_refresh = None;
-            self.loading = false;
             if let Some(v) = &self.voice {
                 v.drop_note();
             }
@@ -695,7 +815,14 @@ impl Screen for ConversationScreen {
         }
     }
 
-    fn window_visible(&mut self, _cx: &Cx, shown: bool) {
+    fn window_visible(&mut self, cx: &Cx, shown: bool) {
+        self.window_shown = shown;
+        // A temporary hide stops streaming. Navigation owns the pending read and poller cleanup.
+        if !shown {
+            self.feed = None;
+        } else if self.feed.is_none() && !self.poller.running {
+            self.start_polling(cx);
+        }
         self.prompts().visible(shown);
     }
 
@@ -715,6 +842,17 @@ impl Screen for ConversationScreen {
         self.refresh_all(cx);
     }
 
+    fn connection_changed(&mut self, cx: &Cx, offline: bool) {
+        if offline {
+            self.feed = None;
+            self.start_polling(cx);
+        } else {
+            self.follow_allowed = true;
+            self.reconnected = false;
+            self.refresh(cx, true);
+        }
+    }
+
     fn scrolled(&mut self, cx: &Cx, at_bottom: bool) {
         self.at_bottom = at_bottom;
         if let Some(p) = cx.pane() {
@@ -730,11 +868,8 @@ impl Screen for ConversationScreen {
         {
             v.stop();
         }
-        if active
-            && !self.removed
-            && let Some(pane) = cx.pane()
-        {
-            self.poller.start(&pane, TIMER_POLL, self.base_poll_ms());
+        if active && self.feed.is_none() {
+            self.start_polling(cx);
         }
     }
 }

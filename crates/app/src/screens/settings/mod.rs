@@ -26,9 +26,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreatePopupMenu, DestroyMenu, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_TOPALIGN, TrackPopupMenu,
 };
 
+pub(crate) mod envoyer;
 pub mod external;
 pub mod forge;
 pub mod forge_view;
+pub(crate) mod slack;
 pub mod github;
 pub mod github_internal;
 pub mod github_list;
@@ -39,10 +41,12 @@ pub(crate) mod personal_connections;
 pub mod project;
 pub mod project_controls;
 pub mod project_fields;
+pub(crate) mod project_ops;
 pub mod project_review;
 pub mod project_view;
 pub mod repos;
 pub mod rows;
+pub(crate) mod server_admin;
 pub mod sidebar_view;
 pub mod ssh;
 pub mod ssh_body;
@@ -85,6 +89,11 @@ pub struct SettingsScreen {
     pub(crate) forge_loaded: bool,
     pub(crate) forge_error: Option<String>,
     pub(crate) req_forge: Slot,
+    pub(crate) envoyer: Option<Result<Vec<briareus_core::envoyer::Account>, String>>,
+    pub(crate) req_envoyer: Slot,
+    pub(crate) envoyer_client: Option<Arc<ApiClient>>,
+    pub(crate) envoyer_device: Option<String>,
+    pub(crate) slack: slack::WorkspaceList,
     pub(crate) mcp: Json,
     pub(crate) req_mcp: Slot,
     pub(crate) mcp_account: Option<Arc<ApiClient>>,
@@ -162,9 +171,12 @@ pub fn forge_form_id(id: f64) -> String {
 /// account's, an MCP server's, the smart home's or a mailbox's.
 pub fn is_form_id(id: Option<&str>) -> bool {
     let Some(id) = id else { return false };
-    ["settings-project:", "settings-provider:", "settings-ssh:", "settings-forge:", "settings-github:", "settings-mcp:", "mail-settings:"]
-        .iter()
-        .any(|p| id.starts_with(p))
+    [
+        "settings-project:", "settings-provider:", "settings-ssh:", "settings-forge:", "settings-envoyer:", "settings-github:",
+        "settings-mcp:", "settings-slack:", "settings-admin:", "mail-settings:",
+    ]
+    .iter()
+    .any(|p| id.starts_with(p))
         || id == "settings-home"
         || id == personal_connections::ID
         || id == "mail-settings"
@@ -307,9 +319,11 @@ impl Screen for SettingsScreen {
         self.req_providers = None;
         self.req_ssh = None;
         self.req_forge = None;
+        self.req_envoyer = None;
         self.req_github = None;
         self.req_mcp = None;
         self.req_mail = None;
+        self.slack = slack::WorkspaceList::default();
     }
 
     fn layout(&mut self, cx: &Cx, doc: &mut Doc) {
@@ -349,6 +363,8 @@ impl Screen for SettingsScreen {
                 app::show_detail(forge::forge_settings_screen_new(None, Some(&defaults)));
             }
             ACT_OPEN_FORGE => loading::forge_open_row(self, arg as usize),
+            ACT_NEW_ENVOYER => envoyer::open(self, None),
+            ACT_OPEN_ENVOYER => envoyer::open(self, Some(arg as usize)),
             ACT_NEW_MCP => {
                 if external::mcp_settings_supported("create_mcp_server") && is_store_client(&self.mcp_account) && self.mcp_loaded && self.mcp_error.is_none() {
                     let defaults = self.mcp.get("defaults").clone();
@@ -361,6 +377,12 @@ impl Screen for SettingsScreen {
                     if briareus_core::mcp::mcp_server_id(&row) != 0.0 {
                         app::show_detail(external::mcp_settings_screen_new(Some(&row), None));
                     }
+                }
+            }
+            slack::ADD if slack::can_create() => app::show_detail(slack::new(None)),
+            slack::OPEN if self.slack.current() => {
+                if let Some(row) = self.slack.rows.get(arg as usize) {
+                    app::show_detail(slack::new(Some(row.clone())));
                 }
             }
             ACT_NEW_MAIL => {
@@ -380,6 +402,11 @@ impl Screen for SettingsScreen {
             ACT_OPEN_HOME => {
                 if external::home_assistant_offered() {
                     app::show_detail(external::home_assistant_screen_new());
+                }
+            }
+            server_admin::ACT_OPEN_ADMIN => {
+                if let Some(&section) = server_admin::Section::ALL.get(arg as usize).filter(|section| section.offered()) {
+                    app::show_detail(server_admin::new(section));
                 }
             }
             ACT_PERSONAL_CONNECTIONS => {
@@ -437,12 +464,16 @@ impl Screen for SettingsScreen {
         if !self.forge_loaded && !store::is_pending(&self.req_forge) {
             loading::forge_load(self, cx);
         }
+        if self.envoyer.is_none() || !envoyer::current(self) {
+            envoyer::load(self, cx);
+        }
         if !self.github_loaded || !is_store_client(&self.github_client) || self.github_device != store_device() {
             github_list::github_load(self, cx);
         }
         if !self.mcp_loaded || !is_store_client(&self.mcp_account) {
             loading::mcp_load(self, cx);
         }
+        self.slack.load(cx, false);
         if external::mail_settings_offered() && (!self.mail_loaded || !is_store_client(&self.mail_client)) {
             loading::mail_load(self, cx);
         }
@@ -452,10 +483,12 @@ impl Screen for SettingsScreen {
         self.req = None;
         self.req_ssh = None;
         self.req_forge = None;
+        self.req_envoyer = None;
         self.req_mcp = None;
         self.req_github = None;
         self.req_mail = None;
         self.mail_loaded = false;
+        self.slack.load(cx, true);
         loading::settings_load(self, cx);
         self.req_providers = None;
         loading::providers_load(self, cx);

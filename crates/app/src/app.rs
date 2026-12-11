@@ -12,7 +12,7 @@ use crate::detached;
 use crate::pane::{Pane, PaneCallback, pane_activate_all, pane_find_message, pane_window_visibility};
 use crate::screens::{self, ScreenRef};
 use crate::store;
-use crate::theme::{px, theme, theme_apply_window, theme_init, theme_refresh, theme_set_dpi};
+use crate::theme::{DT_END_ELLIPSIS, DT_LEFT, DT_SINGLELINE, DT_VCENTER, FontId, px, theme, theme_apply_window, theme_init, theme_refresh, theme_set_dpi};
 use crate::tokens;
 use briareus_core::strutil::utf8_to_wide;
 use std::cell::RefCell;
@@ -72,6 +72,7 @@ struct Main {
     browser_expanded: bool,
     dragging_splitter: bool,
     connected_layout: bool,
+    offline: bool,
     /// In one column, whether the detail is the visible pane.
     narrow_detail: bool,
     /// Dialogs open.
@@ -111,6 +112,13 @@ fn client(hwnd: HWND) -> RECT {
     // SAFETY: rc is a valid out pointer.
     unsafe {
         let _ = GetClientRect(hwnd, &mut rc);
+    }
+    rc
+}
+fn content_rect(hwnd: HWND) -> RECT {
+    let mut rc = client(hwnd);
+    if m(|s| s.offline) {
+        rc.top = px(30).min(rc.bottom);
     }
     rc
 }
@@ -253,7 +261,7 @@ fn layout() {
     if main.is_invalid() {
         return;
     }
-    let rc = client(main);
+    let rc = content_rect(main);
     let (pairing, sidebar, detail, panel, browser, overlay, connected, narrow_detail, expanded) = m(|s| {
         (
             s.pairing.clone(),
@@ -362,7 +370,7 @@ fn layout() {
 
 /// The only gap between panes is the browser's splitter; the sidebar's and panel's lines are their panes' edges.
 fn paint_divider(cv: &mut Canvas) {
-    let rc = client(window());
+    let rc = content_rect(window());
     if let Some((_, splitter)) = browser_split(&rc)
         && splitter.right > splitter.left
     {
@@ -372,7 +380,7 @@ fn paint_divider(cv: &mut Canvas) {
     }
 }
 fn over_splitter(x: i32, y: i32) -> bool {
-    let rc = client(window());
+    let rc = content_rect(window());
     // SAFETY: a plain rectangle test.
     browser_split(&rc).is_some_and(|(_, splitter)| unsafe { PtInRect(&splitter, POINT { x, y }) }.as_bool())
 }
@@ -542,6 +550,20 @@ fn rebuild_for_connection() {
         set_root_of(&pairing, Some(screens::pairing::new()));
     }
     layout();
+}
+
+pub(crate) fn update_connection_notice() {
+    let offline = store::offline();
+    if m(|s| std::mem::replace(&mut s.offline, offline)) != offline {
+        layout();
+        let hwnd = window();
+        if !hwnd.is_invalid() {
+            invalidate(hwnd, true);
+        }
+        if store::connected() {
+            crate::pane::pane_connection_changed(offline);
+        }
+    }
 }
 
 /// A page already in a window of its own is brought forward there instead of opening a second time.
@@ -955,6 +977,14 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             if let Some(mut cv) = Canvas::begin_dc(hdc, &rc) {
                 cv.fill_rect(&ps.rcPaint, theme().canvas);
                 paint_divider(&mut cv);
+                if let Some(notice) = store::offline_notice() {
+                    let t = theme();
+                    let mut band = RECT { bottom: content_rect(hwnd).top, ..rc };
+                    cv.fill_rect(&band, t.raise);
+                    band.left += px(12);
+                    band.right -= px(12);
+                    cv.draw_text(&notice, &mut band, FontId::Footnote, t.warn, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                }
                 cv.end_dc();
             }
             // SAFETY: as above.
@@ -973,6 +1003,7 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         }
         store::WM_APP_STORE_CHANGED => {
             rebuild_for_connection();
+            update_connection_notice();
             return zero;
         }
         #[cfg(not(test))]

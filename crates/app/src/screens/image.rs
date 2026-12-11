@@ -169,8 +169,8 @@ pub(crate) fn save_dialog(name: &str, title: &str) -> Option<std::path::PathBuf>
     // SAFETY: a CoTaskMem string freed below.
     let downloads = unsafe { SHGetKnownFolderPath(&FOLDERID_Downloads, KF_FLAG_DEFAULT, None) }.ok();
     let filter: Vec<u16> = "All files\0*.*\0\0".encode_utf16().collect();
-    let title = briareus_core::strutil::utf8_to_wide(title);
     let owner = app::dialog_owner();
+    let title: Vec<u16> = title.encode_utf16().chain(Some(0)).collect();
     let mut ofn = OPENFILENAMEW {
         lStructSize: size_of::<OPENFILENAMEW>() as u32,
         hwndOwner: owner,

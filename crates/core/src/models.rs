@@ -435,6 +435,23 @@ impl Event {
     }
 }
 
+/// The per-session SSE route sends numbered transcript lines and unnumbered session snapshots.
+pub enum SessionEvent {
+    Transcript(Event),
+    Snapshot(Session),
+}
+
+impl SessionEvent {
+    pub fn parse(name: &str, value: &Json) -> Option<Self> {
+        match name {
+            // The server puts the same seq in the message payload and on the SSE id line.
+            "message" => Event::parse(value).filter(|event| event.seq > 0).map(Self::Transcript),
+            "session" => Session::parse(value).map(Self::Snapshot),
+            _ => None,
+        }
+    }
+}
+
 /// Cursor and transcript have one lifetime: saved events restore both, and an empty transcript starts at zero.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Transcript {

@@ -2,8 +2,9 @@
 
 use super::internal::*;
 use super::rows::{layout_move_arrows, paint_back, project_row, project_row_form_id, provider_row, section_title};
+use super::server_admin::{ACT_OPEN_ADMIN, Section};
 use super::{
-    SettingsScreen, external, forge_form_id, github_list, is_store_client, loading, personal_connections, row_id, rows, settings_unavailable,
+    SettingsScreen, envoyer, external, forge_form_id, github_list, is_store_client, loading, personal_connections, row_id, rows, settings_unavailable,
     ssh_form_id, ssh_row_id, ssh_unavailable,
 };
 use crate::doc::{ButtonStyle, Doc, ItemPaint};
@@ -19,6 +20,14 @@ fn row_h() -> i32 {
 
 fn muted_text(doc: &mut Doc, w: i32, text: &str) {
     doc.text(px(8), w - px(16), text, FontId::Footnote, theme().muted, DT_WORDBREAK);
+}
+
+fn layout_server_admin(doc: &mut Doc, w: i32, selected: Option<&str>) {
+    for (i, section) in Section::ALL.into_iter().enumerate().filter(|(_, section)| section.offered()) {
+        doc.space(px(8));
+        let style = if selected == Some(section.id()) { ButtonStyle::Prominent } else { ButtonStyle::Bordered };
+        doc.button(px(8), w - px(16), section.title(), style, ACT_OPEN_ADMIN, i as isize, true);
+    }
 }
 
 fn layout_mcp(s: &SettingsScreen, doc: &mut Doc, w: i32, selected: Option<&str>) {
@@ -140,6 +149,32 @@ fn layout_forge(s: &SettingsScreen, doc: &mut Doc, w: i32, selected: Option<&str
     }
 }
 
+fn layout_slack(s: &SettingsScreen, doc: &mut Doc, w: i32, selected: Option<&str>) {
+    use super::slack;
+    section_title(doc, w, "Slack workspaces", None, if slack::can_create() { slack::ADD } else { 0 });
+    if !s.slack.current() || !s.slack.loaded {
+        doc.loading(0, w, Some("Loading Slack workspaces…"));
+        return;
+    }
+    if let Some(error) = &s.slack.error {
+        doc.notice(px(8), w - px(16), error);
+    }
+    for (i, workspace) in s.slack.rows.iter().enumerate() {
+        let id = slack::form_id(workspace.id);
+        let data = ProjectRowData {
+            label: workspace.name().to_string(),
+            repo: workspace.user.clone(),
+            enabled: workspace.has_token,
+            selected: selected == Some(id.as_str()),
+            movable: false,
+        };
+        project_row(doc, w, row_h(), data, slack::OPEN, i as isize);
+    }
+    if s.slack.rows.is_empty() && s.slack.error.is_none() {
+        muted_text(doc, w, "No Slack workspaces are connected.");
+    }
+}
+
 /// Mail under This computer: each mailbox is a row, the way a project is, and ＋ New starts a sign-in.
 fn layout_mail(s: &SettingsScreen, doc: &mut Doc, w: i32, selected: Option<&str>) {
     let mut can_new = s.mail_loaded && s.mail_error.is_none() && store::supports("connect_mail_account");
@@ -223,6 +258,10 @@ pub fn settings_layout(s: &mut SettingsScreen, cx: &Cx, doc: &mut Doc) {
         layout_mail(s, doc, w, selected);
         doc.space(px(16));
     }
+    if super::slack::offered() {
+        layout_slack(s, doc, w, selected);
+        doc.space(px(16));
+    }
     let mut why = settings_unavailable();
     let can_add = why.is_none() && store::supports("create_project");
     section_title(doc, w, "Projects", None, if can_add { ACT_NEW_PROJECT } else { 0 });
@@ -235,6 +274,7 @@ pub fn settings_layout(s: &mut SettingsScreen, cx: &Cx, doc: &mut Doc) {
         if external::mcp_settings_supported("settings_mcp_servers") {
             layout_mcp(s, doc, w, selected);
         }
+        layout_server_admin(doc, w, selected);
         doc.space(px(8));
         return;
     }
@@ -252,10 +292,12 @@ pub fn settings_layout(s: &mut SettingsScreen, cx: &Cx, doc: &mut Doc) {
     if store::supports("settings_forge_accounts") {
         layout_forge(s, doc, w, selected);
     }
+    envoyer::section(s, doc, w, selected);
     github_list::github_section(s, doc, w, selected);
     if external::mcp_settings_supported("settings_mcp_servers") {
         layout_mcp(s, doc, w, selected);
     }
+    layout_server_admin(doc, w, selected);
 }
 
 fn layout_providers(s: &SettingsScreen, doc: &mut Doc, w: i32, selected: Option<&str>) {
