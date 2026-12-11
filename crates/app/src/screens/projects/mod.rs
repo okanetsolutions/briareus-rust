@@ -123,8 +123,15 @@ impl ProjectsScreen {
         self.count();
         if self.feed.is_none() {
             self.poller.finished(!req.ok, req.error.as_ref().map_or(-1.0, |e| e.retry_after));
+        } else if !req.ok {
+            self.reload_counts = true;
         }
         cx.relayout();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn counts_need_reload(&self) -> bool {
+        self.reload_counts
     }
 
     fn load_counts(&mut self, cx: &Cx) {

@@ -2,7 +2,7 @@ use super::attach_tests::route;
 use super::conversation_tests::session;
 use crate::doc::Doc;
 use crate::screens::conversation::{self, ConversationScreen};
-use crate::screens::projects::{self, SessionsScreen};
+use crate::screens::projects::{self, ProjectsScreen, SessionsScreen};
 use crate::screens::{Cx, Screen, ScreenRef};
 use crate::store;
 use crate::testing::{Event, FixtureTransport, ScreenFixture};
@@ -13,7 +13,7 @@ use briareus_core::models::{Project, Route};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 use windows::Win32::UI::WindowsAndMessaging::KillTimer;
@@ -357,6 +357,40 @@ fn sessions_retry_a_failed_load_while_the_feed_stays_open() {
         assert!(!store::is_pending(&s.req));
     }).unwrap();
     assert_eq!(f.reads(), 2);
+}
+
+#[test]
+fn projects_retry_failed_counts_on_the_next_poll_with_a_live_feed() {
+    let (mut f, streams) = with_streams(vec![
+        route("GET", "/events", "read"), route("GET", "/projects", "read"), route("GET", "/sessions", "read"),
+    ]);
+    let screen = projects::new();
+    f.mount(&screen).set_root(Some(screen.clone()));
+    let _stream = streams.recv_timeout(TIMEOUT).expect("the project list follows /events");
+    let count_reads = Arc::new(AtomicUsize::new(0));
+    let reads = count_reads.clone();
+    // The open stream keeps its transport while the fixture supplies per-route responses to later reads.
+    f.wrap_transport(move |t, request| {
+        let mut response = t.round_trip(request)?;
+        if request.url.ends_with("/projects") {
+            response.body = br#"{"projects":[{"repo":"o/r"}]}"#.to_vec();
+        } else {
+            assert!(request.url.ends_with("/sessions"));
+            response.status = if reads.fetch_add(1, Ordering::SeqCst) == 0 { 503 } else { 200 };
+            response.body = br#"{"sessions":[]}"#.to_vec();
+        }
+        Ok(response)
+    });
+
+    screen.with(|s, cx| s.refresh(cx));
+    f.pump(2);
+    assert_eq!(count_reads.load(Ordering::SeqCst), 1);
+    assert_eq!(screen.with_as(|s: &mut ProjectsScreen, _| s.counts_need_reload()), Some(true));
+
+    screen.with(|s, cx| s.timer(cx, projects::TIMER_POLL));
+    f.pump(2);
+    assert_eq!(count_reads.load(Ordering::SeqCst), 2);
+    assert_eq!(screen.with_as(|s: &mut ProjectsScreen, _| s.counts_need_reload()), Some(false));
 }
 
 #[test]
