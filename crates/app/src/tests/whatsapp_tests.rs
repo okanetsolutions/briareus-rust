@@ -45,10 +45,15 @@ fn stub_server(f: &ScreenFixture, status: &'static str) {
             ("GET", "/second") => r#"{"account":{"id":"second","status":"WORKING","me":{"name":"Second phone"}}}"#.to_owned(),
             ("GET", "/default/qr") if response.body != b"{}" => return Ok(response),
             ("GET", "/default/qr") => format!(r#"{{"mimetype":"image/png","data":"{PNG}"}}"#),
+            ("GET", "/default/conversations") if response.body != b"{}" => return Ok(response),
             ("GET", "/default/conversations") => r#"{"conversations":[{"id":"15551234567@c.us","name":"Support","unreadCount":null}],"nextOffset":null}"#.to_owned(),
+            ("GET", "/default/conversations?offset=50") => r#"{"conversations":[{"id":"15551234567@c.us","name":"Support"},{"id":"42@g.us","name":"Archived chat"}],"nextOffset":100}"#.to_owned(),
+            ("GET", "/default/conversations?offset=100") => r#"{"conversations":[{"id":"43@g.us","name":"Oldest chat"}],"nextOffset":null}"#.to_owned(),
             ("GET", "/second/conversations") => r#"{"conversations":[{"id":"42@g.us","name":"Work group","unreadCount":null}],"nextOffset":null}"#.to_owned(),
             ("GET", "/default/conversations/15551234567%40c.us/messages") if response.body != b"{}" => return Ok(response),
             ("GET", "/default/conversations/15551234567%40c.us/messages") => r#"{"messages":[{"id":"m1","timestamp":100,"text":"Hello from Support","from":"15551234567@c.us","fromMe":false,"hasMedia":true,"media":{"filename":"receipt.pdf","mimetype":"application/pdf"}}],"nextOffset":50}"#.to_owned(),
+            ("GET", "/default/conversations/15551234567%40c.us/messages?offset=50") => r#"{"messages":[{"id":"m1","timestamp":100,"text":"Hello from Support"},{"id":"m0","timestamp":50,"text":"Older reply"}],"nextOffset":100}"#.to_owned(),
+            ("GET", "/default/conversations/15551234567%40c.us/messages?offset=100") => r#"{"messages":[{"id":"m-1","timestamp":25,"text":"Oldest reply"}]}"#.to_owned(),
             ("GET", "/default/conversations/15551234567%40c.us/messages/m1/media") => {
                 response.status = 404;
                 r#"{"error":"The attachment expired"}"#.to_owned()
@@ -335,6 +340,71 @@ fn poll_refreshes_the_open_history_by_message_id() {
     assert!(find(&doc, "New reply").is_some());
     assert!(find(&doc, "Edited message").is_some());
     assert!(find(&doc, "Hello from Support").is_none());
+    assert!(find(&doc, "Load older messages").is_none());
     assert_eq!(f.writes(), 1);
+    screen.destroy();
+}
+
+#[test]
+fn more_chats_preserves_loaded_pages_and_the_offset_after_a_poll() {
+    let mut f = ScreenFixture::new(routes());
+    stub_server(&f, "WORKING");
+    f.state().read_response = Some(r#"{"conversations":[{"id":"15551234567@c.us","name":"Support"}],"nextOffset":50}"#.into());
+    let screen = open(&mut f, 2);
+
+    click(&screen, "More chats");
+    f.pump(1);
+    let doc = draw(&screen);
+    assert!(find(&doc, "Archived chat").is_some());
+    assert_eq!(doc.items.iter().filter(|item| item.text.as_deref() == Some("Support")).count(), 1);
+
+    f.state().read_response = Some(r#"{"conversations":[{"id":"15551234567@c.us","name":"Updated support"}],"nextOffset":50}"#.into());
+    screen.with(|s, cx| s.timer(cx, whatsapp::TIMER_POLL)).unwrap();
+    f.pump(2);
+    let doc = draw(&screen);
+    assert!(find(&doc, "Updated support").is_some());
+    assert!(find(&doc, "Support").is_none());
+    assert!(find(&doc, "Archived chat").is_some());
+
+    click(&screen, "More chats");
+    f.pump(1);
+    let doc = draw(&screen);
+    assert!(find(&doc, "Oldest chat").is_some());
+    assert!(find(&doc, "More chats").is_none());
+    screen.destroy();
+}
+
+#[test]
+fn older_messages_preserve_loaded_history_and_the_offset_after_a_poll() {
+    let mut f = ScreenFixture::new(routes());
+    stub_server(&f, "WORKING");
+    let screen = open(&mut f, 2);
+    click(&screen, "Support");
+    f.pump(2);
+
+    click(&screen, "Load older messages");
+    f.pump(1);
+    let doc = draw(&screen);
+    assert!(find(&doc, "Older reply").is_some());
+    assert_eq!(doc.items.iter().filter(|item| item.text.as_deref() == Some("Hello from Support")).count(), 1);
+
+    f.state().read_response = Some(r#"{"messages":[{"id":"m3","timestamp":200,"text":"New reply"}],"nextOffset":50}"#.into());
+    screen.with(|s, cx| s.timer(cx, whatsapp::TIMER_POLL)).unwrap();
+    f.pump(2);
+    let doc = draw(&screen);
+    assert!(find(&doc, "New reply").is_some());
+    assert!(find(&doc, "Older reply").is_some());
+
+    click(&screen, "Load older messages");
+    f.pump(1);
+    let doc = draw(&screen);
+    assert!(find(&doc, "Oldest reply").is_some());
+    assert!(find(&doc, "Load older messages").is_none());
+
+    screen.with(|s, cx| s.timer(cx, whatsapp::TIMER_POLL)).unwrap();
+    f.pump(2);
+    let doc = draw(&screen);
+    assert!(find(&doc, "Oldest reply").is_some());
+    assert!(find(&doc, "Load older messages").is_none());
     screen.destroy();
 }

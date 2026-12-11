@@ -1,6 +1,6 @@
 use briareus_core::Json;
 use briareus_core::api::{ApiClient, ServerAddress, TransportRequest, TransportResponse};
-use briareus_core::whatsapp::{Account, Accounts, Conversation, Message, qr_png};
+use briareus_core::whatsapp::{Account, Accounts, Conversation, Message, next_offset, qr_png};
 use std::sync::Arc;
 
 #[test]
@@ -65,6 +65,19 @@ fn parses_messages_with_plain_text_and_media() {
     assert_eq!(second.text, "Thanks");
     assert!(second.media.is_none());
     assert!(Message::list(&Json::object()).is_none());
+}
+
+#[test]
+fn parses_the_next_supported_offset() {
+    for (value, expected) in [
+        (r#"{"nextOffset":50}"#, Some(50)),
+        (r#"{"nextOffset":100000}"#, Some(100000)),
+        (r#"{"nextOffset":100050}"#, None),
+        (r#"{"nextOffset":null}"#, None),
+        ("{}", None),
+    ] {
+        assert_eq!(next_offset(&Json::parse_str(value).unwrap()), expected);
+    }
 }
 
 #[test]

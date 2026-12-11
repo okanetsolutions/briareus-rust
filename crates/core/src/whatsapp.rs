@@ -88,6 +88,11 @@ impl Message {
     }
 }
 
+pub fn next_offset(result: &Json) -> Option<i32> {
+    let offset = result.get("nextOffset").int_or(0);
+    (1..=100_000).contains(&offset).then_some(offset)
+}
+
 pub fn qr_png(result: &Json) -> Option<Vec<u8>> {
     if result.get("mimetype").str()? != "image/png" {
         return None;

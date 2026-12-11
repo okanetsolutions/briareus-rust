@@ -9,7 +9,7 @@ use crate::picture::{picture_decode, picture_fit};
 use crate::store::{self, Request};
 use crate::theme::{DT_LEFT, DT_WORDBREAK, FontId, Picture, px, theme};
 use briareus_core::Json;
-use briareus_core::whatsapp::{Account, Accounts, Conversation, Media, Message, qr_png};
+use briareus_core::whatsapp::{Account, Accounts, Conversation, Media, Message, next_offset, qr_png};
 use std::collections::HashSet;
 use std::os::windows::ffi::OsStrExt;
 use std::rc::Rc;
@@ -29,6 +29,23 @@ const ACT_QR: i32 = 1005;
 const ACT_LOGOUT: i32 = 1006;
 const ACT_MEDIA: i32 = 1007;
 const ACT_WEB: i32 = 1008;
+const ACT_MORE: i32 = 1009;
+
+#[derive(Default)]
+struct Pagination {
+    next: Option<i32>,
+    loaded_older: bool,
+}
+
+impl Pagination {
+    fn update(&mut self, offset: Option<i32>, next: Option<i32>) {
+        // Once an older page has loaded, only another older page advances its cursor.
+        if offset.is_some() || !self.loaded_older {
+            self.next = next;
+        }
+        self.loaded_older |= offset.is_some();
+    }
+}
 
 #[derive(Default)]
 struct Inbox {
@@ -37,8 +54,10 @@ struct Inbox {
     accounts: Option<Accounts>,
     account_id: Option<String>,
     conversations: Option<Vec<Conversation>>,
+    conversation_pages: Pagination,
     chat: Option<Conversation>,
     messages: Option<Vec<Message>>,
+    message_pages: Pagination,
     draft: String,
     qr: Option<Result<Rc<Picture>, String>>,
     read: store::Slot,
@@ -80,15 +99,21 @@ impl Inbox {
     fn clear_chat(&mut self) {
         self.chat = None;
         self.messages = None;
+        self.message_pages = Pagination::default();
         self.draft.clear();
         self.receipt = None;
         self.download = None;
     }
 
+    fn clear_conversations(&mut self) {
+        self.conversations = None;
+        self.conversation_pages = Pagination::default();
+    }
+
     fn select_account(&mut self, id: Option<String>) {
         if self.account_id != id {
             self.account_id = id;
-            self.conversations = None;
+            self.clear_conversations();
             self.clear_chat();
             self.qr = None;
             self.pairing = None;
@@ -138,28 +163,40 @@ impl Inbox {
         }
         if self.status() != Some("WORKING") {
             self.clear_chat();
-            self.conversations = None;
+            self.clear_conversations();
         }
         if self.status() == Some("SCAN_QR_CODE") {
             self.load_qr(cx);
         }
+        self.load_page(cx, None);
+    }
 
+    fn load_page(&mut self, cx: &Cx, offset: Option<i32>) {
+        if self.read.is_some() {
+            return;
+        }
         let operation = if self.chat.is_some() { "whatsapp_messages" } else { "whatsapp_conversations" };
         if self.status() != Some("WORKING") || !store::supports(operation) {
             self.poller.finished(false, -1.0);
             cx.relayout();
             return;
         }
-        self.read = Some(store::call(operation, self.args(), 0, cx.deliver(move |s: &mut Self, cx, req: Request| {
+        let mut args = self.args();
+        if let Some(offset) = offset {
+            args.set_num("offset", f64::from(offset));
+        }
+        self.read = Some(store::call(operation, args, 0, cx.deliver(move |s: &mut Self, cx, req: Request| {
             s.read = None;
             let parsed = req.result.as_ref().is_some_and(|result| {
                 if operation == "whatsapp_messages" {
                     if let Some(messages) = Message::list(result) {
                         s.merge_messages(messages);
+                        s.message_pages.update(offset, next_offset(result));
                         return true;
                     }
                 } else if let Some(conversations) = Conversation::list(result) {
-                    s.conversations = Some(conversations);
+                    s.merge_conversations(conversations, offset.is_some());
+                    s.conversation_pages.update(offset, next_offset(result));
                     return true;
                 }
                 false
@@ -167,6 +204,19 @@ impl Inbox {
             s.read_finished(cx, &req, parsed);
         })));
         cx.relayout();
+    }
+
+    fn merge_conversations(&mut self, mut page: Vec<Conversation>, older: bool) {
+        if older {
+            let mut previous = self.conversations.take().unwrap_or_default();
+            previous.append(&mut page);
+            page = previous;
+        } else if self.conversation_pages.loaded_older {
+            page.extend(self.conversations.take().unwrap_or_default());
+        }
+        let mut seen = HashSet::new();
+        page.retain(|chat| seen.insert(chat.id.clone()));
+        self.conversations = Some(page);
     }
 
     fn merge_messages(&mut self, mut newest: Vec<Message>) {
@@ -290,7 +340,7 @@ impl Inbox {
             } else {
                 if operation == "whatsapp_logout" {
                     s.clear_chat();
-                    s.conversations = None;
+                    s.clear_conversations();
                     s.qr = None;
                     if let Some(row) = s.accounts.as_mut().and_then(|a| a.accounts.iter_mut().find(|a| Some(&a.id) == s.account_id.as_ref())) {
                         row.status = "STOPPED".into();
@@ -519,6 +569,9 @@ impl Screen for Inbox {
                 doc.button(0, w, &name, ButtonStyle::Bordered, ACT_CHAT, i as isize, !busy && store::supports("whatsapp_messages"));
                 doc.space(px(4));
             }
+            if self.conversation_pages.next.is_some() {
+                doc.button(0, 0, "More chats", ButtonStyle::Bordered, ACT_MORE, 0, !busy && self.read.is_none());
+            }
         } else if self.read_error.is_none() {
             doc.loading(0, w, Some("Loading chats…"));
         }
@@ -550,6 +603,12 @@ impl Screen for Inbox {
             ACT_LOGOUT => self.write(cx, "whatsapp_logout"),
             ACT_QR => self.load_qr(cx),
             ACT_MEDIA => self.open_media(cx, arg as usize),
+            ACT_MORE => {
+                let pages = if self.chat.is_some() { &self.message_pages } else { &self.conversation_pages };
+                if let Some(offset) = pages.next {
+                    self.load_page(cx, Some(offset));
+                }
+            }
             ACT_WEB if self.accounts.as_ref().is_some_and(|accounts| !accounts.configured) => {
                 app::show_detail(super::web_app::new(super::web_app::WebApp::WhatsApp));
             }
@@ -579,6 +638,9 @@ impl Inbox {
                 doc.button(0, 0, "Open media", ButtonStyle::Plain, ACT_MEDIA, i as isize, self.download.is_none());
             }
             doc.space(px(10));
+        }
+        if self.message_pages.next.is_some() {
+            doc.button(0, 0, "Load older messages", ButtonStyle::Bordered, ACT_MORE, 0, self.read.is_none() && self.write.is_none());
         }
     }
 }
