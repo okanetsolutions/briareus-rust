@@ -143,7 +143,7 @@ impl ImageScreen {
         let Some(bytes) = self.bytes.clone() else { return };
         // The dialog runs its own message loop, in which the screen may go: it works on copies.
         let name: String = self.name.chars().map(|c| if "<>:\"/\\|?*".contains(c) || (c as u32) < 32 { '_' } else { c }).collect();
-        let Some(path) = save_dialog("Save picture", &name) else { return };
+        let Some(path) = save_dialog(&name, "Save picture") else { return };
         if std::fs::write(&path, &bytes).is_err() {
             let _ = std::fs::remove_file(&path);
             app::alert("Save picture", "The picture could not be written there.");
@@ -152,7 +152,7 @@ impl ImageScreen {
 }
 
 /// GetSaveFileNameW in Downloads, suggesting `name`; the chosen path.
-pub(super) fn save_dialog(title: &str, name: &str) -> Option<std::path::PathBuf> {
+pub(super) fn save_dialog(name: &str, title: &str) -> Option<std::path::PathBuf> {
     use std::ffi::OsString;
     use std::os::windows::ffi::OsStringExt;
     use windows::Win32::System::Com::CoTaskMemFree;
@@ -169,8 +169,8 @@ pub(super) fn save_dialog(title: &str, name: &str) -> Option<std::path::PathBuf>
     // SAFETY: a CoTaskMem string freed below.
     let downloads = unsafe { SHGetKnownFolderPath(&FOLDERID_Downloads, KF_FLAG_DEFAULT, None) }.ok();
     let filter: Vec<u16> = "All files\0*.*\0\0".encode_utf16().collect();
-    let title = briareus_core::strutil::utf8_to_wide(title);
     let owner = app::dialog_owner();
+    let title: Vec<u16> = title.encode_utf16().chain(Some(0)).collect();
     let mut ofn = OPENFILENAMEW {
         lStructSize: size_of::<OPENFILENAMEW>() as u32,
         hwndOwner: owner,

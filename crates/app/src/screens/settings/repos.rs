@@ -59,7 +59,7 @@ pub fn repos_choices(repos: &Json, m: ReposMatch) -> Json {
     out
 }
 
-fn paint_forge_check(d: &ForgeCheck, doc: &Doc, it: &Item, cv: &mut Canvas, rc: &RECT) {
+pub(super) fn paint_forge_check(d: &ForgeCheck, doc: &Doc, it: &Item, cv: &mut Canvas, rc: &RECT) {
     let t = theme();
     let hovered = d.enabled && doc.item_hovered(it);
     let size = px(15);

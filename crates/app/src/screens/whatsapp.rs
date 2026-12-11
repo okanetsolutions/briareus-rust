@@ -399,7 +399,7 @@ fn media_filename(media: &Media) -> String {
 }
 
 fn save_media(filename: &str, bytes: &[u8]) {
-    let Some(path) = super::image::save_dialog("Save WhatsApp attachment", filename) else { return };
+    let Some(path) = super::image::save_dialog(filename, "Save WhatsApp attachment") else { return };
     if std::fs::write(&path, bytes).is_err() {
         app::alert("Save WhatsApp attachment", "The attachment could not be written there.");
         return;
