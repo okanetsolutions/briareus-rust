@@ -1668,17 +1668,6 @@ fn mail_transport_contract() {
 
 #[test]
 fn removed_integrations_are_unregistered() {
-    for name in [
-        "slack_workspaces",
-        "slack_events",
-        "slack_send",
-        "settings_slack_workspaces",
-        "create_slack_workspace",
-        "update_slack_workspace",
-        "delete_slack_workspace",
-    ] {
-        assert!(api_route(name).is_none(), "{name}");
-    }
     // The server dropped its per-session database server pool; SSH servers keep their database login.
     for name in ["settings_db_servers", "create_db_server", "update_db_server", "delete_db_server", "test_db_server"] {
         assert!(api_route(name).is_none(), "{name}");

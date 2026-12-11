@@ -48,6 +48,7 @@ pub(crate) const FOOT_BUTTON: i32 = 32;
 
 /// A project row; the arg is its index.
 pub const ACT_OPEN_PROJECT: i32 = 1000;
+pub const ACT_SLACK: i32 = 1009;
 
 /// The lists' poll.
 pub const TIMER_POLL: usize = 1;
@@ -65,7 +66,7 @@ pub const ACT_DELETE_ALL: i32 = 1107;
 pub const ACT_FOLD_SESSION: i32 = 1108;
 
 thread_local! {
-    /// SSH approvals waiting for a decision, the ⚑ badge (C `screen_projects_g_waiting`).
+    /// Approvals waiting for a decision, the ⚑ badge (C `screen_projects_g_waiting`).
     static WAITING: Cell<usize> = const { Cell::new(0) };
     /// Conversations waiting on their person, the ◉ badge (C `screen_projects_g_status`).
     static STATUS: Cell<usize> = const { Cell::new(0) };

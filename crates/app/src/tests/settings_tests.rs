@@ -50,7 +50,10 @@ fn settings_form_ids() {
     assert_eq!(form_id(4), "settings-project:4");
     assert_eq!(ssh_form_id(1791403200000.0), "settings-ssh:1791403200000");
     assert_eq!(forge_form_id(0.0), "settings-forge:new");
-    for id in ["settings-project:1", "settings-provider:new", "settings-github:2", "settings-mcp:3", "settings-home", "settings-personal-connections", "mail-settings", "mail-settings:4"] {
+    for id in [
+        "settings-project:1", "settings-provider:new", "settings-github:2", "settings-mcp:3", "settings-home",
+        "settings-personal-connections", "settings-slack:new", "settings-slack:8", "mail-settings", "mail-settings:4",
+    ] {
         assert!(is_form_id(Some(id)), "{id}");
     }
     assert!(!is_form_id(Some("settings")) && !is_form_id(Some("ssh-servers")) && !is_form_id(None));
