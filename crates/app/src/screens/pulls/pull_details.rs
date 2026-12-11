@@ -114,36 +114,36 @@ pub(super) fn layout_commits(s: &PullScreen, doc: &mut Doc, c: Col) {
     }
     let t = theme();
     doc.space(px(16));
-    doc.section(c.ix, c.iw, "Commits");
+    doc.section(c.x, c.w, "Commits");
     if let Some(error) = &s.commits_error {
-        doc.notice(c.ix, c.iw, error);
+        doc.notice(c.x, c.w, error);
     }
     if let Some(page) = &s.commits {
         if page.commits.is_empty() {
-            doc.text(c.ix, c.iw, "No commits reported", FontId::Footnote, t.secondary, DT_WORDBREAK);
+            doc.text(c.x, c.w, "No commits reported", FontId::Footnote, t.secondary, DT_WORDBREAK);
         }
         for commit in &page.commits {
             doc.space(px(8));
             let subject = commit.message.lines().next().filter(|s| !s.is_empty()).unwrap_or("Commit");
-            doc.text(c.ix, c.iw, subject, FontId::FootnoteSemibold, t.ink, DT_WORDBREAK);
+            doc.text(c.x, c.w, subject, FontId::FootnoteSemibold, t.ink, DT_WORDBREAK);
             let author = match commit.date {
                 Some(date) => format!("{} · {}", commit.author, format_event_time(date)),
                 None => commit.author.clone(),
             };
-            doc.text(c.ix, c.iw, &author, FontId::Caption, t.secondary, DT_WORDBREAK);
+            doc.text(c.x, c.w, &author, FontId::Caption, t.secondary, DT_WORDBREAK);
             let sha = commit.sha.get(..7).unwrap_or(&commit.sha);
             if let Some(url) = &commit.url {
-                doc.rich(c.ix, c.iw, &format!("[`{sha}`](<{url}>)"), FontId::Caption, t.accent);
+                doc.rich(c.x, c.w, &format!("[`{sha}`](<{url}>)"), FontId::Caption, t.accent);
             } else {
-                doc.text(c.ix, c.iw, sha, FontId::Caption, t.secondary, DT_WORDBREAK);
+                doc.text(c.x, c.w, sha, FontId::Caption, t.secondary, DT_WORDBREAK);
             }
         }
         if page.next_page.is_some() && s.req_commits.is_none() {
             doc.space(px(8));
-            doc.button(c.ix, c.iw, "More commits", ButtonStyle::Bordered, ACT_MORE_COMMITS, 0, true);
+            doc.button(c.x, c.w, "More commits", ButtonStyle::Bordered, ACT_MORE_COMMITS, 0, true);
         }
     }
     if s.req_commits.is_some() {
-        doc.loading(c.ix, c.iw, Some("Loading commits…"));
+        doc.loading(c.x, c.w, Some("Loading commits…"));
     }
 }

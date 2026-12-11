@@ -470,6 +470,25 @@ pub fn blend(color: Color, background: Color, alpha: f64) -> Color {
     channel(0) | channel(8) | channel(16)
 }
 
+/// WCAG relative luminance (0...1) of a `RGB()` colour.
+fn luminance(c: Color) -> f64 {
+    let linear = |shift: u32| {
+        let v = ((c >> shift) & 0xFF) as f64 / 255.0;
+        if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * linear(0) + 0.7152 * linear(8) + 0.0722 * linear(16)
+}
+/// The WCAG contrast ratio (1...21) between two colours.
+pub fn contrast_ratio(a: Color, b: Color) -> f64 {
+    let (la, lb) = (luminance(a), luminance(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+/// `color`, mixed toward `ink` only as far as it takes to stand out on `background` (3:1), so a label keeps
+/// its hue where it already reads.
+pub fn readable_on(color: Color, background: Color, ink: Color) -> Color {
+    (0..=10).map(|step| blend(ink, color, f64::from(step) / 10.0)).find(|&c| contrast_ratio(c, background) >= 3.0).unwrap_or(ink)
+}
+
 /// A decoded picture: 32-bit premultiplied BGRA rows, top-down. `key` names the pixels, so a canvas keeps what it sent
 /// to the GPU for the next frame; pixels that change need a new key (picture.rs decodes and numbers them).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -791,6 +810,8 @@ pub fn draw_chip(cv: Option<&mut Canvas>, x: i32, y: i32, name: &str, color: Col
     let w = px(6) * 2 + text_w + 2;
     if let Some(cv) = cv {
         let rc = RECT { left: x, top: y, right: x + w, bottom: y + h };
+        // A label's own colour can all but vanish on the surface (pale cyan on white, deep blue on dark grey).
+        let color = readable_on(color, background, theme().ink);
         cv.fill_round_rect(&rc, h / 2, background, color);
         let mut t = RECT { left: x + px(6), top: y, right: x + w - px(4), bottom: y + h };
         cv.draw_text(name, &mut t, FontId::Caption2, color, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
@@ -1009,5 +1030,19 @@ mod tests {
         let before = font(FontId::Mono);
         theme_init();
         assert_eq!(font(FontId::Mono), before);
+    }
+
+    #[test]
+    fn a_label_colour_that_vanishes_on_its_surface_is_mixed_toward_ink_until_it_reads() {
+        let (white, dark) = (rgb(0xFF, 0xFF, 0xFF), rgb(0x2C, 0x2C, 0x2C));
+        // A colour that already reads keeps its hue.
+        let red = rgb(0xD7, 0x3A, 0x4A);
+        assert_eq!(readable_on(red, white, rgb(0x1F, 0x1F, 0x1F)), red);
+        // Pale cyan on white and deep violet on dark grey are pulled toward the ink until 3:1.
+        let cyan = readable_on(rgb(0x7F, 0xEF, 0xEF), white, rgb(0x1F, 0x1F, 0x1F));
+        assert!(contrast_ratio(cyan, white) >= 3.0);
+        let violet = readable_on(rgb(0x3E, 0x1F, 0xB0), dark, rgb(0xEE, 0xEE, 0xEE));
+        assert!(contrast_ratio(violet, dark) >= 3.0);
+        assert!((contrast_ratio(white, rgb(0, 0, 0)) - 21.0).abs() < 1e-9);
     }
 }

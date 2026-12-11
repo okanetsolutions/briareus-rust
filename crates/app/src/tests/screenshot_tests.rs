@@ -75,7 +75,11 @@ pub fn shoot(name: &str, mode: Mode, setup: impl FnOnce(&Shot)) -> PathBuf {
 /// [`shoot`], running `last` after the window settles and right before the capture, with no messages pumped in
 /// between: for a pointer hover, which the hidden desktop's next WM_MOUSELEAVE would clear.
 pub fn shoot_with(name: &str, mode: Mode, setup: impl FnOnce(&Shot), last: impl FnOnce(&Shot)) -> PathBuf {
-    let shot = Shot::open(mode);
+    shoot_over(name, mode, routes(), setup, last)
+}
+
+fn shoot_over(name: &str, mode: Mode, routes: Vec<Route>, setup: impl FnOnce(&Shot), last: impl FnOnce(&Shot)) -> PathBuf {
+    let shot = Shot::open(mode, routes);
     shot.settle();
     setup(&shot);
     shot.settle();
@@ -107,12 +111,12 @@ pub struct Shot {
 }
 
 impl Shot {
-    fn open(mode: Mode) -> Shot {
+    fn open(mode: Mode, routes: Vec<Route>) -> Shot {
         // SAFETY: COM for WIC on this test thread; a second call on the thread is harmless.
         unsafe {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         }
-        let fixture = ScreenFixture::new(routes());
+        let fixture = ScreenFixture::new(routes);
         let server = Arc::new(FakeServer::new());
         fixture.wrap_transport(move |_, r| server.answer(r));
         let cache_dir = std::env::temp_dir().join(format!("briareus-shots-cache-{}-{:?}", std::process::id(), std::thread::current().id()));
@@ -582,3 +586,109 @@ fn screenshot_sidebar_media() {
     }
     set_test_media_state(None);
 }
+
+// MARK: - Every screen
+
+/// Every route the app knows, so each screen is offered; the fake server answers what it has no data for with `{}`,
+/// which shows a screen's empty state.
+fn all_routes() -> Vec<Route> {
+    briareus_core::api::ROUTES.iter().map(|r| route(r.method, &format!("/{}", r.path))).collect()
+}
+
+/// One shot of the screen `setup` opens with every route offered; a screen that fails is reported, not fatal, so the
+/// rest still get their picture.
+fn shoot_screen(name: &str, mode: Mode, setup: impl FnOnce(&Shot)) -> bool {
+    let run = std::panic::AssertUnwindSafe(|| shoot_over(name, mode, all_routes(), setup, |_| {}));
+    match std::panic::catch_unwind(run) {
+        Ok(_) => true,
+        Err(e) => {
+            let why = e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
+            println!("screenshot {name} FAILED: {why}");
+            false
+        }
+    }
+}
+
+#[test]
+#[ignore = "screenshot: run with --ignored"]
+fn screenshot_every_screen() {
+    use crate::screens;
+    use crate::screens::projects::{ACT_NEW, ACT_SETTINGS};
+    use crate::screens::settings::internal as settings;
+    let settings_form = |action: i32| {
+        move |shot: &Shot| {
+            shot.sidebar_action(ACT_SETTINGS, 0);
+            shot.sidebar_action(action, 0);
+        }
+    };
+    let mut failed = Vec::new();
+    let mut take = |name: &str, mode: Mode, setup: &dyn Fn(&Shot)| {
+        if !shoot_screen(name, mode, setup) {
+            failed.push(name.to_string());
+        }
+    };
+    take("settings-dark", Mode::Dark, &|shot| shot.sidebar_action(ACT_SETTINGS, 0));
+    take("settings-light", Mode::Light, &|shot| shot.sidebar_action(ACT_SETTINGS, 0));
+    take("settings-new-project-dark", Mode::Dark, &settings_form(settings::ACT_NEW_PROJECT));
+    take("settings-new-project-light", Mode::Light, &settings_form(settings::ACT_NEW_PROJECT));
+    take("settings-new-provider-dark", Mode::Dark, &settings_form(settings::ACT_NEW_PROVIDER));
+    take("settings-new-ssh-dark", Mode::Dark, &settings_form(settings::ACT_NEW_SSH));
+    take("settings-new-forge-dark", Mode::Dark, &settings_form(settings::ACT_NEW_FORGE));
+    take("settings-new-github-dark", Mode::Dark, &settings_form(settings::ACT_NEW_GITHUB));
+    take("settings-new-envoyer-dark", Mode::Dark, &settings_form(settings::ACT_NEW_ENVOYER));
+    take("settings-new-mail-dark", Mode::Dark, &settings_form(settings::ACT_NEW_MAIL));
+    take("settings-home-assistant-dark", Mode::Dark, &settings_form(settings::ACT_OPEN_HOME));
+    take("settings-personal-connections-dark", Mode::Dark, &settings_form(settings::ACT_PERSONAL_CONNECTIONS));
+    take("new-session-dark", Mode::Dark, &|shot| {
+        shot.open_project("okanet/okacore");
+        shot.sidebar_action(ACT_NEW, 0);
+    });
+    take("pull-detail-dark", Mode::Dark, &|shot| {
+        shot.open_project("okanet/okacore");
+        shot.open_board();
+        let pane = app::detail_pane().expect("the content pane");
+        testing::action(&pane.top().expect("the board"), crate::screens::pulls::internal::ACT_OPEN_PULL, 0);
+        shot.settle();
+    });
+    take("issue-detail-dark", Mode::Dark, &|shot| {
+        shot.open_project("okanet/okacore");
+        shot.open_board();
+        let pane = app::detail_pane().expect("the content pane");
+        let board = pane.top().expect("the board");
+        testing::action(&board, crate::screens::pulls::internal::ACT_TAB, crate::screens::pulls::internal::TAB_ISSUES as isize);
+        shot.settle();
+        testing::action(&pane.top().expect("the board"), crate::screens::pulls::internal::ACT_OPEN_ISSUE, 0);
+        shot.settle();
+    });
+    type Make = fn() -> ScreenRef;
+    let screens: [(&str, Make); 12] = [
+        ("status", screens::status::new),
+        ("dashboard", screens::dashboard::new),
+        ("findings", screens::findings::new),
+        ("mail-inbox", screens::mail_inbox::new),
+        ("whatsapp", screens::whatsapp::new),
+        ("ssh-servers", screens::ssh_servers::new),
+        ("server-resources", screens::server_resources::new),
+        ("security", screens::security::new),
+        ("ci", screens::ci::new),
+        ("home-assistant", screens::home_assistant::new),
+        ("pairing", screens::pairing::new),
+        ("mail-settings", screens::mail::mail_settings_screen_new),
+    ];
+    for (name, make) in screens {
+        take(&format!("{name}-dark"), Mode::Dark, &|shot| {
+            shot.open_project("okanet/okacore");
+            shot.detail(make());
+        });
+    }
+    take("status-light", Mode::Light, &|shot| {
+        shot.open_project("okanet/okacore");
+        shot.detail(screens::status::new());
+    });
+    take("dashboard-light", Mode::Light, &|shot| {
+        shot.open_project("okanet/okacore");
+        shot.detail(screens::dashboard::new());
+    });
+    assert!(failed.is_empty(), "screens that failed: {failed:?}");
+}
+

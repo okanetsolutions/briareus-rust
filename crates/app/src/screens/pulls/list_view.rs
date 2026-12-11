@@ -54,7 +54,10 @@ fn doc_tabs(doc: &mut Doc, w: i32, tabs: Vec<TabSpec>, active: i32) {
         x += tw + px(4);
     }
     doc.y += h;
+    // The rule runs into the pane's margins; that bleed is not content, so it must not make the board scroll sideways.
+    let content_width = doc.content_width;
     doc.rule(-px(18), w + px(36));
+    doc.content_width = content_width;
 }
 
 /// The errand the row's accent pill starts: the code review, when the pull request is offered one.

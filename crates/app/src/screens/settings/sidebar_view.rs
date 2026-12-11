@@ -244,7 +244,7 @@ pub fn settings_layout(s: &mut SettingsScreen, cx: &Cx, doc: &mut Doc) {
     section_title(doc, w, "This computer", None, 0);
     let minutes = external::sleep_after();
     let sleep_label = if minutes != 0 { format!("Sleep after: {minutes} min") } else { "Sleep after: Never".to_string() };
-    doc.button(px(8), w - px(16), &sleep_label, ButtonStyle::Bordered, ACT_SLEEP, 0, true);
+    doc.button(0, w, &sleep_label, ButtonStyle::Bordered, ACT_SLEEP, 0, true);
     doc.space(px(16));
     if external::home_assistant_offered() {
         doc.button(0, w, "Smart home", ButtonStyle::Bordered, ACT_OPEN_HOME, 0, true);

@@ -245,6 +245,8 @@ impl Screen for LinkScreen {
 
     fn layout(&mut self, _cx: &Cx, doc: &mut Doc) {
         let w = doc.width;
+        // A gap under the header, as the other screens' first rows have.
+        doc.space(px(16));
         if !store::supports("whatsapp_accounts") {
             doc.empty_state(0, w, '\0', "WhatsApp is unavailable.", None);
             return;
