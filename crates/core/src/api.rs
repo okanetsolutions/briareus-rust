@@ -844,10 +844,25 @@ impl ApiClient {
             return Err(ApiError::http(413, "The file exceeds the server\u{2019}s 500 MiB limit for an attachment."));
         }
         let name = name.filter(|n| !n.is_empty()).unwrap_or("file");
-        let url = format!("{}uploads?name={}", self.address.base_url, url_encode(name));
-        // Always octet-stream, whatever the file is: the server reads the raw body.
-        let j = self.send_request("POST", &url, Some("application/octet-stream"), bytes, 120000, cancel)?;
+        let j = self.send_upload("uploads", name, bytes, cancel)?;
         j.get("file").get("id").dup_nonempty().ok_or_else(|| ApiError::of(ApiErrorKind::NonJson))
+    }
+
+    /// Publishes a session file with the same raw upload format as a composer attachment.
+    pub fn publish_session_file(&self, session_id: &str, name: &str, bytes: &[u8], cancel: Option<&ApiStreamCancel>) -> Result<Json, ApiError> {
+        if bytes.len() > API_UPLOAD_LIMIT {
+            return Err(ApiError::http(413, "Session files are limited to 500 MiB"));
+        }
+        let route = api_route("session-filesPublish").expect("the session file route");
+        let mut args = Json::object();
+        args.set_str("id", Some(session_id));
+        let path = fill_path(route, &mut args)?;
+        self.send_upload(&path, name, bytes, cancel)
+    }
+
+    fn send_upload(&self, path: &str, name: &str, bytes: &[u8], cancel: Option<&ApiStreamCancel>) -> Result<Json, ApiError> {
+        let url = format!("{}{path}?name={}", self.address.base_url, url_encode(name));
+        self.send_request("POST", &url, Some("application/octet-stream"), bytes, 120000, cancel)
     }
 }
 
@@ -1116,6 +1131,15 @@ pub static ROUTES: &[ApiRoute] = &[
     r("run_project_update", "POST", "settings/projects/{id}/update"),
     r("project_backup_status", "GET", "settings/projects/{id}/backup"),
     r("run_project_backup", "POST", "settings/projects/{id}/backup"),
+    // Session tools.
+    r("sessionsBtw", "POST", "sessions/{id}/btw"),
+    r("sessionsAlarms", "GET", "sessions/{id}/alarms"),
+    r("sessionsCreateAlarm", "POST", "sessions/{id}/alarms"),
+    r("sessionsDeleteAlarm", "DELETE", "sessions/{id}/alarms/{alarmId}"),
+    r("sessionsRecovery", "GET", "sessions/{id}/recovery"),
+    r("sessionsResume", "POST", "sessions/{id}/recovery"),
+    r("session-filesPublish", "POST", "sessions/{id}/files"), // Raw bytes, name in the query.
+    r("tasksGet", "GET", "tasks/{id}"),
 ];
 
 /// The table entry for a call name, or `None` for a name this app does not make.

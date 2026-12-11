@@ -530,7 +530,7 @@ impl AttachList {
         app::modal_begin(owner);
         let answer = match PICKER_HOOK.with(|h| h.borrow().clone()) {
             Some(hook) => hook().ok_or(false),
-            None => open_dialog(owner),
+            None => open_dialog(owner, true),
         };
         app::modal_end();
         let buffer = match answer {
@@ -625,8 +625,19 @@ fn picked_paths(buffer: &[u16]) -> Vec<PathBuf> {
     names.iter().map(|n| dir.join(OsString::from_wide(n))).collect()
 }
 
+/// Lets the operator select one file to publish as a session download.
+pub(crate) fn pick_session_file(owner: HWND) -> Option<PathBuf> {
+    app::modal_begin(owner);
+    let answer = match PICKER_HOOK.with(|h| h.borrow().clone()) {
+        Some(hook) => hook(),
+        None => open_dialog(owner, false).ok(),
+    };
+    app::modal_end();
+    picked_paths(&answer?).into_iter().next()
+}
+
 /// GetOpenFileNameW: the filled buffer, or `Err(too_small)` when nothing was picked.
-fn open_dialog(owner: HWND) -> Result<Vec<u16>, bool> {
+fn open_dialog(owner: HWND, multiple: bool) -> Result<Vec<u16>, bool> {
     use windows::Win32::UI::Controls::Dialogs::{
         CommDlgExtendedError, FNERR_BUFFERTOOSMALL, GetOpenFileNameW, OFN_ALLOWMULTISELECT, OFN_EXPLORER, OFN_FILEMUSTEXIST,
         OFN_HIDEREADONLY, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
@@ -635,14 +646,15 @@ fn open_dialog(owner: HWND) -> Result<Vec<u16>, bool> {
     const CHARS: usize = 32768;
     let mut buf = vec![0u16; CHARS];
     let filter: Vec<u16> = "All files\0*.*\0Images\0*.png;*.jpg;*.jpeg;*.gif;*.webp;*.bmp\0\0".encode_utf16().collect();
+    let flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR;
     let mut ofn = OPENFILENAMEW {
         lStructSize: size_of::<OPENFILENAMEW>() as u32,
         hwndOwner: owner,
         lpstrFilter: PCWSTR(filter.as_ptr()),
         lpstrFile: windows::core::PWSTR(buf.as_mut_ptr()),
         nMaxFile: CHARS as u32,
-        lpstrTitle: w!("Attach files"),
-        Flags: OFN_ALLOWMULTISELECT | OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR,
+        lpstrTitle: if multiple { w!("Attach files") } else { w!("Publish file") },
+        Flags: if multiple { flags | OFN_ALLOWMULTISELECT } else { flags },
         ..Default::default()
     };
     // SAFETY: the structure points at buffers that outlive the modal call.

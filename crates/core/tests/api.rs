@@ -1344,6 +1344,59 @@ fn upload_names_ride_encoded_in_the_query() {
 }
 
 #[test]
+fn session_tools_build_requests_from_the_published_operations() {
+    let stub = StubTransport::new();
+    stub_json(&stub, 200, r#"{"ok":true}"#);
+    let c = client(&stub);
+    let cases = [
+        ("sessionsBtw", "POST", "sessions/s%2F%201/btw", r#"{"id":"s/ 1","text":"What happened?"}"#, Some(r#"{"text":"What happened?"}"#)),
+        ("sessionsAlarms", "GET", "sessions/s%2F%201/alarms", r#"{"id":"s/ 1"}"#, None),
+        (
+            "sessionsCreateAlarm", "POST", "sessions/s%2F%201/alarms",
+            r#"{"id":"s/ 1","prompt":"Continue","schedule":{"type":"daily","time":"09:30","timeZone":"America/Caracas"}}"#,
+            Some(r#"{"prompt":"Continue","schedule":{"type":"daily","time":"09:30","timeZone":"America/Caracas"}}"#),
+        ),
+        ("sessionsDeleteAlarm", "DELETE", "sessions/s%2F%201/alarms/a%2B%3F", r#"{"id":"s/ 1","alarmId":"a+?"}"#, None),
+        ("sessionsRecovery", "GET", "sessions/s%2F%201/recovery", r#"{"id":"s/ 1"}"#, None),
+        ("sessionsResume", "POST", "sessions/s%2F%201/recovery", r#"{"id":"s/ 1","fingerprint":"f1"}"#, Some(r#"{"fingerprint":"f1"}"#)),
+        ("tasksGet", "GET", "tasks/s%2F%201", r#"{"id":"s/ 1"}"#, None),
+    ];
+    for (op, verb, path, args, payload) in cases {
+        check_url(&c, &stub, op, Some(args), &format!("{BASE}{path}"));
+        assert_eq!(method(&stub), verb, "{op}");
+        assert_eq!(stub.state().last_body_json(), payload.map(parse), "{op}");
+    }
+    stub_json(&stub, 409, r#"{"error":"Reload the recovery report"}"#);
+    let error = call(&c, "sessionsResume", Some(r#"{"id":"s/ 1","fingerprint":"f1"}"#)).unwrap_err();
+    assert_eq!(error.status, 409);
+    assert_eq!(msg(&error), Some("Reload the recovery report"));
+}
+
+#[test]
+fn session_tools_publish_raw_bytes_with_the_file_name_in_the_query() {
+    let route = api_route("session-filesPublish").unwrap();
+    assert_eq!((route.method, route.path), ("POST", "sessions/{id}/files"));
+    let stub = StubTransport::new();
+    let answer = r#"{"name":"report #1.bin","size":3,"url":"https://download.example/report"}"#;
+    stub_json(&stub, 200, answer);
+    let c = client(&stub);
+    let bytes = b"\x00\xff\n";
+    assert_eq!(c.publish_session_file("s/ 1", "report #1.bin", bytes, None).unwrap(), parse(answer));
+    assert_eq!(method(&stub), "POST");
+    assert_eq!(url(&stub), base!("sessions/s%2F%201/files?name=report%20%231.bin"));
+    assert_eq!(content_type(&stub).as_deref(), Some("application/octet-stream"));
+    assert_eq!(stub.state().last_body.as_deref(), Some(bytes.as_slice()));
+    c.publish_session_file("s/ 1", "empty.txt", b"", None).unwrap();
+    assert_eq!(stub.state().last_body_len, 0);
+    assert!(c.publish_session_file("", "report.bin", bytes, None).is_err());
+    assert_eq!(calls(&stub), 2);
+
+    stub_json(&stub, 503, r#"{"error":"Upload capacity is busy"}"#);
+    let error = c.publish_session_file("s", "report.bin", bytes, None).unwrap_err();
+    assert_eq!(msg(&error), Some("Upload capacity is busy"));
+}
+
+#[test]
 fn upload_limit_boundary() {
     let stub = StubTransport::new();
     stub_json(&stub, 201, "{\"file\":{\"id\":\"big\"}}");

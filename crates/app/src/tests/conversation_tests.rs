@@ -3,7 +3,11 @@
 
 use super::attach_tests::route;
 use crate::doc::{ACTION_TIP, Doc};
-use crate::screens::conversation::{self, ACT_MENU_ITEM, ConversationScreen, MENU_LINK_PR, MENU_PULL, MENU_QA_LOOP};
+use crate::screens::conversation::tools::{
+    ACT_ALARM_DAILY, ACT_ALARM_ONCE, ACT_ALARMS, ACT_BTW, ACT_CANCEL_ALARM, ACT_OPEN_PUBLISHED_FILE, ACT_PUBLISH_FILE,
+    ACT_RECOVERY, ACT_RESUME, ACT_TASK_HISTORY,
+};
+use crate::screens::conversation::{self, ACT_MENU_ITEM, ConversationScreen, MENU_LINK_PR, MENU_PULL, MENU_QA_LOOP, MENU_SESSION_TOOLS};
 use crate::screens::{HEADER_BUTTONS, HeaderInfo, ScreenRef};
 use crate::store::{self, with_store};
 use crate::testing::{ScreenFixture, action, draw, modal_answer};
@@ -11,7 +15,7 @@ use briareus_core::cache::DiskCache;
 use briareus_core::json::Json;
 use briareus_core::models::Session;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
 use windows::Win32::UI::WindowsAndMessaging::{IDCANCEL, IDOK, SetDlgItemTextW};
 use windows::core::{PCWSTR, w};
@@ -288,16 +292,19 @@ fn conversation_qa_and_link_pr_controls_require_their_route_and_manage_permissio
         route("DELETE", "/sessions/{sessionId}", "manage"),
         route("POST", qa_path, "manage"),
         route("POST", link_path, "manage"),
+        route("GET", TASK, "read"),
     ]);
     let screen = conversation::new(&session(r#"{"id":"s1","status":"running"}"#));
     let shown = |menu| header(&screen).buttons.iter().any(|b| b.action == ACT_MENU_ITEM + menu);
     assert!(shown(MENU_QA_LOOP));
     assert!(shown(MENU_LINK_PR));
     assert!(header(&screen).buttons.len() < HEADER_BUTTONS, "there is still room to detach");
+    assert!(offered(&screen, ACT_TASK_HISTORY));
 
     with_store(|s| s.routes.retain(|r| r.path != qa_path));
     assert!(!shown(MENU_QA_LOOP));
     assert!(shown(MENU_LINK_PR));
+    assert!(shown(MENU_SESSION_TOOLS));
     with_store(|s| {
         s.routes.retain(|r| r.path != link_path);
         s.routes.push(route("POST", qa_path, "manage"));
@@ -310,5 +317,322 @@ fn conversation_qa_and_link_pr_controls_require_their_route_and_manage_permissio
     f.set_permission("read");
     assert!(!shown(MENU_QA_LOOP));
     assert!(!shown(MENU_LINK_PR));
+    screen.destroy();
+}
+
+const ALARMS: &str = "/sessions/{id}/alarms";
+const ALARM: &str = "/sessions/{id}/alarms/{alarmId}";
+const RECOVERY: &str = "/sessions/{id}/recovery";
+const BTW: &str = "/sessions/{id}/btw";
+const FILES: &str = "/sessions/{id}/files";
+const TASK: &str = "/tasks/{id}";
+const ALARM_LIST: &str = r#"{"alarms":[{"id":"a/1","prompt":"Check the build","enabled":true,
+    "schedule":{"type":"daily","time":"09:30","timeZone":"America/Caracas"}}]}"#;
+const RECOVERY_REPORT: &str = r#"{"status":"interrupted","expectedBranch":"work","branch":"work","head":"abc",
+    "changes":" M source.rs","reason":"Workspace is available","canResume":true,"fingerprint":"f1"}"#;
+
+fn tool_screen(f: &mut ScreenFixture) -> ScreenRef {
+    let screen = conversation::new(&session(r#"{"id":"s/1","status":"interrupted","provider":"Claude"}"#));
+    f.mount(&screen);
+    screen
+}
+
+fn offered(screen: &ScreenRef, act: i32) -> bool {
+    draw(screen).items.iter().any(|item| item.action == act)
+}
+
+fn text_count(screen: &ScreenRef, query: &str) -> usize {
+    draw(screen).items.iter().filter(|item| item.text.as_deref().is_some_and(|text| text.contains(query))).count()
+}
+
+fn enter_tool_text(screen: &ScreenRef, act: i32, text: PCWSTR) {
+    modal_answer(screen, act, 0, IDOK.0, Some(Box::new(move || {
+        // SAFETY: the hook runs on the native dialog's thread.
+        unsafe { SetDlgItemTextW(GetActiveWindow(), crate::dialogs::ids::IDC_TITLE, text) }.unwrap();
+    })));
+}
+
+fn enter_alarm(screen: &ScreenRef, act: i32, time: PCWSTR) {
+    modal_answer(screen, act, 0, IDOK.0, Some(Box::new(move || {
+        // SAFETY: the hook runs on the alarm dialog's thread.
+        unsafe {
+            let dialog = GetActiveWindow();
+            SetDlgItemTextW(dialog, crate::dialogs::ids::IDC_EDIT_TITLE, time).unwrap();
+            SetDlgItemTextW(dialog, crate::dialogs::ids::IDC_EDIT_BODY, w!("Check the build")).unwrap();
+        }
+    })));
+}
+
+#[test]
+fn session_tools_controls_require_the_catalog_and_their_own_permissions() {
+    let controls = [
+        (ACT_BTW, "POST", BTW, "manage"),
+        (ACT_ALARMS, "GET", ALARMS, "read"),
+        (ACT_RECOVERY, "GET", RECOVERY, "admin"),
+        (ACT_PUBLISH_FILE, "POST", FILES, "manage"),
+        (ACT_TASK_HISTORY, "GET", TASK, "read"),
+    ];
+    let mut f = ScreenFixture::new(Vec::new());
+    let screen = tool_screen(&mut f);
+    assert!(!header(&screen).buttons.iter().any(|button| button.action == ACT_MENU_ITEM + MENU_SESSION_TOOLS));
+    for (act, method, path, permission) in controls {
+        assert!(!offered(&screen, act));
+        with_store(|s| s.routes = vec![route(method, path, "read")]);
+        for token in ["read", "manage", "admin"] {
+            f.set_permission(token);
+            let allowed = permission == "read" || token == "admin" || (permission == "manage" && token == "manage");
+            assert_eq!(offered(&screen, act), allowed, "{method} {path} with {token}");
+        }
+        with_store(|s| s.routes.clear());
+    }
+
+    with_store(|s| s.routes = vec![route("POST", BTW, "manage"), route("GET", TASK, "read")]);
+    let closed = conversation::new(&session(r#"{"id":"s2","status":"closed"}"#));
+    assert!(!offered(&closed, ACT_BTW));
+    assert!(offered(&closed, ACT_TASK_HISTORY));
+    let without_id = conversation::new(&session(r#"{"id":"","status":"idle"}"#));
+    assert!(!offered(&without_id, ACT_TASK_HISTORY));
+    without_id.destroy();
+    closed.destroy();
+
+    with_store(|s| s.routes = vec![route("GET", ALARMS, "read")]);
+    f.state().read_response = Some(ALARM_LIST.into());
+    action(&screen, ACT_ALARMS, 0);
+    f.pump(1);
+    for (method, path, acts) in [
+        ("POST", ALARMS, &[ACT_ALARM_ONCE, ACT_ALARM_DAILY][..]),
+        ("DELETE", ALARM, &[ACT_CANCEL_ALARM][..]),
+    ] {
+        assert!(acts.iter().all(|act| !offered(&screen, *act)));
+        with_store(|s| s.routes.push(route(method, path, "read")));
+        f.set_permission("read");
+        assert!(acts.iter().all(|act| !offered(&screen, *act)));
+        f.set_permission("manage");
+        assert!(acts.iter().all(|act| offered(&screen, *act)));
+        with_store(|s| { s.routes.pop(); });
+    }
+    f.set_permission("admin");
+    with_store(|s| s.routes = vec![route("GET", RECOVERY, "read")]);
+    f.state().read_response = Some(RECOVERY_REPORT.into());
+    action(&screen, ACT_RECOVERY, 0);
+    f.pump(1);
+    assert!(!offered(&screen, ACT_RESUME));
+    with_store(|s| s.routes.push(route("POST", RECOVERY, "read")));
+    assert!(offered(&screen, ACT_RESUME));
+    f.set_permission("manage");
+    assert!(!offered(&screen, ACT_RESUME));
+    assert_eq!(text_count(&screen, "Workspace is available"), 0);
+    assert_eq!(f.writes(), 0);
+    screen.destroy();
+}
+
+#[test]
+fn session_tools_btw_posts_a_side_question_and_reconciles_the_inline_answer() {
+    let mut f = ScreenFixture::new(vec![route("POST", BTW, "manage"), route("GET", "/sessions/{id}", "read")]);
+    f.set_permission("manage");
+    let screen = tool_screen(&mut f);
+    modal_answer(&screen, ACT_BTW, 0, IDCANCEL.0, None);
+    enter_tool_text(&screen, ACT_BTW, w!("   "));
+    assert_eq!(f.writes(), 0);
+
+    f.state().write_response = Some(r#"{"id":"q1","text":"The build passed","isError":false}"#.into());
+    enter_tool_text(&screen, ACT_BTW, w!("  Did the build pass?  "));
+    f.pump(1);
+    assert_eq!(f.state().url.as_deref(), Some("https://example.com/api/v1/sessions/s%2F1/btw"));
+    assert_eq!(f.state().body, Json::parse_str(r#"{"text":"Did the build pass?"}"#));
+    assert_eq!(text_count(&screen, "The build passed"), 1);
+    f.state().read_response = Some(r#"{"events":[{"seq":1,"kind":"btw_answer","id":"q1","text":"The build passed"}]}"#.into());
+    screen.with_as(|s: &mut ConversationScreen, cx| s.refresh(cx, false));
+    f.pump(1);
+    assert_eq!(text_count(&screen, "The build passed"), 1);
+
+    f.state().write_response = Some(r#"{"id":"q2","text":"Side question timed out","isError":true}"#.into());
+    enter_tool_text(&screen, ACT_BTW, w!("One more question"));
+    f.pump(1);
+    assert_eq!(text_count(&screen, "Side question timed out"), 1);
+    assert_eq!(text_count(&screen, "/btw failed"), 1);
+    {
+        let mut st = f.state();
+        st.write_status = 400;
+        st.write_response = Some(r#"{"error":"Side questions need a Claude session"}"#.into());
+    }
+    enter_tool_text(&screen, ACT_BTW, w!("Try again"));
+    f.pump(1);
+    assert_eq!(text_count(&screen, "Side questions need a Claude session"), 1);
+    screen.destroy();
+}
+
+#[test]
+fn session_tools_schedule_and_cancel_alarms_after_confirmation() {
+    let mut f = ScreenFixture::new(vec![route("GET", ALARMS, "read"), route("POST", ALARMS, "manage"), route("DELETE", ALARM, "manage")]);
+    f.set_permission("manage");
+    let screen = tool_screen(&mut f);
+    f.state().read_response = Some(ALARM_LIST.into());
+    action(&screen, ACT_ALARMS, 0);
+    f.pump(1);
+    assert_eq!(text_count(&screen, "America/Caracas"), 1);
+    modal_answer(&screen, ACT_ALARM_ONCE, 0, IDCANCEL.0, None);
+    enter_alarm(&screen, ACT_ALARM_DAILY, w!("09:30"));
+    assert_eq!(text_count(&screen, "IANA timezone"), 1);
+    assert_eq!(f.writes(), 0);
+
+    for (act, input, schedule) in [
+        (ACT_ALARM_ONCE, w!("2027-03-15T09:30:00-04:00"), r#"{"type":"once","at":"2027-03-15T09:30:00-04:00"}"#),
+        (ACT_ALARM_DAILY, w!("14:20 America/Los_Angeles"), r#"{"type":"daily","time":"14:20","timeZone":"America/Los_Angeles"}"#),
+    ] {
+        f.state().write_response = Some(format!(r#"{{"alarm":{{"id":"{act}","prompt":"New alarm","enabled":true,"schedule":{schedule}}}}}"#));
+        enter_alarm(&screen, act, input);
+        f.pump(1);
+        let st = f.state();
+        assert_eq!(st.url.as_deref(), Some("https://example.com/api/v1/sessions/s%2F1/alarms"));
+        assert_eq!(st.body, Json::parse_str(&format!(r#"{{"prompt":"Check the build","schedule":{schedule}}}"#)));
+    }
+    assert_eq!(text_count(&screen, "New alarm"), 2);
+    modal_answer(&screen, ACT_CANCEL_ALARM, 0, IDCANCEL.0, None);
+    assert_eq!(f.writes(), 2);
+    assert_eq!(text_count(&screen, "America/Caracas"), 1);
+    {
+        let mut st = f.state();
+        st.write_status = 404;
+        st.write_response = Some(r#"{"error":"Alarm not found"}"#.into());
+    }
+    modal_answer(&screen, ACT_CANCEL_ALARM, 0, IDOK.0, None);
+    f.pump(1);
+    assert_eq!(text_count(&screen, "Alarm not found"), 1);
+    assert_eq!(text_count(&screen, "America/Caracas"), 1);
+    {
+        let mut st = f.state();
+        st.write_status = 200;
+        st.write_response = Some(r#"{"ok":true}"#.into());
+    }
+    modal_answer(&screen, ACT_CANCEL_ALARM, 0, IDOK.0, None);
+    f.pump(1);
+    assert_eq!(f.state().method.as_deref(), Some("DELETE"));
+    assert_eq!(f.state().url.as_deref(), Some("https://example.com/api/v1/sessions/s%2F1/alarms/a%2F1"));
+    assert_eq!(text_count(&screen, "America/Caracas"), 0);
+    assert_eq!(text_count(&screen, "New alarm"), 2);
+    screen.destroy();
+}
+
+#[test]
+fn session_tools_resume_the_inspected_workspace_after_confirmation() {
+    let mut f = ScreenFixture::new(vec![route("GET", RECOVERY, "admin"), route("POST", RECOVERY, "admin")]);
+    let screen = tool_screen(&mut f);
+    f.state().read_response = Some(r#"{"status":"interrupted","reason":"Workspace missing","canResume":false,"fingerprint":"old"}"#.into());
+    action(&screen, ACT_RECOVERY, 0);
+    f.pump(1);
+    assert_eq!(text_count(&screen, "Workspace missing"), 1);
+    assert!(!offered(&screen, ACT_RESUME));
+    action(&screen, ACT_RESUME, 0);
+    assert_eq!(f.writes(), 0);
+
+    f.state().read_response = Some(RECOVERY_REPORT.into());
+    action(&screen, ACT_RECOVERY, 0);
+    f.pump(1);
+    assert_eq!(text_count(&screen, "M source.rs"), 1);
+    modal_answer(&screen, ACT_RESUME, 0, IDCANCEL.0, None);
+    assert_eq!(f.writes(), 0);
+    {
+        let mut st = f.state();
+        st.write_status = 409;
+        st.write_response = Some(r#"{"error":"Workspace changed"}"#.into());
+    }
+    modal_answer(&screen, ACT_RESUME, 0, IDOK.0, None);
+    f.pump(1);
+    assert_eq!(text_count(&screen, "Workspace changed"), 1);
+    assert_eq!(with(&screen, |s| s.session().status().to_string()), "interrupted");
+    {
+        let mut st = f.state();
+        st.write_status = 200;
+        st.write_response = Some(r#"{"session":{"id":"s/1","status":"running"}}"#.into());
+    }
+    modal_answer(&screen, ACT_RESUME, 0, IDOK.0, None);
+    f.pump(1);
+    assert_eq!(f.state().url.as_deref(), Some("https://example.com/api/v1/sessions/s%2F1/recovery"));
+    assert_eq!(f.state().body, Json::parse_str(r#"{"fingerprint":"f1"}"#));
+    assert_eq!(with(&screen, |s| s.session().status().to_string()), "running");
+    assert!(!offered(&screen, ACT_RESUME));
+    screen.destroy();
+}
+
+#[test]
+fn session_tools_publish_the_picked_file_and_show_its_download_link() {
+    use crate::attach_list::set_picker_hook;
+    use std::os::windows::ffi::OsStrExt;
+    use std::rc::Rc;
+
+    let mut f = ScreenFixture::new(vec![route("POST", FILES, "manage")]);
+    f.set_permission("manage");
+    let screen = tool_screen(&mut f);
+    set_picker_hook(Some(Rc::new(|| None)));
+    action(&screen, ACT_PUBLISH_FILE, 0);
+    assert_eq!(f.writes(), 0);
+
+    let dir = std::env::temp_dir().join(format!("publish-{}-{:?}", std::process::id(), std::thread::current().id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("report #1.bin");
+    std::fs::write(&path, b"\x00\xff\n").unwrap();
+    let buffer: Vec<u16> = path.as_os_str().encode_wide().chain([0, 0]).collect();
+    set_picker_hook(Some(Rc::new(move || Some(buffer.clone()))));
+    let raw = Arc::new(Mutex::new(Vec::new()));
+    let sent = raw.clone();
+    f.wrap_transport(move |transport, request| {
+        *sent.lock().unwrap() = request.body.to_vec();
+        transport.round_trip(request)
+    });
+    f.state().write_response = Some(r#"{"name":"report #1.bin","size":3,"url":"https://files.example/report"}"#.into());
+    action(&screen, ACT_PUBLISH_FILE, 0);
+    f.pump(1);
+    assert_eq!(*raw.lock().unwrap(), b"\x00\xff\n");
+    assert_eq!(f.state().url.as_deref(), Some("https://example.com/api/v1/sessions/s%2F1/files?name=report%20%231.bin"));
+    assert_eq!(text_count(&screen, "https://files.example/report"), 1);
+    assert!(offered(&screen, ACT_OPEN_PUBLISHED_FILE));
+
+    {
+        let mut st = f.state();
+        st.write_status = 503;
+        st.write_response = Some(r#"{"error":"Upload capacity is busy"}"#.into());
+    }
+    action(&screen, ACT_PUBLISH_FILE, 0);
+    f.pump(1);
+    assert_eq!(text_count(&screen, "Upload capacity is busy"), 1);
+    std::fs::remove_dir_all(&dir).unwrap();
+    action(&screen, ACT_PUBLISH_FILE, 0);
+    set_picker_hook(None);
+    f.pump(1);
+    assert_eq!(f.writes(), 2);
+    assert_eq!(text_count(&screen, "Could not read report #1.bin"), 1);
+    assert!(!store::offline());
+    screen.destroy();
+}
+
+#[test]
+fn session_tools_show_task_cost_history_to_read_only_tokens() {
+    let mut f = ScreenFixture::new(vec![route("GET", TASK, "read")]);
+    f.set_permission("read");
+    let target = Arc::new(Mutex::new(String::new()));
+    let seen = target.clone();
+    f.wrap_transport(move |transport, request| {
+        *seen.lock().unwrap() = request.url.to_string();
+        transport.round_trip(request)
+    });
+    let screen = tool_screen(&mut f);
+    f.state().read_response = Some(r#"{"sessions":[{"id":"s/1","title":"Original work","status":"closed"},
+        {"id":"s2","title":"Verification","status":"idle"}],"usage":{"costUsd":2.25}}"#.into());
+    action(&screen, ACT_TASK_HISTORY, 0);
+    f.pump(1);
+    assert_eq!(*target.lock().unwrap(), "https://example.com/api/v1/tasks/s%2F1");
+    for content in ["Original work", "Verification", "$2.25"] {
+        assert_eq!(text_count(&screen, content), 1);
+    }
+    {
+        let mut st = f.state();
+        st.read_status = 404;
+        st.read_response = Some(r#"{"error":"Task not found"}"#.into());
+    }
+    action(&screen, ACT_TASK_HISTORY, 0);
+    f.pump(1);
+    assert_eq!(text_count(&screen, "Task not found"), 1);
+    assert_eq!(f.writes(), 0);
     screen.destroy();
 }
