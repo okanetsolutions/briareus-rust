@@ -216,9 +216,16 @@ fn a_read_token_can_see_a_screenshot_when_no_stream_is_offered() {
             if req.url.ends_with("/sessions/s1/browser/screenshot") {
                 assert_eq!(req.method, "GET");
                 assert!(req.body.is_empty());
-                wire.fetch_add(1, Ordering::Relaxed);
+                let capture = wire.fetch_add(1, Ordering::Relaxed);
                 let (content_type, body) = match status {
-                    200 => ("image/png", base64_decode(SCREENSHOT_PNG.as_bytes()).unwrap()),
+                    200 => {
+                        let png = if capture == 1 {
+                            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGP4DwQACfsD/fteaysAAAAASUVORK5CYII="
+                        } else {
+                            SCREENSHOT_PNG
+                        };
+                        ("image/png", base64_decode(png.as_bytes()).unwrap())
+                    }
                     409 => ("application/json", br#"{"error":"Browser stopped"}"#.to_vec()),
                     _ => ("image/png", b"bad image".to_vec()),
                 };
@@ -246,8 +253,64 @@ fn a_read_token_can_see_a_screenshot_when_no_stream_is_offered() {
         assert_eq!(doc.items.iter().any(|item| item.text.as_deref().is_some_and(|text| text.contains("Browser stopped"))),
             offered && status == 409);
         assert_eq!(find(&doc, "The browser screenshot could not be opened.").is_some(), offered && status == 201);
+        if offered && status == 200 {
+            s.with(|s, cx| s.refresh(cx));
+            f.pump(2);
+            assert_eq!(requests.load(Ordering::Relaxed), 2);
+            assert_eq!(f.writes(), 0);
+            s.with_as(|browser: &mut BrowserScreen, _| {
+                let picture = browser.picture.borrow();
+                assert_eq!((picture.pw, picture.ph, picture.fw), (1, 1, 0));
+            });
+
+            f.state().read_response = Some(RUNNING.replace("t1", "t2"));
+            s.with_as(|browser: &mut BrowserScreen, cx| browser.read_state(cx));
+            f.pump(2);
+            assert_eq!(requests.load(Ordering::Relaxed), 3);
+            s.with_as(|browser: &mut BrowserScreen, _| {
+                assert_eq!(browser.state.active_tab().unwrap().id, "t2");
+                let picture = browser.picture.borrow();
+                assert_eq!((picture.pw, picture.ph, picture.fw), (4, 2, 0));
+            });
+        }
         s.destroy();
     }
+}
+
+#[test]
+fn starting_a_live_browser_feed_skips_the_screenshot_request() {
+    use super::attach_tests::route;
+    use crate::testing::Event;
+    use briareus_core::api::TransportResponse;
+    use std::sync::Arc;
+
+    let mut routes = routes();
+    routes.push(route("GET", "/sessions/{id}/browser/stream", "read"));
+    routes.push(route("GET", "/sessions/{id}/browser/screenshot", "read"));
+    let mut f = ScreenFixture::new(routes);
+    f.set_permission("read");
+    let opened = Arc::new(Event::default());
+    let release = Arc::new(Event::default());
+    let entered = opened.clone();
+    let finish = release.clone();
+    f.wrap_transport(move |fixture, req| {
+        if req.url.ends_with("/sessions/s1/browser/stream") {
+            entered.set();
+            finish.wait(10000);
+            Ok(TransportResponse { status: 200, content_type: Some("text/event-stream".into()), ..Default::default() })
+        } else {
+            fixture.round_trip(req)
+        }
+    });
+    let s = shown(&mut f, RUNNING, "null");
+    assert!(opened.wait(5000));
+    s.with_as(|browser: &mut BrowserScreen, _| {
+        assert!(browser.feed.is_some());
+        assert!(browser.req_screenshot.is_none());
+    });
+    assert_eq!(f.reads(), 1);
+    s.destroy();
+    release.set();
 }
 
 #[test]

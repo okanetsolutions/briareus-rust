@@ -92,6 +92,9 @@ impl BrowserScreen {
         let Some(view) = self.view else { return };
         self.feed = feed::Feed::start(&self.session_id, view);
         self.picture.borrow_mut().feeding = self.feed.is_some();
+        if self.feed.is_some() {
+            self.req_screenshot = None;
+        }
     }
 
     /// C `screen_browser_went_down`: the browser went down; the stream stops and the picture goes; the state is polled
@@ -113,7 +116,7 @@ impl BrowserScreen {
 
     fn screenshot_done(&mut self, cx: &Cx, req: Request) {
         self.req_screenshot = None;
-        if !self.state.running || self.picture.borrow().pixels.is_some() {
+        if !self.state.running || self.feed.is_some() {
             return;
         }
         if !req.ok {
@@ -132,9 +135,8 @@ impl BrowserScreen {
         self.failures = 0;
         self.start_feed();
         self.set_address();
-        if self.shown && self.picture.borrow().pixels.is_none() && self.req_screenshot.is_none()
-            && store::supports("sessionsBrowserScreenshot")
-        {
+        // F5 and other state reads reach here after reading the active tab.
+        if self.shown && self.feed.is_none() && store::supports("sessionsBrowserScreenshot") {
             self.screenshot_error = None;
             let args = super::preview::session_args(&self.session_id);
             self.req_screenshot = Some(store::call("sessionsBrowserScreenshot", args, 0, cx.deliver(Self::screenshot_done)));
