@@ -127,7 +127,8 @@ pub fn sidebar_top(doc: &mut Doc, selected: Option<&str>) {
     strip_button(doc, &nr, button("\u{FF0B} New session", true, 0, false, StripMark::None), ACT_NEW, None);
     let mut x = w - icons_w;
     let at = |x: i32| RECT { left: x, top: y, right: x + iw, bottom: y + h };
-    strip_button(doc, &at(x), button("", false, 0, is("whatsapp"), StripMark::WhatsApp), ACT_WHATSAPP, None);
+    let whatsapp = is("whatsapp") || is("whatsapp-inbox");
+    strip_button(doc, &at(x), button("", false, 0, whatsapp, StripMark::WhatsApp), ACT_WHATSAPP, None);
     x += iw + gap;
     if mail {
         let on = is("mail") || is("mail-settings") || selected.is_some_and(|s| s.starts_with("mail-settings:"));
@@ -412,7 +413,13 @@ pub fn sidebar_common_action(pane: Option<&Pane>, action: i32) -> bool {
         }
         ACT_STATUS => app::show_detail(screens::status::new()),
         ACT_DASHBOARD => app::show_detail(screens::dashboard::new()),
-        ACT_WHATSAPP => app::show_detail(screens::web_app::new(screens::web_app::WebApp::WhatsApp)),
+        ACT_WHATSAPP => {
+            if store::supports("whatsapp_accounts") {
+                app::show_detail(screens::whatsapp::new());
+            } else {
+                app::show_detail(screens::web_app::new(screens::web_app::WebApp::WhatsApp));
+            }
+        }
         ACT_FINDINGS => {
             if screens::findings::offered() {
                 app::show_detail(screens::findings::new());
