@@ -314,6 +314,16 @@ impl ConversationScreen {
         if info.buttons.len() < HEADER_BUTTONS - 1 && self.session_tools_offered() {
             header_button(info, 0xE713, "Session tools", ACT_MENU_ITEM + MENU_SESSION_TOOLS, true, false);
         }
+        // Leave a slot for the pane's Detach button.
+        if info.buttons.len() < HEADER_BUTTONS - 1
+            && store::supports("sessionsPreview")
+            && let Some(url) = &self.preview.url
+        {
+            info.buttons.push(HeaderButton {
+                glyph: '\u{E8A7}', action: ACT_PREVIEW, enabled: true,
+                label: "Preview".into(), tip: Some(url.clone()), ..Default::default()
+            });
+        }
     }
 
     /// C `screen_conversation_menu_choice`.
@@ -389,6 +399,7 @@ impl ConversationScreen {
             return;
         }
         match action {
+            ACT_PREVIEW if !self.removed => self.preview.open(),
             ACT_ANSWER => {
                 let (seq, index) = ((arg >> 8) as i32, (arg & 0xFF) as usize);
                 let label = self

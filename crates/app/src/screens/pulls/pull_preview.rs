@@ -94,6 +94,7 @@ pub(crate) fn layout_runs(s: &PullScreen, doc: &mut Doc, c: Col) {
 /// body; opening it again prepares a new one.
 fn run_forget(s: &mut PullScreen, cx: &Cx) {
     s.req_run = None;
+    s.preview_record = Default::default();
     s.req_log = None;
     s.run_busy = false;
     s.run_pending = false;
@@ -152,6 +153,9 @@ pub(crate) fn layout_run(s: &mut PullScreen, cx: &Cx, doc: &mut Doc, w: i32) {
     if let Some(error) = &s.run_error {
         doc.notice(px(4), w - px(8), error);
         doc.space(px(10));
+    }
+    if store::supports("sessionsPreview") {
+        s.preview_record.layout(doc, px(4), w - px(8), ACT_RUN_PREVIEW);
     }
     let page = s.run_url.is_some() && !s.run_busy && s.web.as_ref().is_some_and(|w| w.ready());
     if page && let Some(error) = &s.serve_error {
@@ -341,6 +345,18 @@ fn profiles_done(s: &mut PullScreen, cx: &Cx, req: Request) {
     run_changed(cx);
 }
 
+pub(crate) fn read_preview(s: &mut PullScreen, cx: &Cx) {
+    if let Some(id) = s.run_session.as_deref().filter(|_| store::supports("sessionsPreview")) {
+        let args = crate::screens::preview::session_args(id);
+        s.preview_record.request = Some(store::call("sessionsPreview", args, 0, cx.deliver(
+            |s: &mut PullScreen, cx, req| {
+                s.preview_record.done(req);
+                run_changed(cx);
+            },
+        )));
+    }
+}
+
 fn run_done(s: &mut PullScreen, cx: &Cx, req: Request) {
     s.run_busy = false;
     let switched = req.args.get("sessionId").str().is_some();
@@ -351,6 +367,7 @@ fn run_done(s: &mut PullScreen, cx: &Cx, req: Request) {
         if switched && gone {
             // The session closed or expired, and its page with it: the next try prepares a new one.
             s.run_session = None;
+            s.preview_record = Default::default();
             s.run_url = None;
             s.web = None;
         } else if switched {
@@ -362,6 +379,7 @@ fn run_done(s: &mut PullScreen, cx: &Cx, req: Request) {
         if let Some(id) = result.get("session").get("id").str() {
             s.run_session = Some(id.to_string());
         }
+        read_preview(s, cx);
         s.run_profile = result.get("profile").dup_str();
         match result.get("url").str() {
             Some(url) if safe_web_url(url) => {
@@ -437,6 +455,7 @@ fn run_adopt(s: &mut PullScreen, cx: &Cx) -> bool {
     let Some((id, url)) = run_session_serving(&rows, s.number) else { return false };
     s.run_session = Some(id);
     show_run(s, cx, &url);
+    read_preview(s, cx);
     true
 }
 
@@ -466,6 +485,7 @@ pub(crate) fn profiles_load(s: &mut PullScreen, cx: &Cx) {
 /// Opens the Run tab, serving the pull request unless it is served (C `screen_pulls_run_open`).
 pub(crate) fn run_open(s: &mut PullScreen, cx: &Cx) {
     s.tab = PR_TAB_RUN;
+    read_preview(s, cx);
     profiles_load(s, cx);
     // Until the Sessions list is read, a Run serving this pull request may be in it.
     if store::supports("sessions") && !s.runs_read {

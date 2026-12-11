@@ -634,3 +634,102 @@ mod pullview {
         assert!(find(&doc, "No description provided.").is_some());
     }
 }
+
+#[test]
+fn qa_evidence_offers_play_only_for_admin_and_downloads_on_click() {
+    use crate::testing::{action, draw};
+
+    for (permission, route_access, status) in [
+        ("admin", Some("admin"), 200),
+        ("admin", Some("admin"), 404),
+        ("admin", None, 200),
+        ("manage", Some("read"), 200),
+        ("read", Some("admin"), 200),
+    ] {
+        let routes = route_access.into_iter().map(|access| route("GET", "/videos/{file}", access)).collect();
+        let mut f = ScreenFixture::new(routes);
+        f.set_permission(permission);
+        let downloads = Arc::new(AtomicUsize::new(0));
+        let wire = downloads.clone();
+        f.wrap_transport(move |_, request| {
+            assert_eq!(request.method, "GET");
+            assert_eq!(request.url, "https://example.com/api/v1/videos/o__r/pr-1/01%20login.webm");
+            assert!(request.body.is_empty());
+            assert!(request.headers.iter().any(|(name, value)| *name == "Authorization" && value.starts_with("Bearer ")));
+            wire.fetch_add(1, Ordering::Relaxed);
+            let (media, body) = if status == 200 {
+                ("video/webm", b"recording".as_slice())
+            } else {
+                ("application/json", br#"{"error":"Recording vanished"}"#.as_slice())
+            };
+            Ok(TransportResponse { status, content_type: Some(media.into()), retry_after: None, body: body.to_vec() })
+        });
+        let screen = crate::screens::pulls::pull_detail_new(&project(), 1, None, None);
+        let pane = f.mount(&screen);
+        with(&screen, |s, _| {
+            s.pr = Json::parse_str(r#"{"number":1,"state":"open"}"#).unwrap();
+            s.tab = PR_TAB_CONVERSATION;
+            s.conv[CONV_COMMENTS].items = Some(Json::parse_str(r#"[
+                {"author":"tester","body":"| Scenario | Evidence |\n| --- | --- |\n| Login | [▶ video](<https://example.com/api/v1/videos/o__r/pr-1/01%20login.webm>) |\n\n[another host](https://other.test/api/v1/videos/o__r/pr-1/other.webm)"}
+            ]"#).unwrap());
+        });
+        let doc = draw(&screen);
+        let plays: Vec<_> = doc.items.iter().filter(|it| it.action == ACT_CONV_VIDEO).collect();
+        assert_eq!(downloads.load(Ordering::Relaxed), 0);
+        if permission == "admin" && route_access.is_some() {
+            assert_eq!(plays.len(), 1);
+            assert!(plays[0].text.as_deref().is_some_and(|text| text.contains("01 login.webm")));
+            action(&screen, ACT_CONV_VIDEO, plays[0].arg);
+            f.pump(1);
+            assert_eq!(downloads.load(Ordering::Relaxed), 1);
+            let player = pane.top().expect("the player is on top");
+            assert_eq!(player.id(), Some("recording:o__r/pr-1/01 login.webm"));
+            assert!(player.flags().effective_visibility);
+            let doc = draw(&player);
+            if status == 404 {
+                assert!(doc.items.iter().any(|item| item.text.as_deref().is_some_and(|text| text.contains("Recording vanished"))));
+            }
+        } else {
+            assert!(plays.is_empty());
+            action(&screen, ACT_CONV_VIDEO, 0);
+            assert!(pane.top().is_none());
+        }
+        pane.set_root(None);
+        screen.destroy();
+    }
+}
+
+#[test]
+fn the_pull_run_tab_reads_the_preview_of_the_serving_session() {
+    use crate::testing::{action, draw};
+
+    let mut f = ScreenFixture::new(vec![route("GET", "/sessions/{id}/preview", "read")]);
+    f.set_permission("manage");
+    let preview_reads = Arc::new(AtomicUsize::new(0));
+    let wire = preview_reads.clone();
+    f.wrap_transport(move |_, request| {
+        assert_eq!(request.method, "GET");
+        assert_eq!(request.url, "https://example.com/api/v1/sessions/pull-run/preview");
+        wire.fetch_add(1, Ordering::Relaxed);
+        Ok(TransportResponse {
+            status: 200, content_type: Some("application/json".into()), retry_after: None,
+            body: br#"{"links":[{"url":"https://record.example/pull"}]}"#.to_vec(),
+        })
+    });
+    let screen = crate::screens::pulls::pull_detail_new(&project(), 1, None, None);
+    f.mount(&screen);
+    with(&screen, |s, _| {
+        s.pr = Json::parse_str(r#"{"number":1,"state":"open"}"#).unwrap();
+        s.run_session = Some("pull-run".into());
+        s.run_url = Some("https://initial.example/".into());
+    });
+    action(&screen, ACT_PR_TAB, PR_TAB_RUN as isize);
+    f.pump(1);
+    let doc = draw(&screen);
+    let link = doc.items.iter().find(|it| it.action == ACT_RUN_PREVIEW).unwrap();
+    assert_eq!(link.tip.as_deref(), Some("https://record.example/pull"));
+    assert_eq!(preview_reads.load(Ordering::Relaxed), 1);
+    with_store(|s| s.routes.clear());
+    assert!(!draw(&screen).items.iter().any(|it| it.action == ACT_RUN_PREVIEW));
+    screen.destroy();
+}

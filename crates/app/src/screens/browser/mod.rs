@@ -92,6 +92,9 @@ impl BrowserScreen {
         let Some(view) = self.view else { return };
         self.feed = feed::Feed::start(&self.session_id, view);
         self.picture.borrow_mut().feeding = self.feed.is_some();
+        if self.feed.is_some() {
+            self.req_screenshot = None;
+        }
     }
 
     /// C `screen_browser_went_down`: the browser went down; the stream stops and the picture goes; the state is polled
@@ -100,6 +103,8 @@ impl BrowserScreen {
         self.state.running = false;
         self.stop_feed(cx);
         self.show_frame(None);
+        self.req_screenshot = None;
+        self.screenshot_error = None;
         self.inputs = Default::default();
         if self.shown
             && !self.poller.running
@@ -109,11 +114,39 @@ impl BrowserScreen {
         }
     }
 
-    fn came_up(&mut self) {
+    fn screenshot_done(&mut self, cx: &Cx, req: Request) {
+        self.req_screenshot = None;
+        if !self.state.running || self.feed.is_some() {
+            return;
+        }
+        if !req.ok {
+            self.screenshot_error = Some(req.error_text());
+        } else if let Some(image) = req.bytes.as_deref().and_then(|bytes| crate::picture::picture_decode(bytes, 1920, 1080)) {
+            let picture = image.picture;
+            self.show_frame(Some(feed::Frame { pixels: picture.pixels, pw: picture.width, ph: picture.height, fw: 0, fh: 0 }));
+        } else {
+            self.screenshot_error = Some("The browser screenshot could not be opened.".into());
+        }
+        self.changed(cx);
+    }
+
+    fn came_up(&mut self, cx: &Cx) {
         self.poller.stop();
         self.failures = 0;
         self.start_feed();
         self.set_address();
+        // F5 and other state reads reach here after reading the active tab.
+        if self.shown && self.feed.is_none() && store::supports("sessionsBrowserScreenshot") {
+            self.screenshot_error = None;
+            let args = super::preview::session_args(&self.session_id);
+            self.req_screenshot = Some(store::call("sessionsBrowserScreenshot", args, 0, cx.deliver(Self::screenshot_done)));
+        }
+    }
+
+    pub(crate) fn feedback_url(&self) -> Option<&str> {
+        self.state.active_tab().map(|tab| tab.url.as_str()).filter(|url| {
+            self.state.running && super::preview_feedback::offered() && briareus_core::board::safe_browser_url(url)
+        })
     }
 
     // MARK: - Reading and switching
@@ -129,7 +162,7 @@ impl BrowserScreen {
                 self.state.read(result.get("browser"));
             }
             if self.state.running {
-                self.came_up();
+                self.came_up(cx);
             } else {
                 self.went_down(cx);
             }
@@ -176,7 +209,7 @@ impl BrowserScreen {
             }
             self.state.on = true;
             if self.state.running {
-                self.came_up();
+                self.came_up(cx);
             } else {
                 self.went_down(cx);
             }
@@ -292,6 +325,7 @@ impl Screen for BrowserScreen {
         self.req_state = None;
         self.req_toggle = None;
         self.req_input = None;
+        self.req_screenshot = None;
         for hwnd in [self.view.take(), self.address.take()].into_iter().flatten() {
             // SAFETY: our own child windows; each frees its own data on WM_NCDESTROY.
             let _ = unsafe { DestroyWindow(hwnd) };
@@ -326,6 +360,11 @@ impl Screen for BrowserScreen {
                 }
             }
             ACT_MORE => self.more_menu(cx, pt),
+            ACT_PREVIEW_FEEDBACK => {
+                if let (Some(url), Some(pane)) = (self.feedback_url(), cx.pane()) {
+                    pane.push(super::preview_feedback::new(&self.session_id, url));
+                }
+            }
             ACT_EXPAND => app::set_browser_expanded(!app::browser_expanded()),
             ACT_DETACH | ACT_DOCK | ACT_CLOSE_PANE => self.post_move(action),
             _ => {}
@@ -379,6 +418,7 @@ impl Screen for BrowserScreen {
             self.stop_feed(cx);
             self.poller.stop();
             self.req_state = None;
+            self.req_screenshot = None;
             self.hide_controls();
         }
     }

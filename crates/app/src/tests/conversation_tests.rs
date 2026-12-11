@@ -8,7 +8,7 @@ use crate::screens::conversation::tools::{
     ACT_RECOVERY, ACT_RESUME, ACT_TASK_HISTORY,
 };
 use crate::screens::conversation::{
-    self, ACT_MENU_ITEM, ACT_REFRESH_OUTCOME, ConversationScreen, MENU_LINK_PR, MENU_PULL, MENU_QA_LOOP, MENU_SESSION_TOOLS,
+    self, ACT_MENU_ITEM, ACT_PREVIEW, ACT_REFRESH_OUTCOME, ConversationScreen, MENU_LINK_PR, MENU_PULL, MENU_QA_LOOP, MENU_SESSION_TOOLS,
 };
 use crate::screens::{HEADER_BUTTONS, HeaderInfo, ScreenRef};
 use crate::store::{self, with_store};
@@ -284,7 +284,7 @@ fn link_pr_posts_references_and_shows_server_validation_errors() {
 fn conversation_qa_and_link_pr_controls_require_their_route_and_manage_permission() {
     let qa_path = "/sessions/{sessionId}/qa-loop";
     let link_path = "/sessions/{sessionId}/link-pr";
-    let f = ScreenFixture::new(vec![
+    let mut f = ScreenFixture::new(vec![
         route("GET", "/sessions/{sessionId}/stats", "read"),
         route("GET", "/sessions/{sessionId}/browser", "read"),
         route("GET", "/sessions/{sessionId}/webhook", "admin"),
@@ -295,22 +295,36 @@ fn conversation_qa_and_link_pr_controls_require_their_route_and_manage_permissio
         route("POST", qa_path, "manage"),
         route("POST", link_path, "manage"),
         route("GET", TASK, "read"),
+        route("GET", "/sessions/{id}/preview", "read"),
     ]);
     let screen = conversation::new(&session(r#"{"id":"s1","status":"running"}"#));
+    f.mount(&screen);
+    f.state().read_response = Some(r#"{"links":[{"url":"https://preview.example/page"}]}"#.into());
+    screen.with_as(|s: &mut ConversationScreen, cx| s.read_preview(cx));
+    f.pump(1);
     let shown = |menu| header(&screen).buttons.iter().any(|b| b.action == ACT_MENU_ITEM + menu);
     assert!(shown(MENU_QA_LOOP));
     assert!(shown(MENU_LINK_PR));
-    assert!(header(&screen).buttons.len() < HEADER_BUTTONS, "there is still room to detach");
+    assert_eq!(header(&screen).buttons.len(), HEADER_BUTTONS - 1, "there is still room to detach");
+    assert!(!header(&screen).buttons.iter().any(|b| b.action == ACT_PREVIEW));
+    assert!(!shown(MENU_SESSION_TOOLS));
     assert!(offered(&screen, ACT_TASK_HISTORY));
 
     with_store(|s| s.routes.retain(|r| r.path != qa_path));
     assert!(!shown(MENU_QA_LOOP));
     assert!(shown(MENU_LINK_PR));
     assert!(shown(MENU_SESSION_TOOLS));
-    with_store(|s| {
-        s.routes.retain(|r| r.path != link_path);
-        s.routes.push(route("POST", qa_path, "manage"));
-    });
+    assert_eq!(header(&screen).buttons.len(), HEADER_BUTTONS - 1);
+    assert!(!header(&screen).buttons.iter().any(|b| b.action == ACT_PREVIEW));
+
+    with_store(|s| s.routes.retain(|r| r.path != link_path));
+    assert!(shown(MENU_SESSION_TOOLS));
+    let info = header(&screen);
+    let preview = info.buttons.last().expect("Preview follows the other controls");
+    assert_eq!(preview.action, ACT_PREVIEW);
+    assert_eq!(preview.tip.as_deref(), Some("https://preview.example/page"));
+    assert!(info.buttons.len() < HEADER_BUTTONS);
+    with_store(|s| s.routes.push(route("POST", qa_path, "manage")));
     assert!(shown(MENU_QA_LOOP));
     assert!(!shown(MENU_LINK_PR));
 
@@ -645,6 +659,58 @@ fn session_tools_show_task_cost_history_to_read_only_tokens() {
     assert_eq!(text_count(&screen, "Task not found"), 1);
     assert_eq!(f.writes(), 0);
     screen.destroy();
+}
+
+#[test]
+fn the_preview_header_uses_the_record_for_a_read_token() {
+    for offered in [false, true] {
+        let mut routes = routes();
+        if offered {
+            routes.push(route("GET", "/sessions/{id}/preview", "read"));
+        }
+        let mut f = ScreenFixture::new(routes);
+        f.set_permission("read");
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let calls = seen.clone();
+        f.wrap_transport(move |fixture, req| {
+            calls.lock().unwrap().push((req.method.to_string(), req.url.to_string()));
+            fixture.round_trip(req)
+        });
+        f.state().read_response = Some(r#"{"links":[{"url":"https://preview.example/page"}]}"#.into());
+        let s = conversation::new(&session(r#"{"id":"s1","status":"idle"}"#));
+        f.mount(&s);
+        let subtitle = header(&s).subtitle;
+        s.with(|s, cx| s.visible(cx, true));
+        if offered {
+            f.pump(1);
+            assert_eq!(*seen.lock().unwrap(), [("GET".into(), "https://example.com/api/v1/sessions/s1/preview".into())]);
+            let button = header(&s).buttons.into_iter().find(|it| it.action == ACT_PREVIEW).unwrap();
+            assert!(button.enabled);
+            assert_eq!(button.tip.as_deref(), Some("https://preview.example/page"));
+
+            f.state().read_response = Some(r#"{"links":[]}"#.into());
+            s.with_as(|s: &mut ConversationScreen, cx| s.read_preview(cx));
+            f.pump(1);
+            assert_eq!(header(&s).subtitle, subtitle);
+            assert!(!header(&s).buttons.iter().any(|it| it.action == ACT_PREVIEW));
+
+            for status in [404, 500] {
+                {
+                    let mut state = f.state();
+                    state.read_status = status;
+                    state.read_response = Some(r#"{"error":"Preview session missing"}"#.into());
+                }
+                s.with_as(|s: &mut ConversationScreen, cx| s.read_preview(cx));
+                f.pump(1);
+                assert_eq!(header(&s).subtitle, subtitle);
+                assert!(!header(&s).buttons.iter().any(|it| it.action == ACT_PREVIEW));
+            }
+        } else {
+            assert!(!header(&s).buttons.iter().any(|it| it.action == ACT_PREVIEW));
+            assert!(seen.lock().unwrap().is_empty());
+        }
+        s.destroy();
+    }
 }
 
 #[test]

@@ -163,7 +163,14 @@ impl BrowserScreen {
             }
         }
         if let Some(frame) = d.frame {
+            let was_screenshot = {
+                let picture = self.picture.borrow();
+                picture.pixels.is_some() && picture.fw == 0
+            };
             self.show_frame(Some(frame));
+            if self.screenshot_error.take().is_some() || was_screenshot {
+                self.changed(cx);
+            }
         }
         if let Some(tabs) = d.tabs {
             self.state.read(&tabs);

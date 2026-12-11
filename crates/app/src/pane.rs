@@ -1722,7 +1722,7 @@ impl Pane {
 
     // MARK: - Mouse
 
-    fn to_content(&self, x: i32, y: i32) -> POINT {
+    pub(crate) fn to_content(&self, x: i32, y: i32) -> POINT {
         let content = self.content_rect();
         let st = self.0.st.borrow();
         POINT { x: x - self.margin() + st.scroll_x, y: y - content.top + st.scroll_y }

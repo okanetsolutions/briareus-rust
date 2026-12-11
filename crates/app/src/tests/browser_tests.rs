@@ -192,3 +192,150 @@ fn tab_labels() {
     assert_eq!(tab_label(&tab("about:blank", "")), "New tab");
     assert_eq!(tab_label(&tab("", "")), "New tab");
 }
+
+pub(crate) const SCREENSHOT_PNG: &str =
+    "iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAYAAAB/qH1jAAAAHUlEQVR42mP4z8DwHwwZ/oMBiNXAAAH/Gxoa/gMAECsO9BdRfM8AAAAASUVORK5CYII=";
+
+#[test]
+fn a_read_token_can_see_a_screenshot_when_no_stream_is_offered() {
+    use briareus_core::api::TransportResponse;
+    use briareus_core::browser::base64_decode;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    for (offered, status) in [(false, 200), (true, 200), (true, 409), (true, 201)] {
+        let mut routes = routes();
+        if offered {
+            routes.push(super::attach_tests::route("GET", "/sessions/{id}/browser/screenshot", "read"));
+        }
+        let mut f = ScreenFixture::new(routes);
+        f.set_permission("read");
+        let requests = Arc::new(AtomicUsize::new(0));
+        let wire = requests.clone();
+        f.wrap_transport(move |fixture, req| {
+            if req.url.ends_with("/sessions/s1/browser/screenshot") {
+                assert_eq!(req.method, "GET");
+                assert!(req.body.is_empty());
+                let capture = wire.fetch_add(1, Ordering::Relaxed);
+                let (content_type, body) = match status {
+                    200 => {
+                        let png = if capture == 1 {
+                            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGP4DwQACfsD/fteaysAAAAASUVORK5CYII="
+                        } else {
+                            SCREENSHOT_PNG
+                        };
+                        ("image/png", base64_decode(png.as_bytes()).unwrap())
+                    }
+                    409 => ("application/json", br#"{"error":"Browser stopped"}"#.to_vec()),
+                    _ => ("image/png", b"bad image".to_vec()),
+                };
+                Ok(TransportResponse { status, content_type: Some(content_type.into()), retry_after: None, body })
+            } else {
+                fixture.round_trip(req)
+            }
+        });
+        f.state().read_response = Some(RUNNING.into());
+        let s = browser::new(&session(r#"{"running":true}"#));
+        f.mount(&s);
+        s.with(|s, cx| s.visible(cx, true));
+        f.pump(1 + usize::from(offered));
+        let doc = draw(&s);
+        assert_eq!(requests.load(Ordering::Relaxed), usize::from(offered));
+        assert_eq!(find(&doc, "Browser screenshot").is_some(), offered && status == 200);
+        if offered && status == 200 {
+            s.with_as(|browser: &mut BrowserScreen, _| {
+                let picture = browser.picture.borrow();
+                assert_eq!((picture.pw, picture.ph), (4, 2));
+                assert!(picture.pixels.is_some());
+                assert_eq!(picture.fw, 0);
+            });
+        }
+        assert_eq!(doc.items.iter().any(|item| item.text.as_deref().is_some_and(|text| text.contains("Browser stopped"))),
+            offered && status == 409);
+        assert_eq!(find(&doc, "The browser screenshot could not be opened.").is_some(), offered && status == 201);
+        if offered && status == 200 {
+            s.with(|s, cx| s.refresh(cx));
+            f.pump(2);
+            assert_eq!(requests.load(Ordering::Relaxed), 2);
+            assert_eq!(f.writes(), 0);
+            s.with_as(|browser: &mut BrowserScreen, _| {
+                let picture = browser.picture.borrow();
+                assert_eq!((picture.pw, picture.ph, picture.fw), (1, 1, 0));
+            });
+
+            f.state().read_response = Some(RUNNING.replace("t1", "t2"));
+            s.with_as(|browser: &mut BrowserScreen, cx| browser.read_state(cx));
+            f.pump(2);
+            assert_eq!(requests.load(Ordering::Relaxed), 3);
+            s.with_as(|browser: &mut BrowserScreen, _| {
+                assert_eq!(browser.state.active_tab().unwrap().id, "t2");
+                let picture = browser.picture.borrow();
+                assert_eq!((picture.pw, picture.ph, picture.fw), (4, 2, 0));
+            });
+        }
+        s.destroy();
+    }
+}
+
+#[test]
+fn starting_a_live_browser_feed_skips_the_screenshot_request() {
+    use super::attach_tests::route;
+    use crate::testing::Event;
+    use briareus_core::api::TransportResponse;
+    use std::sync::Arc;
+
+    let mut routes = routes();
+    routes.push(route("GET", "/sessions/{id}/browser/stream", "read"));
+    routes.push(route("GET", "/sessions/{id}/browser/screenshot", "read"));
+    let mut f = ScreenFixture::new(routes);
+    f.set_permission("read");
+    let opened = Arc::new(Event::default());
+    let release = Arc::new(Event::default());
+    let entered = opened.clone();
+    let finish = release.clone();
+    f.wrap_transport(move |fixture, req| {
+        if req.url.ends_with("/sessions/s1/browser/stream") {
+            entered.set();
+            finish.wait(10000);
+            Ok(TransportResponse { status: 200, content_type: Some("text/event-stream".into()), ..Default::default() })
+        } else {
+            fixture.round_trip(req)
+        }
+    });
+    let s = shown(&mut f, RUNNING, "null");
+    assert!(opened.wait(5000));
+    s.with_as(|browser: &mut BrowserScreen, _| {
+        assert!(browser.feed.is_some());
+        assert!(browser.req_screenshot.is_none());
+    });
+    assert_eq!(f.reads(), 1);
+    s.destroy();
+    release.set();
+}
+
+#[test]
+fn preview_feedback_requires_each_route_and_manage_permission() {
+    use super::attach_tests::route;
+    let required = [
+        route("GET", "/sessions/{id}/preview", "read"),
+        route("GET", "/sessions/{id}/browser/screenshot", "read"),
+        route("POST", "/sessions/{id}/preview/feedback", "manage"),
+        route("POST", "/uploads", "manage"),
+    ];
+    for (missing, permission, expected) in [
+        (None, "manage", true), (None, "read", false),
+        (Some(0), "admin", false), (Some(1), "admin", false), (Some(2), "admin", false), (Some(3), "admin", false),
+    ] {
+        let mut routes = routes();
+        routes.extend(required.iter().enumerate().filter(|(i, _)| Some(*i) != missing).map(|(_, route)| route.clone()));
+        let f = ScreenFixture::new(routes);
+        f.set_permission(permission);
+        let s = browser::new(&session(r#"{"running":true}"#));
+        s.with_as(|browser: &mut BrowserScreen, _| {
+            browser.state_read = true;
+            browser.state.read(Json::parse_str(RUNNING).unwrap().get("browser"));
+        });
+        assert_eq!(find(&draw(&s), "Preview feedback").is_some(), expected);
+        s.destroy();
+    }
+}

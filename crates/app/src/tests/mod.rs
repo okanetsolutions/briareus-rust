@@ -30,6 +30,7 @@ mod mcp_settings_tests;
 mod memories_tests;
 mod panel_tests;
 mod pictures_tests;
+mod preview_feedback_tests;
 mod pull_review_approvals_tests;
 mod pull_review_outcome_tests;
 mod pull_review_writes_tests;

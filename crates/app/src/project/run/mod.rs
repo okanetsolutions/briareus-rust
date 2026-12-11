@@ -70,6 +70,7 @@ impl ProjectRun {
             access_suffix: None,
             access_read: false,
             req_run: None,
+            preview: Default::default(),
             req_profiles: None,
             req_log: None,
             req_sessions: None,
@@ -181,6 +182,17 @@ impl ProjectRun {
         }
     }
 
+    fn read_preview(&mut self, cx: &Cx) {
+        if let Some(id) = self.session.as_deref().filter(|_| store::supports("sessionsPreview")) {
+            let args = crate::screens::preview::session_args(id);
+            let done = self.host.deliver(cx, |p: &mut ProjectRun, cx, req| {
+                p.preview.done(req);
+                relayout(cx);
+            });
+            self.preview.request = Some(store::call("sessionsPreview", args, 0, done));
+        }
+    }
+
     // MARK: - Serving
 
     fn run_done(&mut self, cx: &Cx, req: Request) {
@@ -197,6 +209,7 @@ impl ProjectRun {
             if switched && gone {
                 // The session closed or expired, and its page with it: the next try prepares a new one.
                 self.session = None;
+                self.preview = Default::default();
                 self.url = None;
                 self.web = None;
             } else if switched {
@@ -210,6 +223,7 @@ impl ProjectRun {
                 self.session = Some(id.to_string());
             }
             self.branch_from(session);
+            self.read_preview(cx);
             self.profile = result.get("profile").str().map(str::to_string);
             match result.get("url").str().filter(|u| safe_web_url(u)) {
                 Some(url) => {
@@ -283,6 +297,7 @@ impl ProjectRun {
                     }
                 }
                 self.show_url(cx, &url);
+                self.read_preview(cx);
             }
         }
         if self.pending {
@@ -320,6 +335,7 @@ impl ProjectRun {
             }
         } else {
             self.resume(cx);
+            self.read_preview(cx);
         }
         if self.busy {
             self.timer_on(cx, true);
@@ -368,6 +384,7 @@ impl ProjectRun {
 
     /// The run's session was deleted, and the workspace serving it with it: opening the tab again prepares a new one.
     fn forget(&mut self, cx: &Cx) {
+        self.preview = Default::default();
         self.req_run = None;
         self.req_log = None;
         self.busy = false;
@@ -431,6 +448,7 @@ impl ProjectTab for ProjectRun {
     }
 
     fn refresh(&mut self, cx: &Cx) {
+        self.read_preview(cx);
         // F5 reloads the page, as in a browser; with none up, it tries again.
         if let Some(web) = &self.web {
             web.reload();
@@ -483,6 +501,7 @@ impl ProjectTab for ProjectRun {
             }
             A_RETRY => self.start(cx),
             A_DELETE => self.delete_run(cx),
+            A_PREVIEW => self.preview.open(),
             _ => {}
         }
         true
@@ -497,6 +516,7 @@ impl ProjectTab for ProjectRun {
     }
 
     fn destroy(&mut self, cx: &Cx) {
+        self.preview.request = None;
         self.req_run = None;
         self.req_profiles = None;
         self.req_log = None;
