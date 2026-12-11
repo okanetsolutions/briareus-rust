@@ -35,21 +35,31 @@ fn offered() -> bool {
     admin_route("settings_envoyer_accounts")
 }
 
+pub(super) fn current(s: &SettingsScreen) -> bool {
+    is_store_client(&s.envoyer_client) && s.envoyer_device == store_device()
+}
+
 fn form_id(id: i64) -> String {
     if id > 0 { format!("settings-envoyer:{id}") } else { "settings-envoyer:new".into() }
 }
 
 pub(super) fn load(s: &mut SettingsScreen, cx: &Cx) {
-    if s.req_envoyer.is_some() || !offered() {
+    if !current(s) {
+        s.req_envoyer = None;
+        s.envoyer_client = store_client();
+        s.envoyer_device = store_device();
+        s.envoyer = None;
+    }
+    if store::is_pending(&s.req_envoyer) || !offered() {
         return;
     }
-    let client = store_client();
-    let device = store_device();
+    let client = s.envoyer_client.clone();
+    let device = s.envoyer_device.clone();
     let done = cx.deliver(move |s: &mut SettingsScreen, cx, req: Request| {
-        s.req_envoyer = None;
-        if !is_store_client(&client) || device != store_device() || !offered() {
+        if !current(s) || !is_store_client(&client) || device != store_device() || !offered() {
             return;
         }
+        s.req_envoyer = None;
         s.envoyer = Some(if let Some(result) = req.result {
             Ok(Account::parse_list(&result))
         } else {
@@ -61,7 +71,7 @@ pub(super) fn load(s: &mut SettingsScreen, cx: &Cx) {
 }
 
 pub(super) fn open(s: &SettingsScreen, index: Option<usize>) {
-    if !offered() {
+    if !offered() || !current(s) {
         return;
     }
     if let Some(i) = index {
@@ -83,7 +93,7 @@ pub(super) fn section(s: &SettingsScreen, doc: &mut Doc, w: i32, selected: Optio
         let row = ProjectRowData { label: "New Envoyer account".into(), selected: true, ..Default::default() };
         project_row(doc, w, px(52), row, 0, 0);
     }
-    match &s.envoyer {
+    match s.envoyer.as_ref().filter(|_| current(s)) {
         Some(Ok(accounts)) if accounts.is_empty() => {
             doc.text(px(8), w - px(16), "No Envoyer accounts yet.", FontId::Footnote, theme().muted, DT_WORDBREAK);
         }

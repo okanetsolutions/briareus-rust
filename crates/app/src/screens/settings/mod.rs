@@ -88,6 +88,8 @@ pub struct SettingsScreen {
     pub(crate) req_forge: Slot,
     pub(crate) envoyer: Option<Result<Vec<briareus_core::envoyer::Account>, String>>,
     pub(crate) req_envoyer: Slot,
+    pub(crate) envoyer_client: Option<Arc<ApiClient>>,
+    pub(crate) envoyer_device: Option<String>,
     pub(crate) mcp: Json,
     pub(crate) req_mcp: Slot,
     pub(crate) mcp_account: Option<Arc<ApiClient>>,
@@ -443,7 +445,7 @@ impl Screen for SettingsScreen {
         if !self.forge_loaded && !store::is_pending(&self.req_forge) {
             loading::forge_load(self, cx);
         }
-        if self.envoyer.is_none() {
+        if self.envoyer.is_none() || !envoyer::current(self) {
             envoyer::load(self, cx);
         }
         if !self.github_loaded || !is_store_client(&self.github_client) || self.github_device != store_device() {

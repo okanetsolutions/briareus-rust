@@ -143,6 +143,13 @@ fn envoyer_routes() -> Vec<Route> {
     ].into_iter().map(|(method, path)| Route { method: method.into(), path: path.into(), access: "admin".into() }).collect()
 }
 
+fn envoyer_sidebar_routes() -> Vec<Route> {
+    let mut routes = envoyer_routes();
+    // Keep the Projects section available while testing Envoyer's own permission checks.
+    routes.push(Route { method: "GET".into(), path: "/settings/projects".into(), access: "read".into() });
+    routes
+}
+
 fn envoyer_edit(form: &crate::screens::ScreenRef, field: usize, value: &str) -> windows::Win32::Foundation::HWND {
     use crate::screens::settings::envoyer::{EnvoyerForm, FIELD_ID};
     use crate::screens::settings::github_internal::{EN_CHANGE, FieldForm};
@@ -239,12 +246,12 @@ fn envoyer_account_section_and_form_controls_are_admin_route_gated() {
     use crate::store::with_store;
     use briareus_core::{envoyer::Account, json::Json};
 
-    let mut f = ScreenFixture::new(envoyer_routes());
+    let mut f = ScreenFixture::new(envoyer_sidebar_routes());
     let sidebar = settings::new();
     f.mount(&sidebar);
-    f.state().read_response = Some(format!(r#"{{"accounts":[{ENVOYER_ACCOUNT}],"defaults":{{"label":"","repo":""}}}}"#));
+    f.state().read_response = Some(format!(r#"{{"projects":[],"accounts":[{ENVOYER_ACCOUNT}]}}"#));
     sidebar.with(|s, cx| s.visible(cx, true)).unwrap();
-    f.pump(1);
+    f.pump(2);
     let doc = testing::draw(&sidebar);
     assert!(testing::find(&doc, "Production\no/a").is_some());
     assert!(doc.items.iter().flat_map(|i| [&i.text, &i.tip]).flatten().all(|t| !t.contains("fixture-response-secret")));
@@ -264,20 +271,68 @@ fn envoyer_account_section_and_form_controls_are_admin_route_gated() {
     with_store(|s| s.routes.retain(|r| r.method != "PUT"));
     assert!(!buttons().contains(&SAVE));
     with_store(|s| {
-        s.routes = envoyer_routes();
-        for route in &mut s.routes {
+        s.routes = envoyer_sidebar_routes();
+        for route in s.routes.iter_mut().filter(|r| r.path.starts_with("/settings/envoyer/")) {
             route.access = "manage".into();
         }
     });
     for permission in ["manage", "read"] {
         f.set_permission(permission);
         assert!(testing::find(&testing::draw(&sidebar), "Envoyer accounts").is_none());
+        f.pump(1); // Changing permission reloads Projects.
         assert!(buttons().is_empty());
     }
     f.set_permission("admin");
-    with_store(|s| s.routes.retain(|r| r.method != "GET"));
+    with_store(|s| s.routes.retain(|r| r.method != "GET" || r.path != "/settings/envoyer/accounts"));
     assert!(testing::find(&testing::draw(&sidebar), "Envoyer accounts").is_none());
+    f.pump(1);
     assert!(buttons().is_empty());
     form.destroy();
+    sidebar.destroy();
+}
+
+#[test]
+fn envoyer_accounts_reload_when_the_client_or_device_changes() {
+    use crate::store::with_store;
+    use briareus_core::api::{ApiClient, ServerAddress};
+    use std::sync::Arc;
+
+    let mut f = ScreenFixture::new(envoyer_sidebar_routes());
+    let sidebar = settings::new();
+    f.mount(&sidebar);
+    let switch_rows = |label: &str, repo: &str| {
+        f.state().read_response = Some(format!(
+            r#"{{"projects":[],"accounts":[{{"id":1791403200000,"label":"{label}","repo":"{repo}"}}]}}"#
+        ));
+    };
+    let show = |shown| sidebar.with(|s, cx| s.visible(cx, shown)).unwrap();
+    let row_is_visible = |text| testing::find(&testing::draw(&sidebar), text).is_some();
+
+    switch_rows("Server A", "o/a");
+    show(true);
+    f.pump(2);
+    assert!(row_is_visible("Server A\no/a"));
+
+    show(false);
+    let address = ServerAddress::parse("https://other.example.com").unwrap();
+    let client = Arc::new(ApiClient::new(&address, testing::FIXTURE_TOKEN).unwrap());
+    client.set_transport(f.transport.clone());
+    with_store(|s| s.client = Some(client));
+    switch_rows("Server B", "o/b");
+    show(true);
+    assert!(!row_is_visible("Server A\no/a"));
+    f.pump(2);
+    assert!(row_is_visible("Server B\no/b"));
+    assert!(!row_is_visible("Server A\no/a"));
+
+    show(false);
+    with_store(|s| s.device.id = "another-device".into());
+    switch_rows("Other device", "o/c");
+    show(true);
+    assert!(!row_is_visible("Server B\no/b"));
+    f.pump(2);
+    assert!(row_is_visible("Other device\no/c"));
+    assert!(!row_is_visible("Server B\no/b"));
+    assert_eq!(f.reads(), 6);
     sidebar.destroy();
 }
