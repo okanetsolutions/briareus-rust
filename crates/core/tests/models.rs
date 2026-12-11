@@ -1378,6 +1378,25 @@ fn codex_server_rollup_preserves_absorbed_estimates_and_refresh() {
 }
 
 #[test]
+fn session_stream_distinguishes_numbered_transcript_lines_from_snapshots() {
+    let line = parse(r#"{"seq":42,"kind":"text","text":"Incremental reply"}"#);
+    let Some(SessionEvent::Transcript(event)) = SessionEvent::parse("message", &line) else {
+        panic!("a numbered transcript line");
+    };
+    assert_eq!(event.seq, 42);
+    assert_eq!(event.text(), Some("Incremental reply"));
+    let snapshot = parse(r#"{"id":"s1","status":"idle"}"#);
+    let Some(SessionEvent::Snapshot(session)) = SessionEvent::parse("session", &snapshot) else {
+        panic!("an unnumbered session snapshot");
+    };
+    assert_eq!((session.id(), session.status()), ("s1", "idle"));
+    assert!(SessionEvent::parse("message", &parse(r#"{"kind":"text"}"#)).is_none());
+    assert!(SessionEvent::parse("message", &parse(r#"{"kind":"text","seq":0}"#)).is_none());
+    assert!(SessionEvent::parse("session", &line).is_none());
+    assert!(SessionEvent::parse("session.deleted", &snapshot).is_none());
+}
+
+#[test]
 fn provider_choices_survive_catalog_round_trip() {
     let c = RuntimeCatalog::parse(&parse(RUNTIMES)).unwrap();
     assert_eq!(c.providers.len(), 2);

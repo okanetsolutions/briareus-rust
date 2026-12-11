@@ -4,7 +4,7 @@
 //! Screens name a call from the route table ([`api_route`], [`ROUTES`]); [`ApiClient::call`] validates and encodes its
 //! arguments, sends it through the client's replaceable [`Transport`] and returns the JSON answer or a typed
 //! [`ApiError`]. The default transport is WinHTTP ([`WinHttpTransport`]); tests swap in [`StubTransport`] or any
-//! closure with [`ApiClient::set_transport`]. Event streams ([`ApiClient::stream`]) always go over WinHTTP.
+//! closure with [`ApiClient::set_transport`]. Event streams use the same transport.
 //!
 //! The C reference-counted the client (`api_client_retain`/`release`); share an `Arc<ApiClient>` instead.
 
@@ -307,6 +307,33 @@ pub struct TransportResponse {
 /// The replaceable network. `Err` only when nothing was received, with why when known.
 pub trait Transport: Send + Sync {
     fn round_trip(&self, request: &TransportRequest<'_>) -> Result<TransportResponse, Option<String>>;
+
+    /// The stub transport can supply a finite SSE body; WinHTTP reads incrementally.
+    fn stream(
+        &self,
+        url: &str,
+        token: &str,
+        cancel: &ApiStreamCancel,
+        opened: &mut dyn FnMut(),
+        emit: &mut dyn FnMut(&str, &[u8]),
+    ) -> Result<(), ApiError> {
+        let mut auth = format!("Bearer {token}");
+        let response = self.round_trip(&TransportRequest {
+            method: "GET", url, headers: &[("Authorization", &auth), ("Accept", "text/event-stream"), ("Cache-Control", "no-cache")],
+            body: &[], timeout_ms: 60000, cancel: Some(cancel),
+        });
+        wipe_string(&mut auth);
+        if cancel.is_cancelled() {
+            return Err(ApiError::cancelled());
+        }
+        let response = response.map_err(|why| ApiError::network(why.as_deref().unwrap_or("The server could not be reached.")))?;
+        if !(200..300).contains(&response.status) {
+            return Err(http_refusal(response.status, Json::parse(&response.body).as_ref(), response.retry_after.as_deref()));
+        }
+        opened();
+        SseParser::new().feed(&response.body, emit);
+        Ok(())
+    }
 }
 
 impl<F> Transport for F
@@ -482,7 +509,6 @@ pub struct ApiClient {
     address: ServerAddress,
     token: String,
     transport: RwLock<Arc<dyn Transport>>,
-    session: Option<Arc<WinHttpSession>>,
 }
 
 impl std::fmt::Debug for ApiClient {
@@ -571,8 +597,8 @@ impl ApiClient {
             return Err(ApiError::of(ApiErrorKind::InvalidToken));
         }
         let session = WinHttpSession::open().map(Arc::new);
-        let transport: Arc<dyn Transport> = Arc::new(WinHttpTransport { session: session.clone() });
-        Ok(ApiClient { address: address.clone(), token: token.to_string(), transport: RwLock::new(transport), session })
+        let transport: Arc<dyn Transport> = Arc::new(WinHttpTransport { session });
+        Ok(ApiClient { address: address.clone(), token: token.to_string(), transport: RwLock::new(transport) })
     }
     /// Tests swap the network for a stub.
     pub fn set_transport(&self, transport: Arc<dyn Transport>) {
@@ -775,14 +801,14 @@ impl ApiClient {
         Ok(result)
     }
 
-    /// Reads a GET call's server-sent event stream on the calling thread, handing each event to `emit(event, data)` as
-    /// it completes, until the server ends it (`Ok`), or it fails or is cancelled. Always over WinHTTP, never the test
-    /// transport.
+    /// Reads a GET call's server-sent event stream on the calling thread. Calls `opened` after admission and hands
+    /// each event to `emit(event, data)` until the server ends the stream, it fails, or it is cancelled.
     pub fn stream(
         &self,
         name: &str,
         arguments: &Json,
         cancel: &ApiStreamCancel,
+        opened: &mut dyn FnMut(),
         emit: &mut dyn FnMut(&str, &[u8]),
     ) -> Result<(), ApiError> {
         if cancel.is_cancelled() {
@@ -793,9 +819,8 @@ impl ApiClient {
         let mut path = fill_path(route, &mut rest)?;
         append_query(&rest, &mut path);
         let url = format!("{}{}", self.address.base_url, path);
-        let session = self.session.as_ref().map_or(std::ptr::null_mut(), |s| s.handle());
-        // SAFETY: the session outlives the call (self holds it); winhttp_stream closes every handle it opens.
-        unsafe { winhttp_stream(session, &url, &self.token, cancel, emit) }
+        let transport = self.transport.read().unwrap_or_else(|e| e.into_inner()).clone();
+        transport.stream(&url, &self.token, cancel, opened, emit)
     }
 
     /// The text of a recorded voice note, sent with the content type it was recorded in (audio/mp4 by default).
@@ -927,6 +952,7 @@ pub static ROUTES: &[ApiRoute] = &[
     r_set("review", "POST", "sessions", "review"),
     r_set("qa", "POST", "sessions", "qa"),
     r("session", "GET", "sessions/{sessionId}"),
+    r("session_events", "GET", "sessions/{sessionId}/events"),
     r("rename", "PATCH", "sessions/{sessionId}"),
     r("delete", "DELETE", "sessions/{sessionId}"),
     r("message", "POST", "sessions/{sessionId}/messages"),
@@ -1461,6 +1487,19 @@ impl Transport for WinHttpTransport {
         // SAFETY: the session (when any) is kept alive by self for the call.
         unsafe { winhttp_round_trip(session, r) }
     }
+
+    fn stream(
+        &self,
+        url: &str,
+        token: &str,
+        cancel: &ApiStreamCancel,
+        opened: &mut dyn FnMut(),
+        emit: &mut dyn FnMut(&str, &[u8]),
+    ) -> Result<(), ApiError> {
+        let session = self.session.as_ref().map_or(std::ptr::null_mut(), |s| s.handle());
+        // SAFETY: the session outlives the call; winhttp_stream closes every handle it opens.
+        unsafe { winhttp_stream(session, url, token, cancel, opened, emit) }
+    }
 }
 
 /// # Safety
@@ -1596,6 +1635,7 @@ unsafe fn winhttp_stream(
     url: &str,
     token: &str,
     cancel: &ApiStreamCancel,
+    opened: &mut dyn FnMut(),
     emit: &mut dyn FnMut(&str, &[u8]),
 ) -> Result<(), ApiError> {
     use windows::Win32::Networking::WinHttp::*;
@@ -1672,6 +1712,12 @@ unsafe fn winhttp_stream(
         let payload = if kind.as_deref().is_some_and(|t| crate::strutil::icontains(t, "json")) { Json::parse(&body) } else { None };
         return Err(http_refusal(code as i32, payload.as_ref(), retry.as_deref()));
     }
+    // SAFETY: a live request with its response received.
+    let content_type = unsafe { api_winhttp_header(h.request, WINHTTP_QUERY_CONTENT_TYPE) };
+    if !content_type.as_deref().is_some_and(|t| crate::strutil::icontains(t, "text/event-stream")) {
+        return Err(ApiError::new(ApiErrorKind::NonJson, code as i32, None, -1.0));
+    }
+    opened();
     let mut parser = SseParser::new();
     let mut buffer = vec![0u8; 16384];
     loop {

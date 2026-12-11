@@ -54,6 +54,8 @@ pub struct Store {
     pub transcribes: i32,
     pub connecting: bool,
     pub connection_error: Option<String>,
+    last_online: Option<i64>,
+    offline_since: Option<i64>,
     /// The origin shown in the pairing field.
     pub server: Option<String>,
     /// The main window, told about changes (`WM_APP_STORE_CHANGED`) and woken for completions.
@@ -127,6 +129,37 @@ fn unix_now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
+const OFFLINE_POLL_MS: i32 = 30000;
+
+pub fn offline() -> bool {
+    with_store(|s| s.offline_since.is_some())
+}
+
+pub fn offline_notice() -> Option<String> {
+    let since = with_store(|s| s.offline_since)?;
+    Some(format!("Offline: showing what was saved since {}", crate::theme::format_event_time(since)))
+}
+
+fn connection_result(client: &Arc<ApiClient>, ok: bool, error: Option<&ApiError>) {
+    let changed = with_store(|s| {
+        if !s.has_device || !s.client.as_ref().is_some_and(|current| Arc::ptr_eq(current, client)) {
+            return false;
+        }
+        if ok {
+            s.last_online = Some(unix_now());
+            s.offline_since.take().is_some()
+        } else if s.offline_since.is_none() && error.is_some_and(|e| e.kind == ApiErrorKind::Network) {
+            s.offline_since = Some(s.last_online.unwrap_or_else(unix_now));
+            true
+        } else {
+            false
+        }
+    });
+    if changed {
+        notify();
+    }
+}
+
 /// Forgets the client and everything scoped to it.
 fn drop_client() {
     crate::attach_list::attach_lists_disconnect();
@@ -146,6 +179,8 @@ fn drop_client() {
         s.mail_retry_until = 0;
         s.mail_failures = 0;
         s.has_device = false;
+        s.last_online = None;
+        s.offline_since = None;
         s.device = Device::default();
         s.routes.clear();
         s.transcribes = -1;
@@ -309,6 +344,7 @@ fn pair_done(job: PairJob, result: Result<(Discovery, Vec<Route>), ApiError>) {
                     }
                     adopt(&discovery.device, &routes, discovery.transcribe);
                     save_connection(&discovery.device, &routes, discovery.transcribe);
+                    connection_result(&job.client, true, None);
                     notify();
                 }
                 Err(e) if e.unauthorized() => invalidate_credentials(&e),
@@ -317,8 +353,8 @@ fn pair_done(job: PairJob, result: Result<(Discovery, Vec<Route>), ApiError>) {
                     set_error_from(&e);
                     notify();
                 }
-                // Anything else is a server out of reach: saved screens stay readable and report their own errors.
-                Err(_) => {}
+                // Keep the saved connection when the server is out of reach.
+                Err(e) => connection_result(&job.client, false, Some(&e)),
             }
         }
         return;
@@ -347,7 +383,10 @@ fn pair_done(job: PairJob, result: Result<(Discovery, Vec<Route>), ApiError>) {
     drop_client();
     adopt(&discovery.device, &routes, discovery.transcribe);
     let client = job.client.clone();
-    with_store(|s| s.client = Some(client));
+    with_store(|s| {
+        s.client = Some(client);
+        s.last_online = Some(unix_now());
+    });
     set_error(None);
     notify();
 }
@@ -896,7 +935,14 @@ impl StoreStream {
     /// Reads on the calling worker thread until the server ends it, it fails, or it is cancelled; `emit(event, data)`
     /// must not touch controls.
     pub fn read(&self, emit: &mut dyn FnMut(&str, &[u8])) -> Result<(), ApiError> {
-        self.client.stream(&self.operation, &self.args, &self.cancel, emit)
+        self.read_with_open(&mut || {}, emit)
+    }
+    pub fn read_with_open(&self, opened: &mut dyn FnMut(), emit: &mut dyn FnMut(&str, &[u8])) -> Result<(), ApiError> {
+        self.client.stream(&self.operation, &self.args, &self.cancel, opened, emit)
+    }
+    /// Reports a failed stream to the connection's UI thread.
+    pub fn report_failure(&self, error: &ApiError) {
+        connection_result(&self.client, false, Some(error));
     }
     /// Stops a current or future read; may be called from another thread.
     pub fn cancel(&self) {
@@ -997,6 +1043,9 @@ fn run_arrival(arrival: Arrival) -> bool {
                 return true;
             }
             pending.state.finished.set(true);
+            if let Some(client) = &pending.client {
+                connection_result(client, req.ok, req.error.as_ref());
+            }
             let stale_401 = !req.auth_checked.get()
                 && !req.ok
                 && req.error.as_ref().is_some_and(ApiError::unauthorized)
@@ -1063,6 +1112,9 @@ pub fn dispatch_wait(expected: usize, timeout_ms: u64) -> usize {
 /// The delay before the next poll after `failures` consecutive failures: exponential up to a minute, or the server's
 /// Retry-After.
 pub fn poll_delay_ms(base_ms: i32, failures: i32, retry_after_seconds: f64) -> i32 {
+    if offline() {
+        return OFFLINE_POLL_MS.max(base_ms).max((retry_after_seconds * 1000.0) as i32);
+    }
     if failures <= 0 {
         return base_ms;
     }

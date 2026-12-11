@@ -30,6 +30,7 @@ pub mod review_outcome_card;
 pub mod saved_prompts;
 pub mod screens;
 pub mod session_cache;
+mod session_feed;
 pub mod sftp_session;
 pub mod sidebar_footer_controls;
 pub mod sidebar_kit;
