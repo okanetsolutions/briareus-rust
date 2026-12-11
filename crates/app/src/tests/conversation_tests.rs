@@ -8,7 +8,7 @@ use crate::screens::conversation::tools::{
     ACT_RECOVERY, ACT_RESUME, ACT_TASK_HISTORY,
 };
 use crate::screens::conversation::{
-    self, ACT_MENU_ITEM, ACT_PREVIEW, ACT_REFRESH_OUTCOME, ConversationScreen, MENU_LINK_PR, MENU_PULL, MENU_QA_LOOP, MENU_SESSION_TOOLS,
+    self, ACT_MENU_ITEM, ACT_PREVIEW, ACT_REFRESH_OUTCOME, ConversationScreen, MENU_LINK_PR, MENU_PULL, MENU_SESSION_TOOLS,
 };
 use crate::screens::{HEADER_BUTTONS, HeaderInfo, ScreenRef};
 use crate::store::{self, with_store};
@@ -188,40 +188,6 @@ fn header(screen: &ScreenRef) -> HeaderInfo {
 }
 
 #[test]
-fn qa_loop_posts_the_opposite_state_and_refreshes_the_header() {
-    let mut f = ScreenFixture::new(vec![
-        route("GET", "/sessions/{sessionId}", "read"),
-        route("POST", "/sessions/{sessionId}/qa-loop", "manage"),
-    ]);
-    f.set_permission("manage");
-    let screen = conversation::new(&session(r#"{"id":"s1","status":"idle","qaLoop":null}"#));
-    f.mount(&screen);
-    let toggle = ACT_MENU_ITEM + MENU_QA_LOOP;
-    let button = || header(&screen).buttons.into_iter().find(|b| b.action == toggle).expect("a QA loop control");
-    assert!(button().label.ends_with("Off"));
-    for (writes, on) in [(1, true), (2, false)] {
-        assert!(button().enabled);
-        let old_glyph = button().glyph;
-        let qa_loop = if on { r#"{"running":false}"# } else { "null" };
-        f.state().read_response = Some(format!(r#"{{"session":{{"id":"s1","status":"idle","qaLoop":{qa_loop}}}}}"#));
-        action(&screen, toggle, 0);
-        assert!(!button().enabled);
-        f.pump(2);
-        {
-            let st = f.state();
-            assert_eq!(st.writes, writes);
-            assert_eq!(st.reads, writes);
-            assert_eq!(st.method.as_deref(), Some("POST"));
-            assert_eq!(st.url.as_deref(), Some("https://example.com/api/v1/sessions/s1/qa-loop"));
-            assert_eq!(st.body, Json::parse_str(&format!(r#"{{"on":{on}}}"#)));
-        }
-        assert!(button().label.ends_with(if on { "On" } else { "Off" }));
-        assert_ne!(button().glyph, old_glyph);
-    }
-    screen.destroy();
-}
-
-#[test]
 fn link_pr_posts_references_and_shows_server_validation_errors() {
     let mut f = ScreenFixture::new(vec![
         route("GET", "/sessions/{sessionId}", "read"),
@@ -281,8 +247,7 @@ fn link_pr_posts_references_and_shows_server_validation_errors() {
 }
 
 #[test]
-fn conversation_qa_and_link_pr_controls_require_their_route_and_manage_permission() {
-    let qa_path = "/sessions/{sessionId}/qa-loop";
+fn conversation_link_pr_control_requires_its_route_and_manage_permission() {
     let link_path = "/sessions/{sessionId}/link-pr";
     let mut f = ScreenFixture::new(vec![
         route("GET", "/sessions/{sessionId}/stats", "read"),
@@ -292,7 +257,6 @@ fn conversation_qa_and_link_pr_controls_require_their_route_and_manage_permissio
         route("POST", "/sessions/{sessionId}/cancel", "manage"),
         route("POST", "/sessions/{sessionId}/close", "manage"),
         route("DELETE", "/sessions/{sessionId}", "manage"),
-        route("POST", qa_path, "manage"),
         route("POST", link_path, "manage"),
         route("GET", TASK, "read"),
         route("GET", "/sessions/{id}/preview", "read"),
@@ -303,35 +267,24 @@ fn conversation_qa_and_link_pr_controls_require_their_route_and_manage_permissio
     screen.with_as(|s: &mut ConversationScreen, cx| s.read_preview(cx));
     f.pump(1);
     let shown = |menu| header(&screen).buttons.iter().any(|b| b.action == ACT_MENU_ITEM + menu);
-    assert!(shown(MENU_QA_LOOP));
-    assert!(shown(MENU_LINK_PR));
-    assert_eq!(header(&screen).buttons.len(), HEADER_BUTTONS - 1, "there is still room to detach");
-    assert!(!header(&screen).buttons.iter().any(|b| b.action == ACT_PREVIEW));
-    assert!(!shown(MENU_SESSION_TOOLS));
-    assert!(offered(&screen, ACT_TASK_HISTORY));
-
-    with_store(|s| s.routes.retain(|r| r.path != qa_path));
-    assert!(!shown(MENU_QA_LOOP));
     assert!(shown(MENU_LINK_PR));
     assert!(shown(MENU_SESSION_TOOLS));
-    assert_eq!(header(&screen).buttons.len(), HEADER_BUTTONS - 1);
+    assert_eq!(header(&screen).buttons.len(), HEADER_BUTTONS - 1, "there is still room to detach");
     assert!(!header(&screen).buttons.iter().any(|b| b.action == ACT_PREVIEW));
+    assert!(offered(&screen, ACT_TASK_HISTORY));
 
     with_store(|s| s.routes.retain(|r| r.path != link_path));
+    assert!(!shown(MENU_LINK_PR));
     assert!(shown(MENU_SESSION_TOOLS));
     let info = header(&screen);
     let preview = info.buttons.last().expect("Preview follows the other controls");
     assert_eq!(preview.action, ACT_PREVIEW);
     assert_eq!(preview.tip.as_deref(), Some("https://preview.example/page"));
     assert!(info.buttons.len() < HEADER_BUTTONS);
-    with_store(|s| s.routes.push(route("POST", qa_path, "manage")));
-    assert!(shown(MENU_QA_LOOP));
-    assert!(!shown(MENU_LINK_PR));
 
     // Check the permission gate independently of the catalog's access labels.
-    with_store(|s| s.routes = vec![route("POST", qa_path, "read"), route("POST", link_path, "read")]);
+    with_store(|s| s.routes = vec![route("POST", link_path, "read")]);
     f.set_permission("read");
-    assert!(!shown(MENU_QA_LOOP));
     assert!(!shown(MENU_LINK_PR));
     screen.destroy();
 }

@@ -109,9 +109,8 @@ pub fn sidebar_top(doc: &mut Doc, selected: Option<&str>) {
     doc.space(px(10));
     let (y, h, gap) = (doc.y, px(STRIP_H), px(STRIP_GAP));
     let mail = mail_inbox_offered() || mail_settings_offered();
-    let slack = screens::slack_inbox::offered();
     let findings = screens::findings::offered();
-    let icons = STRIP_ICONS + i32::from(mail) + i32::from(slack) + i32::from(findings);
+    let icons = STRIP_ICONS + i32::from(mail) + i32::from(findings);
     // Squares as tall as the strip, narrowing (down to ICON_MIN_W) before ＋ New session gets too narrow for its label.
     let iw = ((w - px(NEW_MIN_W) - gap * icons) / icons).clamp(px(ICON_MIN_W), h);
     let icons_w = iw * icons + gap * (icons - 1);
@@ -137,10 +136,6 @@ pub fn sidebar_top(doc: &mut Doc, selected: Option<&str>) {
     if mail {
         let on = is("mail") || is("mail-settings") || selected.is_some_and(|s| s.starts_with("mail-settings:"));
         strip_button(doc, &at(x), button("", false, 0, on, StripMark::Mail), ACT_MAIL, Some("Mail"));
-        x += iw + gap;
-    }
-    if slack {
-        strip_button(doc, &at(x), button("💬", false, 0, is("slack"), StripMark::None), ACT_SLACK, Some("Slack"));
         x += iw + gap;
     }
     strip_button(doc, &at(x), button("\u{25C9}", false, status_count(), is("status"), StripMark::None), ACT_STATUS, Some("Status"));
@@ -410,11 +405,6 @@ pub fn sidebar_common_action(pane: Option<&Pane>, action: i32) -> bool {
                 app::show_detail(screens::mail_inbox::new());
             } else if mail_settings_offered() {
                 app::show_detail(screens::mail::mail_settings_screen_new());
-            }
-        }
-        ACT_SLACK => {
-            if screens::slack_inbox::offered() {
-                app::show_detail(screens::slack_inbox::new());
             }
         }
         ACT_STATUS => app::show_detail(screens::status::new()),

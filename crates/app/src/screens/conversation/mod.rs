@@ -83,7 +83,6 @@ pub const MENU_BROWSER: i32 = 9;
 pub const MENU_WEBHOOK: i32 = 10;
 pub const MENU_MAIL_WAKE: i32 = 11;
 pub const MENU_RESOURCES: i32 = 12;
-pub const MENU_QA_LOOP: i32 = 13;
 pub const MENU_LINK_PR: i32 = 14;
 pub const MENU_SESSION_TOOLS: i32 = 15;
 

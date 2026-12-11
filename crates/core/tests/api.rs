@@ -408,7 +408,6 @@ const ROUTE_TABLE: &[Expected] = &[
     x("serve", "POST", "sessions/{sessionId}/serve"),
     x("compact", "POST", "sessions/{sessionId}/compact"),
     x("clear", "POST", "sessions/{sessionId}/clear"),
-    x("qa_loop", "POST", "sessions/{sessionId}/qa-loop"),
     x("link_pr", "POST", "sessions/{sessionId}/link-pr"),
     x("browser", "GET", "sessions/{sessionId}/browser"),
     x("browser_on", "POST", "sessions/{sessionId}/browser"),
@@ -2335,10 +2334,4 @@ fn final_catalog_shapes() {
     let p = j.get("components").get("schemas").get("McpServer").get("properties");
     assert!(!p.get("signInNeedsPaste").is_null());
     assert!(!p.get("headerNames").is_null());
-    let p = response_schema(&j, "/slack/workspaces/{id}/conversations/{channel}/messages", "get", "200").get("properties");
-    for k in ["messages", "nextCursor", "hasMore"] {
-        assert!(!p.get(k).is_null(), "{k}");
-    }
-    let events = j.get("paths").get("/slack/workspaces/{id}/events").get("get").get("responses").get("200").get("content");
-    assert!(!events.get("text/event-stream").is_null());
 }

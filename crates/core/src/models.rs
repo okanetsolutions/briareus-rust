@@ -328,9 +328,6 @@ impl Session {
     pub fn live_input(&self) -> bool {
         self.raw.get("liveInput").bool_is(true)
     }
-    pub fn qa_loop_on(&self) -> bool {
-        self.raw.get("qaLoop").is_object()
-    }
     pub fn queued(&self) -> &Json {
         self.raw.get("queued")
     }

@@ -670,16 +670,6 @@ impl ApiClient {
         Ok(response)
     }
 
-    /// Gets a Slack attachment from the paired core using the device token.
-    pub fn slack_file(&self, mut args: Json, cancel: &ApiStreamCancel) -> Result<Vec<u8>, ApiError> {
-        let route = api_route("slack_file").expect("Slack file route");
-        let path = fill_path(route, &mut args)?;
-        let url = format!("{}{}", self.address.base_url, path);
-        self.send_bytes(TransportRequest {
-            method: "GET", url: &url, headers: &[("Accept", "application/json")], body: &[], response_limit: MAX_RESPONSE_BYTES, timeout_ms: 0, cancel: Some(cancel),
-        }).map(|r| r.body)
-    }
-
     /// Downloads the repository archive at the ref used by its tree or pull request diff.
     pub fn repo_archive(&self, arguments: &Json, cancel: &ApiStreamCancel) -> Result<Vec<u8>, ApiError> {
         let route = api_route("repo_archive").expect("registered archive route");
@@ -734,17 +724,6 @@ impl ApiClient {
     pub fn catalog(&self) -> Result<Vec<Route>, ApiError> {
         let j = self.request("openapi.json", "GET", None, 0)?;
         routes_parse(&j).ok_or_else(|| ApiError::of(ApiErrorKind::NonJson))
-    }
-
-    /// Downloads a WhatsApp attachment as bytes with the same authorization and error handling as JSON calls.
-    pub fn whatsapp_media(&self, mut args: Json) -> Result<Vec<u8>, ApiError> {
-        let route = api_route("whatsapp_media").expect("the WhatsApp media route");
-        let path = fill_path(route, &mut args)?;
-        let url = format!("{}{}", self.address.base_url, path);
-        let response = self.send_bytes(TransportRequest {
-            method: route.method, url: &url, headers: &[("Accept", "*/*")], body: &[], response_limit: MAX_RESPONSE_BYTES, timeout_ms: 0, cancel: None,
-        })?;
-        Ok(response.body)
     }
 
     /// Reads a screenshot or QA recording from the paired server using the device token.
@@ -1034,7 +1013,6 @@ pub static ROUTES: &[ApiRoute] = &[
     r("serve", "POST", "sessions/{sessionId}/serve"),
     r("compact", "POST", "sessions/{sessionId}/compact"),
     r("clear", "POST", "sessions/{sessionId}/clear"),
-    r("qa_loop", "POST", "sessions/{sessionId}/qa-loop"),
     r("link_pr", "POST", "sessions/{sessionId}/link-pr"),
     // The session's shared browser: its state, switched on and off, acted in, and watched (ApiClient::stream).
     r("browser", "GET", "sessions/{sessionId}/browser"),
@@ -1110,17 +1088,6 @@ pub static ROUTES: &[ApiRoute] = &[
     // Slack
     r("slack_requests", "GET", "slack/requests"),
     r("slack_decide", "POST", "slack/requests/{id}/decision"),
-    r("slack_workspaces", "GET", "slack/workspaces"),
-    r("slack_conversations", "GET", "slack/workspaces/{id}/conversations"),
-    r("slack_conversation", "GET", "slack/workspaces/{id}/conversations/{channel}"),
-    r("slack_messages", "GET", "slack/workspaces/{id}/conversations/{channel}/messages"),
-    r("slack_send", "POST", "slack/workspaces/{id}/conversations/{channel}/messages"),
-    r("slack_thread", "GET", "slack/workspaces/{id}/conversations/{channel}/threads/{ts}"),
-    r("slack_people", "GET", "slack/workspaces/{id}/people"),
-    r("slack_open_dm", "POST", "slack/workspaces/{id}/direct-messages"),
-    r("slack_file", "GET", "slack/workspaces/{id}/files/{file}"),
-    r("slack_read", "POST", "slack/workspaces/{id}/conversations/{channel}/read"),
-    r("slack_events", "GET", "slack/workspaces/{id}/events"),
     r(crate::slack::WORKSPACES, "GET", "settings/slack/workspaces"),
     r(crate::slack::CREATE_WORKSPACE, "POST", "settings/slack/workspaces"),
     r(crate::slack::UPDATE_WORKSPACE, "PUT", "settings/slack/workspaces/{id}"),
@@ -1184,11 +1151,6 @@ pub static ROUTES: &[ApiRoute] = &[
     r("whatsapp_start", "POST", "whatsapp/accounts/{id}/start"),
     r("whatsapp_qr", "GET", "whatsapp/accounts/{id}/qr"),
     r("whatsapp_logout", "POST", "whatsapp/accounts/{id}/logout"),
-    r("whatsapp_conversations", "GET", "whatsapp/accounts/{id}/conversations"),
-    r("whatsapp_messages", "GET", "whatsapp/accounts/{id}/conversations/{chat}/messages"),
-    r("whatsapp_send", "POST", "whatsapp/accounts/{id}/conversations/{chat}/messages"),
-    r("whatsapp_read", "POST", "whatsapp/accounts/{id}/conversations/{chat}/read"),
-    r("whatsapp_media", "GET", "whatsapp/accounts/{id}/conversations/{chat}/messages/{message}/media"),
     // Server administration.
     r("settings_users", "GET", "users"),
     r("settings_shares", "GET", "settings/shares"),

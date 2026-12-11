@@ -495,19 +495,6 @@ fn session_live_input_and_queue() {
 }
 
 #[test]
-fn session_qa_loop_is_on_for_an_armed_loop() {
-    let cases = [
-        (r#"{"id":"s","status":"idle","qaLoop":{"running":false}}"#, true),
-        (r#"{"id":"s","status":"idle","qaLoop":{"running":true}}"#, true),
-        (r#"{"id":"s","status":"idle","qaLoop":null}"#, false),
-        (r#"{"id":"s","status":"idle"}"#, false),
-    ];
-    for (text, expected) in cases {
-        assert_eq!(session_of(text).qa_loop_on(), expected, "{text}");
-    }
-}
-
-#[test]
 fn session_pull_number_ignores_what_is_not_a_pull_request() {
     let cases = [
         (r#"{"id":"s","status":"idle","prStatus":{"number":-3}}"#, 0),
