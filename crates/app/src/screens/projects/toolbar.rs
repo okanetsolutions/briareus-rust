@@ -124,7 +124,11 @@ pub fn sidebar_top(doc: &mut Doc, selected: Option<&str>) {
         mark,
     };
     let nr = RECT { left: 0, top: y, right: w - icons_w - gap, bottom: y + h };
-    strip_button(doc, &nr, button("\u{FF0B} New session", true, 0, false, StripMark::None), ACT_NEW, None);
+    // Too narrow for its label (a slim sidebar with every icon on show), the pill shows ＋ alone, not "＋…".
+    let label = "\u{FF0B} New session";
+    let fits = text_width(label, FontId::BodySemibold) + px(16) <= nr.right - nr.left;
+    let (text, tip) = if fits { (label, None) } else { ("\u{FF0B}", Some("New session")) };
+    strip_button(doc, &nr, button(text, true, 0, false, StripMark::None), ACT_NEW, tip);
     let mut x = w - icons_w;
     let at = |x: i32| RECT { left: x, top: y, right: x + iw, bottom: y + h };
     let whatsapp = is("whatsapp") || is("whatsapp-inbox");
