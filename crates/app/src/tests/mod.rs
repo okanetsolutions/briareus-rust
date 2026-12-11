@@ -55,6 +55,7 @@ mod secret_cleanup_tests;
 mod security_tests;
 mod server_admin_tests;
 mod server_resources_tests;
+mod session_feed_tests;
 mod settings_tests;
 mod sftp_picker_tests;
 mod sftp_session_tests;

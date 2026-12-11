@@ -2697,6 +2697,14 @@ pub fn pane_activate_all(active: bool) {
         }
     }
 }
+
+pub fn pane_connection_changed(offline: bool) {
+    for pane in all_panes() {
+        if on_screen(pane.hwnd()) && let Some(screen) = pane.top() {
+            tell(&screen, move |s, cx| s.connection_changed(cx, offline));
+        }
+    }
+}
 /// Handles find shortcuts before TranslateMessage, including in detached windows and composers; true when handled.
 pub fn pane_find_message(message: &MSG) -> bool {
     if message.message != WM_KEYDOWN || key_down(VK_MENU.0) {

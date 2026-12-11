@@ -181,6 +181,12 @@ pub trait Screen: AsAny {
     }
     /// F5 or the refresh button: read everything again.
     fn refresh(&mut self, cx: &Cx) {}
+    /// The paired server became unreachable or answered again.
+    fn connection_changed(&mut self, cx: &Cx, offline: bool) {
+        if !offline {
+            self.refresh(cx);
+        }
+    }
     fn scrolled(&mut self, cx: &Cx, at_bottom: bool) {}
     /// The application came to the foreground or left it.
     fn activated(&mut self, cx: &Cx, active: bool) {}
