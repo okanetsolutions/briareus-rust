@@ -583,6 +583,13 @@ impl ApiStreamCancel {
     }
 }
 
+fn response_is_json(response: &TransportResponse) -> bool {
+    response.content_type.as_deref().is_some_and(|t| {
+        let folded = t.to_ascii_lowercase();
+        crate::strutil::trim(folded.split(';').next().unwrap_or("")) == "application/json"
+    })
+}
+
 impl ApiClient {
     /// Fails with `InvalidToken` unless the token has the token shape. The transport starts as WinHTTP.
     pub fn new(address: &ServerAddress, token: &str) -> Result<ApiClient, ApiError> {
@@ -610,6 +617,23 @@ impl ApiClient {
         timeout_ms: i32,
         cancel: Option<&ApiStreamCancel>,
     ) -> Result<Json, ApiError> {
+        let response = self.send_bytes(method, url, content_type, body, timeout_ms, cancel)?;
+        let invalid = || ApiError::new(ApiErrorKind::NonJson, response.status, None, -1.0);
+        if !response_is_json(&response) {
+            return Err(invalid());
+        }
+        Json::parse(&response.body).ok_or_else(invalid)
+    }
+
+    fn send_bytes(
+        &self,
+        method: &str,
+        url: &str,
+        content_type: Option<&str>,
+        body: &[u8],
+        timeout_ms: i32,
+        cancel: Option<&ApiStreamCancel>,
+    ) -> Result<TransportResponse, ApiError> {
         if cancel.is_some_and(ApiStreamCancel::is_cancelled) {
             return Err(ApiError::cancelled());
         }
@@ -642,18 +666,19 @@ impl ApiClient {
         if (300..400).contains(&status) {
             return Err(ApiError::new(ApiErrorKind::Redirected, status, None, -1.0));
         }
-        let json = response.content_type.as_deref().is_some_and(|t| {
-            let folded = t.to_ascii_lowercase();
-            crate::strutil::trim(folded.split(';').next().unwrap_or("")) == "application/json"
-        });
         if !(200..300).contains(&status) {
-            let payload = if json { Json::parse(&response.body) } else { None };
+            let payload = if response_is_json(&response) { Json::parse(&response.body) } else { None };
             return Err(http_refusal(status, payload.as_ref(), response.retry_after.as_deref()));
         }
-        if !json {
-            return Err(ApiError::new(ApiErrorKind::NonJson, status, None, -1.0));
-        }
-        Json::parse(&response.body).ok_or_else(|| ApiError::new(ApiErrorKind::NonJson, status, None, -1.0))
+        Ok(response)
+    }
+
+    /// Gets a Slack attachment from the paired core using the device token.
+    pub fn slack_file(&self, mut args: Json, cancel: &ApiStreamCancel) -> Result<Vec<u8>, ApiError> {
+        let route = api_route("slack_file").expect("Slack file route");
+        let path = fill_path(route, &mut args)?;
+        let url = format!("{}{}", self.address.base_url, path);
+        self.send_bytes("GET", &url, None, &[], 0, Some(cancel)).map(|r| r.body)
     }
 
     fn request(&self, path: &str, method: &str, body: Option<&Json>, timeout_ms: i32) -> Result<Json, ApiError> {
@@ -712,6 +737,8 @@ impl ApiClient {
         let mut result = self.call_route(name, route, &mut rest, timeout_ms);
         if scrub {
             ssh_secrets_scrub(&mut rest);
+        } else if matches!(name, crate::slack::CREATE_WORKSPACE | crate::slack::UPDATE_WORKSPACE) {
+            crate::slack::scrub_workspace_secrets(&mut rest);
         }
         if matches!(name, "set_me_github" | "set_me_home_assistant") && let Some(Json::String(token)) = rest.get_mut("token") {
             // A refusal can come from an upstream service. Keep the submitted token out of its displayed diagnostics.
@@ -1004,6 +1031,24 @@ pub static ROUTES: &[ApiRoute] = &[
     r("delete_mcp_server", "DELETE", "settings/mcp/servers/{id}"),
     r("connect_mcp_server", "POST", "settings/mcp/servers/{id}/connect"),
     r("finish_mcp_sign_in", "POST", "settings/mcp/servers/{id}/finish-sign-in"),
+    // Slack
+    r("slack_requests", "GET", "slack/requests"),
+    r("slack_decide", "POST", "slack/requests/{id}/decision"),
+    r("slack_workspaces", "GET", "slack/workspaces"),
+    r("slack_conversations", "GET", "slack/workspaces/{id}/conversations"),
+    r("slack_conversation", "GET", "slack/workspaces/{id}/conversations/{channel}"),
+    r("slack_messages", "GET", "slack/workspaces/{id}/conversations/{channel}/messages"),
+    r("slack_send", "POST", "slack/workspaces/{id}/conversations/{channel}/messages"),
+    r("slack_thread", "GET", "slack/workspaces/{id}/conversations/{channel}/threads/{ts}"),
+    r("slack_people", "GET", "slack/workspaces/{id}/people"),
+    r("slack_open_dm", "POST", "slack/workspaces/{id}/direct-messages"),
+    r("slack_file", "GET", "slack/workspaces/{id}/files/{file}"),
+    r("slack_read", "POST", "slack/workspaces/{id}/conversations/{channel}/read"),
+    r("slack_events", "GET", "slack/workspaces/{id}/events"),
+    r(crate::slack::WORKSPACES, "GET", "settings/slack/workspaces"),
+    r(crate::slack::CREATE_WORKSPACE, "POST", "settings/slack/workspaces"),
+    r(crate::slack::UPDATE_WORKSPACE, "PUT", "settings/slack/workspaces/{id}"),
+    r(crate::slack::DELETE_WORKSPACE, "DELETE", "settings/slack/workspaces/{id}"),
     r("mail_messages", "GET", "mail/messages"),
     r("mail_message", "GET", "mail/accounts/{account}/messages/{id}"),
     r("reply_mail_message", "POST", "mail/accounts/{account}/messages/{id}/reply"),

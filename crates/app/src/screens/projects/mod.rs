@@ -28,7 +28,7 @@ use crate::pane::Pane;
 use crate::session_cache;
 use crate::session_feed::SessionFeed;
 use crate::sidebar_footer_controls::FooterRects;
-use crate::ssh_approvals;
+use crate::{slack_approvals, ssh_approvals};
 use crate::store::{self, Request, Slot};
 use crate::theme::{DT_END_ELLIPSIS, DT_SINGLELINE, DT_WORDBREAK, FontId, px, theme};
 use briareus_core::json::Json;
@@ -86,7 +86,7 @@ pub fn recount(sidebar: Option<&Pane>) {
     }
 }
 
-/// The SSH approvals or the saved conversations changed: the sidebar's Findings and Status counts are taken again
+/// The approvals or the saved conversations changed: the sidebar's Findings and Status counts are taken again
 /// (C `projects_recount_findings`).
 pub fn recount_findings() {
     recount(app::sidebar_pane().as_ref());
@@ -102,7 +102,7 @@ impl ProjectsScreen {
             self.counts[i] = sessions.len() as i32;
             self.busy[i] = sessions.iter().any(|s| s.is_active());
         }
-        set_waiting(ssh_approvals::badge());
+        set_waiting(ssh_approvals::badge() + slack_approvals::badge());
         set_status_count(session_cache::status_waiting(&self.projects));
     }
 
