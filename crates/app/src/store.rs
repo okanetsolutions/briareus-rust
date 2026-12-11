@@ -787,9 +787,6 @@ fn perform(mut req: Request, work: Work, client: &ApiClient) -> Request {
             client.preview_file(&req.operation, std::mem::take(&mut req.args)).map(|bytes| req.bytes = Some(bytes))
         }
         Work::Archive(cancel) => client.repo_archive(&req.args, &cancel).map(|bytes| req.bytes = Some(bytes)),
-        Work::Call if req.operation == "whatsapp_media" => {
-            client.whatsapp_media(std::mem::take(&mut req.args)).map(|bytes| req.bytes = Some(bytes))
-        }
         Work::Call => {
             let result = client.call(&req.operation, &req.args, req.timeout_ms);
             // The body may hold a password, which no completion reads back.
