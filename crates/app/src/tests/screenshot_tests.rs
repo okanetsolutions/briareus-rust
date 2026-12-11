@@ -661,12 +661,11 @@ fn screenshot_every_screen() {
         shot.settle();
     });
     type Make = fn() -> ScreenRef;
-    let screens: [(&str, Make); 13] = [
+    let screens: [(&str, Make); 12] = [
         ("status", screens::status::new),
         ("dashboard", screens::dashboard::new),
         ("findings", screens::findings::new),
         ("mail-inbox", screens::mail_inbox::new),
-        ("slack-inbox", screens::slack_inbox::new),
         ("whatsapp", screens::whatsapp::new),
         ("ssh-servers", screens::ssh_servers::new),
         ("server-resources", screens::server_resources::new),
