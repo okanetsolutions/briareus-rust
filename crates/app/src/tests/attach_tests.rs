@@ -505,6 +505,45 @@ fn uncertain_session_start_keeps_the_draft_until_the_project_conversations_are_r
     screen.destroy();
 }
 
+#[test]
+fn uncertain_start_allows_a_different_project_when_sessions_cannot_be_read() {
+    for can_check in [false, true] {
+        let mut routes = vec![route("POST", "/sessions", "manage")];
+        if can_check {
+            routes.push(route("GET", "/sessions", "read"));
+        }
+        let mut f = ScreenFixture::new(routes);
+        f.set_permission("manage");
+        let projects = [project("o/first"), project("o/next")];
+        let screen = new_session::new(Some(&projects[0]), &projects);
+        f.mount(&screen);
+        screen.with(|s, cx| s.visible(cx, true));
+        f.state().write_status = 503;
+        screen.with_as(|s: &mut NewSessionScreen, cx| {
+            s.set_composer_text(cx, "Keep this prompt");
+            s.start(cx);
+        }).unwrap();
+        f.pump(1);
+        screen.with_as(|s: &mut NewSessionScreen, _| {
+            assert!(s.uncertain);
+            assert!(!s.can_start());
+        }).unwrap();
+
+        let fresh = new_session::new(Some(&projects[1]), &projects);
+        fresh.with(|fresh, _| screen.with(|s, cx| s.adopt(cx, fresh)).unwrap()).unwrap();
+        fresh.destroy();
+        screen.with_as(|s: &mut NewSessionScreen, _| {
+            let expected = if can_check { "o/first" } else { "o/next" };
+            assert_eq!(s.project().unwrap().repo, expected);
+            assert_eq!(s.composer_text(), "Keep this prompt");
+            assert_eq!(s.can_start(), !can_check);
+        }).unwrap();
+        assert_eq!(f.reads(), 0);
+        assert_eq!(f.writes(), 1);
+        screen.destroy();
+    }
+}
+
 // MARK: - app_attach_read_probe_tests.c
 
 #[test]

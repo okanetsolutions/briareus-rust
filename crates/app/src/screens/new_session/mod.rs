@@ -573,7 +573,7 @@ impl Screen for NewSessionScreen {
     fn adopt(&mut self, cx: &Cx, fresh: &mut dyn Screen) {
         let Some(fresh) = fresh.as_any_mut().downcast_mut::<NewSessionScreen>() else { return };
         let Some(asked) = fresh.asked.clone() else { return };
-        if self.busy || self.uncertain {
+        if self.busy || (self.uncertain && store::supports("sessions")) {
             return;
         }
         self.asked = Some(asked.clone());
@@ -590,6 +590,7 @@ impl Screen for NewSessionScreen {
         };
         self.chosen = i;
         self.error = None;
+        self.uncertain = false;
         self.load_choices(cx);
         cx.relayout();
         if let Some(p) = cx.pane() {

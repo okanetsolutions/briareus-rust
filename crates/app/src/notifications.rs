@@ -3,6 +3,12 @@
 use briareus_core::models::Session;
 use briareus_core::session_overview::{SessionState, session_state};
 
+const APP_ID: &str = "Okanet.Briareus";
+
+fn identity_registration() -> (String, &'static str, &'static str) {
+    (format!(r"Software\Classes\AppUserModelId\{APP_ID}"), "DisplayName", "Briareus")
+}
+
 fn transition(previous: Option<&Session>, next: &Session) -> Option<&'static str> {
     let previous = previous?;
     let before = session_state(previous);
@@ -35,12 +41,13 @@ pub(crate) use platform::*;
 
 #[cfg(not(test))]
 mod platform {
-    use super::{payload, transition};
+    use super::{APP_ID, identity_registration, payload, transition};
     use crate::{app, store};
     use briareus_core::api::ApiClient;
     use briareus_core::credentials::settings_read_session_pins;
     use briareus_core::json::Json;
     use briareus_core::models::{Session, sessions_parse};
+    use briareus_core::strutil::utf8_to_wide;
     use std::cell::RefCell;
     use std::collections::HashMap;
     use std::sync::Arc;
@@ -48,13 +55,14 @@ mod platform {
     use windows::Foundation::TypedEventHandler;
     use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
     use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::System::Diagnostics::Debug::OutputDebugStringW;
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RegSetKeyValueW};
     use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
     use windows::Win32::UI::WindowsAndMessaging::{
         IsIconic, KillTimer, PostMessageW, SW_RESTORE, SetTimer, ShowWindow, WM_APP,
     };
     use windows::core::{HSTRING, PCWSTR};
 
-    const APP_ID: &str = "Okanet.Briareus";
     const POLL_MS: u32 = 7000;
     pub const TIMER: usize = 0x544F;
     pub const WM_OPEN: u32 = WM_APP + 6;
@@ -73,8 +81,23 @@ mod platform {
         static MONITOR: RefCell<Monitor> = RefCell::new(Monitor::default());
     }
 
+    fn register_identity() {
+        let (path, name, value) = identity_registration();
+        let path = utf8_to_wide(&path);
+        let name = utf8_to_wide(name);
+        let value = utf8_to_wide(value);
+        // SAFETY: terminated UTF-16 strings and a byte count that includes the value's terminator.
+        unsafe {
+            let _ = RegSetKeyValueW(
+                HKEY_CURRENT_USER, PCWSTR(path.as_ptr()), PCWSTR(name.as_ptr()), REG_SZ.0,
+                Some(value.as_ptr().cast()), size_of_val(value.as_slice()) as u32,
+            );
+        }
+    }
+
     pub fn identify() {
-        let id = briareus_core::strutil::utf8_to_wide(APP_ID);
+        register_identity();
+        let id = utf8_to_wide(APP_ID);
         // SAFETY: a terminated AppUserModelID, set before creating the main window.
         let _ = unsafe { SetCurrentProcessExplicitAppUserModelID(PCWSTR(id.as_ptr())) };
     }
@@ -163,7 +186,11 @@ mod platform {
                 Ok(toast) => MONITOR.with_borrow_mut(|m| {
                     m.toasts.insert(session.id().to_owned(), (click, toast));
                 }),
-                Err(error) => crate::trace!("Could not show Windows notification: {error}"),
+                Err(error) => {
+                    let message = utf8_to_wide(&format!("Briareus warning: Could not show Windows notification: {error}\n"));
+                    // SAFETY: sends a terminated string to the Windows debug output.
+                    unsafe { OutputDebugStringW(PCWSTR(message.as_ptr())) };
+                }
             }
         }
     }
@@ -225,6 +252,13 @@ mod tests {
         value.set_str("endedAt", ended);
         value.set_bool("awaitingAnswer", awaiting);
         Session::parse(&value).unwrap()
+    }
+
+    #[test]
+    fn notification_identity_registers_the_branded_display_name() {
+        let (path, name, value) = identity_registration();
+        assert_eq!(path, r"Software\Classes\AppUserModelId\Okanet.Briareus");
+        assert_eq!((name, value), ("DisplayName", "Briareus"));
     }
 
     #[test]
