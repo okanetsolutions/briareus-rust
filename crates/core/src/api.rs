@@ -617,7 +617,11 @@ impl ApiClient {
         timeout_ms: i32,
         cancel: Option<&ApiStreamCancel>,
     ) -> Result<Json, ApiError> {
-        let response = self.send_bytes(method, url, content_type, body, timeout_ms, cancel)?;
+        let mut headers = vec![("Accept", "application/json")];
+        if let Some(t) = content_type {
+            headers.push(("Content-Type", t));
+        }
+        let response = self.send_bytes(TransportRequest { method, url, headers: &headers, body, timeout_ms, cancel })?;
         let invalid = || ApiError::new(ApiErrorKind::NonJson, response.status, None, -1.0);
         if !response_is_json(&response) {
             return Err(invalid());
@@ -625,32 +629,20 @@ impl ApiClient {
         Json::parse(&response.body).ok_or_else(invalid)
     }
 
-    fn send_bytes(
-        &self,
-        method: &str,
-        url: &str,
-        content_type: Option<&str>,
-        body: &[u8],
-        timeout_ms: i32,
-        cancel: Option<&ApiStreamCancel>,
-    ) -> Result<TransportResponse, ApiError> {
+    fn send_bytes(&self, request: TransportRequest<'_>) -> Result<TransportResponse, ApiError> {
+        let cancel = request.cancel;
         if cancel.is_some_and(ApiStreamCancel::is_cancelled) {
             return Err(ApiError::cancelled());
         }
         let mut auth = format!("Bearer {}", self.token);
-        let mut headers: Vec<(&str, &str)> = vec![("Authorization", &auth), ("Accept", "application/json")];
-        if let Some(t) = content_type {
-            headers.push(("Content-Type", t));
-        }
+        let mut headers: Vec<(&str, &str)> = vec![("Authorization", &auth)];
+        headers.extend_from_slice(request.headers);
         let transport = self.transport.read().unwrap_or_else(|e| e.into_inner()).clone();
         // No automatic application-level retries, including for POST reads: the screen owns read backoff.
         let request = TransportRequest {
-            method,
-            url,
             headers: &headers,
-            body,
-            timeout_ms: if timeout_ms != 0 { timeout_ms } else { REQUEST_TIMEOUT_MS },
-            cancel,
+            timeout_ms: if request.timeout_ms != 0 { request.timeout_ms } else { REQUEST_TIMEOUT_MS },
+            ..request
         };
         let received = transport.round_trip(&request);
         drop(headers);
@@ -678,7 +670,9 @@ impl ApiClient {
         let route = api_route("slack_file").expect("Slack file route");
         let path = fill_path(route, &mut args)?;
         let url = format!("{}{}", self.address.base_url, path);
-        self.send_bytes("GET", &url, None, &[], 0, Some(cancel)).map(|r| r.body)
+        self.send_bytes(TransportRequest {
+            method: "GET", url: &url, headers: &[("Accept", "application/json")], body: &[], timeout_ms: 0, cancel: Some(cancel),
+        }).map(|r| r.body)
     }
 
     fn request(&self, path: &str, method: &str, body: Option<&Json>, timeout_ms: i32) -> Result<Json, ApiError> {
@@ -708,6 +702,17 @@ impl ApiClient {
     pub fn catalog(&self) -> Result<Vec<Route>, ApiError> {
         let j = self.request("openapi.json", "GET", None, 0)?;
         routes_parse(&j).ok_or_else(|| ApiError::of(ApiErrorKind::NonJson))
+    }
+
+    /// Downloads a WhatsApp attachment as bytes with the same authorization and error handling as JSON calls.
+    pub fn whatsapp_media(&self, mut args: Json) -> Result<Vec<u8>, ApiError> {
+        let route = api_route("whatsapp_media").expect("the WhatsApp media route");
+        let path = fill_path(route, &mut args)?;
+        let url = format!("{}{}", self.address.base_url, path);
+        let response = self.send_bytes(TransportRequest {
+            method: route.method, url: &url, headers: &[("Accept", "*/*")], body: &[], timeout_ms: 0, cancel: None,
+        })?;
+        Ok(response.body)
     }
 
     /// One call by name, on its route. `timeout_ms` is for a call that answers only once its work is done; 0 leaves the
@@ -1083,6 +1088,17 @@ pub static ROUTES: &[ApiRoute] = &[
     r("memory_policy", "POST", "memories/{id}/policy"),
     r("merge_memories", "POST", "memories/merge"),
     r("memories_health", "GET", "memories/health"),
+    // WhatsApp
+    r("whatsapp_accounts", "GET", "whatsapp/accounts"),
+    r("whatsapp_account", "GET", "whatsapp/accounts/{id}"),
+    r("whatsapp_start", "POST", "whatsapp/accounts/{id}/start"),
+    r("whatsapp_qr", "GET", "whatsapp/accounts/{id}/qr"),
+    r("whatsapp_logout", "POST", "whatsapp/accounts/{id}/logout"),
+    r("whatsapp_conversations", "GET", "whatsapp/accounts/{id}/conversations"),
+    r("whatsapp_messages", "GET", "whatsapp/accounts/{id}/conversations/{chat}/messages"),
+    r("whatsapp_send", "POST", "whatsapp/accounts/{id}/conversations/{chat}/messages"),
+    r("whatsapp_read", "POST", "whatsapp/accounts/{id}/conversations/{chat}/read"),
+    r("whatsapp_media", "GET", "whatsapp/accounts/{id}/conversations/{chat}/messages/{message}/media"),
     // Server administration.
     r("settings_users", "GET", "users"),
     r("settings_shares", "GET", "settings/shares"),

@@ -554,6 +554,8 @@ pub struct Request {
     pub result: Option<Json>,
     /// A transcription's text, or an upload's id.
     pub text: Option<String>,
+    /// The body of a binary download.
+    pub bytes: Option<Vec<u8>>,
     /// Why it failed; `None` on success.
     pub error: Option<ApiError>,
     pub ok: bool,
@@ -777,6 +779,9 @@ fn scrub_secrets(req: &mut Request) {
 /// C `request_thread`: performs the request on `client`.
 fn perform(mut req: Request, work: Work, client: &ApiClient) -> Request {
     let outcome = match work {
+        Work::Call if req.operation == "whatsapp_media" => {
+            client.whatsapp_media(std::mem::take(&mut req.args)).map(|bytes| req.bytes = Some(bytes))
+        }
         Work::Call => {
             let result = client.call(&req.operation, &req.args, req.timeout_ms);
             // The body may hold a password, which no completion reads back.

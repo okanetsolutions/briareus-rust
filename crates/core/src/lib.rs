@@ -60,5 +60,6 @@ pub mod update;
 pub mod usage;
 pub mod vt;
 pub mod webhook;
+pub mod whatsapp;
 
 pub use json::Json;

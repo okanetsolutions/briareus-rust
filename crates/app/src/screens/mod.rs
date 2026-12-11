@@ -52,6 +52,7 @@ pub mod status;
 pub mod video;
 pub mod web_app;
 pub mod webhook;
+pub mod whatsapp;
 
 // MARK: - Header
 
