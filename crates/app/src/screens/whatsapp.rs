@@ -1,4 +1,5 @@
-//! The operator's server-backed WhatsApp inbox.
+//! The server's WhatsApp phone link: the account's status, its pairing QR code, Start and Log out. Sessions read and
+//! send WhatsApp through their own tools; the client API has no chats or messages.
 
 use super::{Cx, HeaderInfo, Screen, ScreenFlags, ScreenRef};
 use crate::app;
@@ -9,78 +10,41 @@ use crate::picture::{picture_decode, picture_fit};
 use crate::store::{self, Request};
 use crate::theme::{DT_LEFT, DT_WORDBREAK, FontId, Picture, px, theme};
 use briareus_core::Json;
-use briareus_core::whatsapp::{Account, Accounts, Conversation, MAX_PAGE_OFFSET, Media, Message, next_offset, qr_png};
-use std::collections::HashSet;
-use std::os::windows::ffi::OsStrExt;
+use briareus_core::whatsapp::{Account, Accounts, qr_png};
 use std::rc::Rc;
 use std::sync::Arc;
 use windows::Win32::Foundation::POINT;
-use windows::Win32::UI::Shell::ShellExecuteW;
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-use windows::core::{PCWSTR, w};
 
 pub(crate) const TIMER_POLL: usize = 1;
 const ACT_ACCOUNT: i32 = 1000;
-const ACT_CHAT: i32 = 1001;
-const ACT_BACK: i32 = 1002;
-const ACT_SEND: i32 = 1003;
 const ACT_START: i32 = 1004;
 const ACT_QR: i32 = 1005;
 const ACT_LOGOUT: i32 = 1006;
-const ACT_MEDIA: i32 = 1007;
 const ACT_WEB: i32 = 1008;
-const ACT_MORE: i32 = 1009;
 
 #[derive(Default)]
-struct Pagination {
-    next: Option<i32>,
-    loaded_older: bool,
-}
-
-impl Pagination {
-    fn update(&mut self, offset: Option<i32>, next: Option<i32>, added: usize) {
-        if offset.is_some() || !self.loaded_older {
-            self.next = next;
-        } else if let Some(next) = &mut self.next {
-            // New rows at the front move the boundary of the pages already loaded.
-            let added = i32::try_from(added).unwrap_or(i32::MAX);
-            *next = next.saturating_add(added).min(MAX_PAGE_OFFSET);
-        }
-        self.loaded_older |= offset.is_some();
-    }
-}
-
-#[derive(Default)]
-struct Inbox {
+struct LinkScreen {
     shown: bool,
     poller: Poller,
     accounts: Option<Accounts>,
     account_id: Option<String>,
-    conversations: Option<Vec<Conversation>>,
-    conversation_pages: Pagination,
-    chat: Option<Conversation>,
-    messages: Option<Vec<Message>>,
-    message_pages: Pagination,
-    draft: String,
     qr: Option<Result<Rc<Picture>, String>>,
     read: store::Slot,
     pairing: store::Slot,
-    receipt: store::Slot,
     write: store::Slot,
-    download: store::Slot,
     read_error: Option<String>,
     action_error: Option<String>,
 }
 
 pub fn new() -> ScreenRef {
-    ScreenRef::new(Some("whatsapp-inbox"), Inbox::default())
+    ScreenRef::new(Some("whatsapp-inbox"), LinkScreen::default())
 }
 
 fn can_write(operation: &str) -> bool {
     store::can_manage() && store::supports(operation)
 }
 
-impl Inbox {
+impl LinkScreen {
     fn account(&self) -> Option<&Account> {
         let id = self.account_id.as_deref()?;
         self.accounts.as_ref()?.accounts.iter().find(|a| a.id == id)
@@ -93,31 +57,12 @@ impl Inbox {
     fn args(&self) -> Json {
         let mut args = Json::object();
         args.set_str("id", self.account_id.as_deref());
-        if let Some(chat) = &self.chat {
-            args.set("chat", chat.id.as_str());
-        }
         args
-    }
-
-    fn clear_chat(&mut self) {
-        self.chat = None;
-        self.messages = None;
-        self.message_pages = Pagination::default();
-        self.draft.clear();
-        self.receipt = None;
-        self.download = None;
-    }
-
-    fn clear_conversations(&mut self) {
-        self.conversations = None;
-        self.conversation_pages = Pagination::default();
     }
 
     fn select_account(&mut self, id: Option<String>) {
         if self.account_id != id {
             self.account_id = id;
-            self.clear_conversations();
-            self.clear_chat();
             self.qr = None;
             self.pairing = None;
         }
@@ -160,81 +105,14 @@ impl Inbox {
 
     fn load_view(&mut self, cx: &Cx) {
         self.read_error = None;
-        if self.status() != Some("SCAN_QR_CODE") {
+        if self.status() == Some("SCAN_QR_CODE") {
+            self.load_qr(cx);
+        } else {
             self.qr = None;
             self.pairing = None;
         }
-        if self.status() != Some("WORKING") {
-            self.clear_chat();
-            self.clear_conversations();
-        }
-        if self.status() == Some("SCAN_QR_CODE") {
-            self.load_qr(cx);
-        }
-        self.load_page(cx, None);
-    }
-
-    fn load_page(&mut self, cx: &Cx, offset: Option<i32>) {
-        if self.read.is_some() {
-            return;
-        }
-        let operation = if self.chat.is_some() { "whatsapp_messages" } else { "whatsapp_conversations" };
-        if self.status() != Some("WORKING") || !store::supports(operation) {
-            self.poller.finished(false, -1.0);
-            cx.relayout();
-            return;
-        }
-        let mut args = self.args();
-        if let Some(offset) = offset {
-            args.set_num("offset", f64::from(offset));
-        }
-        self.read = Some(store::call(operation, args, 0, cx.deliver(move |s: &mut Self, cx, req: Request| {
-            s.read = None;
-            let parsed = req.result.as_ref().is_some_and(|result| {
-                if operation == "whatsapp_messages" {
-                    if let Some(messages) = Message::list(result) {
-                        let added = s.merge_messages(messages);
-                        s.message_pages.update(offset, next_offset(result), added);
-                        return true;
-                    }
-                } else if let Some(conversations) = Conversation::list(result) {
-                    let added = s.merge_conversations(conversations, offset.is_some());
-                    s.conversation_pages.update(offset, next_offset(result), added);
-                    return true;
-                }
-                false
-            });
-            s.read_finished(cx, &req, parsed);
-        })));
+        self.poller.finished(false, -1.0);
         cx.relayout();
-    }
-
-    fn merge_conversations(&mut self, mut page: Vec<Conversation>, older: bool) -> usize {
-        let previous_count = self.conversations.as_ref().map_or(0, Vec::len);
-        if older {
-            let mut previous = self.conversations.take().unwrap_or_default();
-            previous.append(&mut page);
-            page = previous;
-        } else if self.conversation_pages.loaded_older {
-            page.extend(self.conversations.take().unwrap_or_default());
-        }
-        let mut seen = HashSet::new();
-        page.retain(|chat| seen.insert(chat.id.clone()));
-        let added = page.len().saturating_sub(previous_count);
-        self.conversations = Some(page);
-        added
-    }
-
-    fn merge_messages(&mut self, mut newest: Vec<Message>) -> usize {
-        let previous = self.messages.take().unwrap_or_default();
-        let previous_count = previous.len();
-        newest.extend(previous);
-        let mut seen = HashSet::new();
-        newest.retain(|message| seen.insert(message.id.clone()));
-        newest.sort_by(|a, b| b.timestamp.total_cmp(&a.timestamp));
-        let added = newest.len() - previous_count;
-        self.messages = Some(newest);
-        added
     }
 
     fn load_qr(&mut self, cx: &Cx) {
@@ -250,28 +128,6 @@ impl Inbox {
         cx.relayout();
     }
 
-    fn open_chat(&mut self, cx: &Cx, chat: Conversation) {
-        if self.status() != Some("WORKING") || !store::supports("whatsapp_messages") {
-            return;
-        }
-        self.read = None;
-        self.action_error = None;
-        self.chat = Some(chat);
-        self.load_view(cx);
-        if can_write("whatsapp_read") {
-            self.receipt = Some(store::call("whatsapp_read", self.args(), 0, cx.deliver(|s: &mut Self, cx, req: Request| {
-                s.receipt = None;
-                if !req.ok {
-                    store::request_write_error_into(&mut s.action_error, &req);
-                    cx.relayout();
-                }
-            })));
-        }
-        if let Some(pane) = cx.pane() {
-            pane.scroll_to_top();
-        }
-    }
-
     fn write(&mut self, cx: &Cx, operation: &'static str) {
         if self.write.is_some() || !can_write(operation) {
             return;
@@ -279,22 +135,6 @@ impl Inbox {
         let client = store::with_store(|s| s.client.clone());
         let mut args = self.args();
         match operation {
-            "whatsapp_send" => {
-                let Some(chat) = &self.chat else { return };
-                if self.status() != Some("WORKING") || !store::supports("whatsapp_messages") {
-                    return;
-                }
-                let label = format!("Message to {}", chat.name);
-                let Some(text) = dialog_text(cx.hwnd().unwrap_or_default(), "WhatsApp message", &label, "Send", Some(&self.draft))
-                else { return };
-                self.draft = text.trim().to_owned();
-                if self.draft.is_empty() || self.draft.encode_utf16().count() > 8000 {
-                    self.action_error = Some("Write a message of 1–8000 characters.".into());
-                    cx.relayout();
-                    return;
-                }
-                args.set("text", self.draft.as_str());
-            }
             "whatsapp_start" => {
                 if !self.accounts.as_ref().is_some_and(|a| a.configured)
                     || self.status().is_some_and(|s| !matches!(s, "STOPPED" | "FAILED"))
@@ -316,7 +156,6 @@ impl Inbox {
                 if !app::confirm("Log out of WhatsApp", &question, Some("Log out"), true) {
                     return;
                 }
-                args.remove("chat");
             }
             _ => return,
         }
@@ -328,29 +167,15 @@ impl Inbox {
         }
 
         self.action_error = None;
-        if operation != "whatsapp_send" {
-            self.read = None;
-            self.pairing = None;
-        }
+        self.read = None;
+        self.pairing = None;
         self.write = Some(store::call(operation, args, 0, cx.deliver(move |s: &mut Self, cx, req: Request| {
             s.write = None;
             if !req.ok {
                 store::request_write_error_into(&mut s.action_error, &req);
                 s.poller.finished(false, -1.0);
-            } else if operation == "whatsapp_send" {
-                if s.chat.as_ref().is_some_and(|chat| Some(chat.id.as_str()) == req.args.get("chat").str()) {
-                    s.draft.clear();
-                    if let Some(message) = req.result.as_ref().and_then(|r| Message::parse(r.get("message"))) {
-                        s.merge_messages(vec![message]);
-                    } else {
-                        s.action_error = Some("WhatsApp returned an invalid send receipt. Check the chat before sending again.".into());
-                    }
-                }
-                s.poller.finished(false, -1.0);
             } else {
                 if operation == "whatsapp_logout" {
-                    s.clear_chat();
-                    s.clear_conversations();
                     s.qr = None;
                     if let Some(row) = s.accounts.as_mut().and_then(|a| a.accounts.iter_mut().find(|a| Some(&a.id) == s.account_id.as_ref())) {
                         row.status = "STOPPED".into();
@@ -362,65 +187,9 @@ impl Inbox {
         })));
         cx.relayout();
     }
-
-    fn open_media(&mut self, cx: &Cx, index: usize) {
-        if self.chat.is_none() || self.download.is_some() || !store::supports("whatsapp_media") {
-            return;
-        }
-        let Some(message) = self.messages.as_ref().and_then(|rows| rows.get(index)) else { return };
-        let Some(media) = &message.media else { return };
-        let filename = media_filename(media);
-        let mut args = self.args();
-        args.set("message", message.id.as_str());
-        self.action_error = None;
-        self.download = Some(store::call_background("whatsapp_media", args, 0, cx.deliver(move |s: &mut Self, cx, req: Request| {
-            s.download = None;
-            if let Some(bytes) = req.bytes {
-                if s.shown && store::supports("whatsapp_media") {
-                    save_media(&filename, &bytes);
-                }
-            } else {
-                s.action_error = Some(req.error_or_unexpected());
-            }
-            cx.relayout();
-        })));
-        cx.relayout();
-    }
 }
 
-fn media_filename(media: &Media) -> String {
-    if !media.filename.is_empty() {
-        return media.filename.chars()
-            .map(|c| if c.is_control() || "<>:\"/\\|?*".contains(c) { '_' } else { c })
-            .collect();
-    }
-    let extension = match media.mimetype.split(';').next().unwrap_or("") {
-        "application/pdf" => "pdf",
-        "audio/mpeg" => "mp3",
-        "audio/ogg" => "ogg",
-        "image/gif" => "gif",
-        "image/jpeg" => "jpg",
-        "image/png" => "png",
-        "image/webp" => "webp",
-        "video/mp4" => "mp4",
-        _ => "bin",
-    };
-    format!("WhatsApp attachment.{extension}")
-}
-
-fn save_media(filename: &str, bytes: &[u8]) {
-    let Some(path) = super::image::save_dialog(filename, "Save WhatsApp attachment") else { return };
-    if std::fs::write(&path, bytes).is_err() {
-        app::alert("Save WhatsApp attachment", "The attachment could not be written there.");
-        return;
-    }
-    // Select the downloaded file in Explorer, as for an SFTP download.
-    let args: Vec<u16> = "/select,\"".encode_utf16().chain(path.as_os_str().encode_wide()).chain(['"' as u16, 0]).collect();
-    // SAFETY: the arguments are NUL-terminated and outlive the call.
-    unsafe { ShellExecuteW(None, w!("open"), w!("explorer.exe"), PCWSTR(args.as_ptr()), PCWSTR::null(), SW_SHOWNORMAL) };
-}
-
-impl Screen for Inbox {
+impl Screen for LinkScreen {
     fn flags(&self) -> ScreenFlags {
         ScreenFlags { effective_visibility: true, ..Default::default() }
     }
@@ -441,14 +210,12 @@ impl Screen for Inbox {
             self.read = None;
             self.pairing = None;
             self.qr = None;
-            self.download = None;
         }
     }
 
     fn destroy(&mut self, cx: &Cx) {
         self.visible(cx, false);
         self.write = None;
-        self.receipt = None;
     }
 
     fn timer(&mut self, cx: &Cx, id: usize) {
@@ -474,23 +241,6 @@ impl Screen for Inbox {
             }
             s.load_view(cx);
         })));
-    }
-
-    fn back(&mut self, cx: &Cx) -> bool {
-        if self.chat.is_none() {
-            return false;
-        }
-        if self.write.is_some() {
-            return true;
-        }
-        self.clear_chat();
-        self.action_error = None;
-        self.read = None;
-        self.load_view(cx);
-        if let Some(pane) = cx.pane() {
-            pane.scroll_to_top();
-        }
-        true
     }
 
     fn layout(&mut self, _cx: &Cx, doc: &mut Doc) {
@@ -549,41 +299,13 @@ impl Screen for Inbox {
             }
         }
 
+        if self.status() == Some("WORKING") {
+            let account = self.account().map_or("", |a| a.name.as_str());
+            let text = format!("Connected as {account}. Sessions read and send WhatsApp through their session tools.");
+            doc.text(0, w, &text, FontId::Body, theme().ink, DT_LEFT | DT_WORDBREAK);
+        }
         if self.account().is_some() && can_write("whatsapp_logout") {
             doc.button(0, 0, "Log out", ButtonStyle::Plain, ACT_LOGOUT, 0, !busy);
-        }
-        if self.status() != Some("WORKING") {
-            return;
-        }
-        if let Some(chat) = &self.chat {
-            doc.button(0, 0, "Back to chats", ButtonStyle::Plain, ACT_BACK, 0, !busy);
-            doc.section(0, w, &chat.name);
-            if can_write("whatsapp_send") && store::supports("whatsapp_messages") {
-                doc.button(0, 0, "Write message", ButtonStyle::Prominent, ACT_SEND, 0, !busy);
-                doc.space(px(8));
-            }
-            if store::supports("whatsapp_messages") {
-                self.layout_messages(doc);
-            }
-        } else if !store::supports("whatsapp_conversations") {
-            doc.empty_state(0, w, '\0', "WhatsApp chats are unavailable.", None);
-        } else if let Some(chats) = &self.conversations {
-            if chats.is_empty() {
-                doc.empty_state(0, w, '\0', "No WhatsApp chats.", None);
-            }
-            for (i, chat) in chats.iter().enumerate() {
-                let name = match chat.unread_count {
-                    Some(count) if count > 0 => format!("{} ({count} unread)", chat.name),
-                    _ => chat.name.clone(),
-                };
-                doc.button(0, w, &name, ButtonStyle::Bordered, ACT_CHAT, i as isize, !busy && store::supports("whatsapp_messages"));
-                doc.space(px(4));
-            }
-            if self.conversation_pages.next.is_some() {
-                doc.button(0, 0, "More chats", ButtonStyle::Bordered, ACT_MORE, 0, !busy && self.read.is_none());
-            }
-        } else if self.read_error.is_none() {
-            doc.loading(0, w, Some("Loading chats…"));
         }
     }
 
@@ -602,55 +324,13 @@ impl Screen for Inbox {
                     cx.relayout();
                 }
             }
-            ACT_CHAT if self.chat.is_none() && store::supports("whatsapp_conversations") => {
-                if let Some(chat) = self.conversations.as_ref().and_then(|rows| rows.get(arg as usize)) {
-                    self.open_chat(cx, chat.clone());
-                }
-            }
-            ACT_BACK => { self.back(cx); }
-            ACT_SEND => self.write(cx, "whatsapp_send"),
             ACT_START => self.write(cx, "whatsapp_start"),
             ACT_LOGOUT => self.write(cx, "whatsapp_logout"),
             ACT_QR => self.load_qr(cx),
-            ACT_MEDIA => self.open_media(cx, arg as usize),
-            ACT_MORE => {
-                let pages = if self.chat.is_some() { &self.message_pages } else { &self.conversation_pages };
-                if let Some(offset) = pages.next {
-                    self.load_page(cx, Some(offset));
-                }
-            }
             ACT_WEB if self.accounts.as_ref().is_some_and(|accounts| !accounts.configured) => {
                 app::show_detail(super::web_app::new(super::web_app::WebApp::WhatsApp));
             }
             _ => {}
-        }
-    }
-}
-
-impl Inbox {
-    fn layout_messages(&self, doc: &mut Doc) {
-        let w = doc.width;
-        let Some(messages) = &self.messages else {
-            if self.read_error.is_none() {
-                doc.loading(0, w, Some("Loading messages…"));
-            }
-            return;
-        };
-        if messages.is_empty() {
-            doc.empty_state(0, w, '\0', "No messages in this chat.", None);
-        }
-        for (i, message) in messages.iter().enumerate() {
-            doc.text(0, w, if message.from_me { "You" } else { &message.sender }, FontId::Caption, theme().muted, DT_LEFT | DT_WORDBREAK);
-            if !message.text.is_empty() {
-                doc.text(0, w, &message.text, FontId::Body, theme().ink, DT_LEFT | DT_WORDBREAK);
-            }
-            if message.media.is_some() && store::supports("whatsapp_media") {
-                doc.button(0, 0, "Open media", ButtonStyle::Plain, ACT_MEDIA, i as isize, self.download.is_none());
-            }
-            doc.space(px(10));
-        }
-        if self.message_pages.next.is_some() {
-            doc.button(0, 0, "Load older messages", ButtonStyle::Bordered, ACT_MORE, 0, self.read.is_none() && self.write.is_none());
         }
     }
 }

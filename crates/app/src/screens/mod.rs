@@ -34,7 +34,6 @@ pub mod home_assistant;
 pub mod image;
 pub mod mail;
 pub mod mail_inbox;
-pub mod slack_inbox;
 pub mod mail_wake;
 pub mod mcp_settings;
 pub mod new_session;
@@ -425,7 +424,6 @@ pub enum ScreenKind {
     Image,
     Mail,
     MailInbox,
-    SlackInbox,
     MailWake,
     McpSettings,
     NewSession,
@@ -448,7 +446,7 @@ pub enum ScreenKind {
 }
 
 impl ScreenKind {
-    pub const ALL: [ScreenKind; 33] = [
+    pub const ALL: [ScreenKind; 32] = [
         ScreenKind::Placeholder,
         ScreenKind::Pairing,
         ScreenKind::Projects,
@@ -462,7 +460,6 @@ impl ScreenKind {
         ScreenKind::Image,
         ScreenKind::Mail,
         ScreenKind::MailInbox,
-        ScreenKind::SlackInbox,
         ScreenKind::MailWake,
         ScreenKind::McpSettings,
         ScreenKind::NewSession,
@@ -499,7 +496,6 @@ impl ScreenKind {
             ScreenKind::Image => "Image",
             ScreenKind::Mail => "Mail",
             ScreenKind::MailInbox => "Mail inbox",
-            ScreenKind::SlackInbox => "Slack inbox",
             ScreenKind::MailWake => "Mail wake",
             ScreenKind::McpSettings => "MCP settings",
             ScreenKind::NewSession => "New session",
@@ -566,7 +562,6 @@ pub fn open(kind: ScreenKind) -> ScreenRef {
         ScreenKind::Projects => projects::new(),
         ScreenKind::Mail => mail::new(),
         ScreenKind::MailInbox => mail_inbox::new(),
-        ScreenKind::SlackInbox => slack_inbox::new(),
         ScreenKind::Settings => settings::new(),
         ScreenKind::SshServers => ssh_servers::new(),
         ScreenKind::HomeAssistant => home_assistant::new(),
