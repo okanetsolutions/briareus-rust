@@ -149,6 +149,32 @@ fn layout_forge(s: &SettingsScreen, doc: &mut Doc, w: i32, selected: Option<&str
     }
 }
 
+fn layout_slack(s: &SettingsScreen, doc: &mut Doc, w: i32, selected: Option<&str>) {
+    use super::slack;
+    section_title(doc, w, "Slack workspaces", None, if slack::can_create() { slack::ADD } else { 0 });
+    if !s.slack.current() || !s.slack.loaded {
+        doc.loading(0, w, Some("Loading Slack workspaces…"));
+        return;
+    }
+    if let Some(error) = &s.slack.error {
+        doc.notice(px(8), w - px(16), error);
+    }
+    for (i, workspace) in s.slack.rows.iter().enumerate() {
+        let id = slack::form_id(workspace.id);
+        let data = ProjectRowData {
+            label: workspace.name().to_string(),
+            repo: workspace.user.clone(),
+            enabled: workspace.has_token,
+            selected: selected == Some(id.as_str()),
+            movable: false,
+        };
+        project_row(doc, w, row_h(), data, slack::OPEN, i as isize);
+    }
+    if s.slack.rows.is_empty() && s.slack.error.is_none() {
+        muted_text(doc, w, "No Slack workspaces are connected.");
+    }
+}
+
 /// Mail under This computer: each mailbox is a row, the way a project is, and ＋ New starts a sign-in.
 fn layout_mail(s: &SettingsScreen, doc: &mut Doc, w: i32, selected: Option<&str>) {
     let mut can_new = s.mail_loaded && s.mail_error.is_none() && store::supports("connect_mail_account");
@@ -230,6 +256,10 @@ pub fn settings_layout(s: &mut SettingsScreen, cx: &Cx, doc: &mut Doc) {
     }
     if external::mail_settings_offered() {
         layout_mail(s, doc, w, selected);
+        doc.space(px(16));
+    }
+    if super::slack::offered() {
+        layout_slack(s, doc, w, selected);
         doc.space(px(16));
     }
     let mut why = settings_unavailable();

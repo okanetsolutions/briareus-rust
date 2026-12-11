@@ -48,6 +48,7 @@ pub mod sftp;
 pub mod sleep;
 pub mod sleep_inbox;
 pub mod sleep_records;
+pub mod slack;
 pub mod ssh_approval;
 pub mod ssh_servers;
 pub mod ssh_settings;

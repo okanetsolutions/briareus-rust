@@ -57,6 +57,7 @@ mod settings_tests;
 mod sftp_picker_tests;
 mod sftp_session_tests;
 mod sidebar_tests;
+mod slack_tests;
 mod sleep_stream_tests;
 mod sleep_tests;
 mod sql_tests;

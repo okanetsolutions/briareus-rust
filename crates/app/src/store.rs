@@ -64,6 +64,8 @@ pub struct Store {
     pub cache: Option<Arc<DiskCache>>,
     /// Memory-only SSH decision interlocks and shared cooldowns, one queue per device/project scope.
     pub ssh_approvals: Vec<SshApprovalQueue>,
+    /// Last Slack approval count for the device id and permission that read it.
+    pub slack_approval_count: Option<(String, String, usize)>,
     /// Inbox cooldown (GetTickCount64 ms) surviving navigation.
     pub mail_retry_until: u64,
     pub mail_failures: i32,
@@ -134,6 +136,7 @@ fn drop_client() {
         s.status_message_retry_until = 0.0;
         s.mail_wake_state = Json::Null;
         s.ssh_approvals.clear();
+        s.slack_approval_count = None;
         s.resources_retries = Json::Null;
         s.prompt_state = Json::Null;
         s.status_uncertain = Json::Null;
@@ -722,8 +725,14 @@ enum Work {
     Upload { name: String, bytes: Vec<u8>, cancel: Arc<ApiStreamCancel> },
 }
 
-fn scrubs(operation: &str) -> bool {
-    operation == "create_ssh_server" || operation == "update_ssh_server"
+fn scrub_secrets(req: &mut Request) {
+    match req.operation.as_str() {
+        "create_ssh_server" | "update_ssh_server" => ssh_secrets_scrub(&mut req.args),
+        briareus_core::slack::CREATE_WORKSPACE | briareus_core::slack::UPDATE_WORKSPACE => {
+            briareus_core::slack::scrub_workspace_secrets(&mut req.args);
+        }
+        _ => {}
+    }
 }
 
 /// C `request_thread`: performs the request on `client`.
@@ -732,9 +741,7 @@ fn perform(mut req: Request, work: Work, client: &ApiClient) -> Request {
         Work::Call => {
             let result = client.call(&req.operation, &req.args, req.timeout_ms);
             // The body may hold a password, which no completion reads back.
-            if scrubs(&req.operation) {
-                ssh_secrets_scrub(&mut req.args);
-            }
+            scrub_secrets(&mut req);
             scrub_personal_token(&mut req);
             result.map(|j| req.result = Some(j))
         }
@@ -768,6 +775,7 @@ fn request_new(done: Done, options: RequestOptions, upload_cancel: Option<Arc<Ap
 
 /// C `request_refuse`: a 403 delivered through the queue, as an answer would be.
 fn request_refuse(id: u64, mut req: Request, message: &str) {
+    scrub_secrets(&mut req);
     scrub_personal_token(&mut req);
     req.ok = false;
     req.error = Some(ApiError::new(ApiErrorKind::Http, 403, Some(message), -1.0));
@@ -974,16 +982,13 @@ pub fn store_handle_message(msg: u32, wp: WPARAM, lp: LPARAM) {
 /// C `store_handle_message` for one arrival; whether it was a request's.
 fn run_arrival(arrival: Arrival) -> bool {
     match arrival {
-        Arrival::Request(id, mut req) => {
+        Arrival::Request(id, req) => {
             crate::trace!("request {id} {} delivered", req.operation);
             let Some(mut pending) = RUNTIME.with(|r| r.borrow_mut().requests.remove(&id)) else { return true };
             if let Some(completed) = pending.completed.take() {
                 completed(&req);
             }
             if pending.state.cancelled.get() {
-                if scrubs(&req.operation) {
-                    ssh_secrets_scrub(&mut req.args);
-                }
                 return true;
             }
             pending.state.finished.set(true);

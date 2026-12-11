@@ -1161,15 +1161,20 @@ pub fn dialog_usage_range(owner: HWND, range: &UsageRange) -> Option<UsageRange>
     (result == IDOK as isize).then(|| state.value.into_inner())
 }
 
-// MARK: - Plain-text mail draft
+// MARK: - Plain-text messages
 
-struct MailDraftState {
+struct MessageDraftState {
+    title: Option<String>,
     context: String,
     text: RefCell<String>,
 }
 
-fn mail_draft_update(dialog: HWND) {
+fn mail_draft_update(dialog: HWND, slack: bool) {
     let text = control_text(dialog, IDC_INPUT);
+    if slack {
+        set_control_text(dialog, IDC_RECORDING, if text.trim().is_empty() { "Enter a message." } else { "" });
+        return;
+    }
     let ok = mail_reply_body(Some(&text)).is_some();
     set_control_text(
         dialog,
@@ -1178,30 +1183,31 @@ fn mail_draft_update(dialog: HWND) {
     );
 }
 
-unsafe extern "system" fn mail_draft_proc(dialog: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> isize {
+unsafe extern "system" fn message_draft_proc(dialog: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> isize {
     if msg == WM_INITDIALOG {
         attach_state(dialog, lp);
     }
-    // SAFETY: this proc runs only the dialog `dialog_mail_reply` starts with a `MailDraftState`.
-    let Some(s) = (unsafe { dialog_state::<MailDraftState>(dialog) }) else { return 0 };
+    // SAFETY: the mail and Slack composers start this proc with a `MessageDraftState`.
+    let Some(s) = (unsafe { dialog_state::<MessageDraftState>(dialog) }) else { return 0 };
     if msg == WM_CTLCOLORSTATIC {
         return dialog_ctl_color(dialog, msg, wp, lp).0;
     }
     if let Some(answer) = common_message(dialog, msg, wp, lp, &[IDC_INPUT], IDC_START, theme().secondary) {
         return answer;
     }
+    let slack = s.title.is_some();
     match msg {
         WM_INITDIALOG => {
             dialog_theme(dialog);
             dialog_prepare_edit(dialog, IDC_INPUT);
-            set_window_title(dialog, "Mail reply draft");
-            set_control_text(dialog, IDC_HINT, "Plain-text reply; review recipient and thread before sending.");
+            set_window_title(dialog, s.title.as_deref().unwrap_or("Mail reply draft"));
+            set_control_text(dialog, IDC_HINT, if slack { "Message" } else { "Plain-text reply; review recipient and thread before sending." });
             set_control_text(dialog, IDC_NOTE, &s.context);
-            set_control_text(dialog, IDC_START, "Save draft");
-            send(item(dialog, IDC_INPUT), win::EM_SETLIMITTEXT, 200000, 0);
+            set_control_text(dialog, IDC_START, if slack { "Send" } else { "Save draft" });
+            send(item(dialog, IDC_INPUT), win::EM_SETLIMITTEXT, if slack { 8000 } else { 200000 }, 0);
             let text = s.text.borrow().clone();
             set_control_text(dialog, IDC_INPUT, &text);
-            mail_draft_update(dialog);
+            mail_draft_update(dialog, slack);
             send(dialog, win::DM_SETDEFID, IDC_START as usize, 0);
             focus(dialog, IDC_INPUT);
             0
@@ -1209,14 +1215,18 @@ unsafe extern "system" fn mail_draft_proc(dialog: HWND, msg: u32, wp: WPARAM, lp
         WM_COMMAND => match loword(wp) {
             IDC_INPUT => {
                 if hiword(wp) == win::EN_CHANGE {
-                    mail_draft_update(dialog);
+                    mail_draft_update(dialog, slack);
                 } else {
                     frame_focus(dialog, wp);
                 }
                 1
             }
             IDC_START => {
-                *s.text.borrow_mut() = control_text(dialog, IDC_INPUT);
+                let text = control_text(dialog, IDC_INPUT);
+                if slack && (text.trim().is_empty() || text.encode_utf16().count() > 8000) {
+                    return 1;
+                }
+                *s.text.borrow_mut() = text;
                 end(dialog, IDOK);
                 1
             }
@@ -1233,8 +1243,15 @@ unsafe extern "system" fn mail_draft_proc(dialog: HWND, msg: u32, wp: WPARAM, lp
 /// A multiline plain-text reply draft, starting from `text` under `context`: the new draft on Save, `None` on Cancel
 /// (which keeps the previous one). Never sends.
 pub fn dialog_mail_reply(owner: HWND, context: &str, text: &str) -> Option<String> {
-    let state = MailDraftState { context: context.to_string(), text: RefCell::new(text.to_string()) };
-    let (result, state) = modal_box(IDD_MAIL_REPLY, owner, Some(mail_draft_proc), Box::new(state));
+    let state = MessageDraftState { title: None, context: context.to_string(), text: RefCell::new(text.to_string()) };
+    let (result, state) = modal_box(IDD_MAIL_REPLY, owner, Some(message_draft_proc), Box::new(state));
+    (result == IDOK as isize).then(|| state.text.into_inner())
+}
+
+/// A multiline Slack composer. Returns the message when Send is pressed.
+pub fn dialog_slack_message(owner: HWND, title: &str, context: &str) -> Option<String> {
+    let state = MessageDraftState { title: Some(title.to_string()), context: context.to_string(), text: RefCell::default() };
+    let (result, state) = modal_box(IDD_MAIL_REPLY, owner, Some(message_draft_proc), Box::new(state));
     (result == IDOK as isize).then(|| state.text.into_inner())
 }
 
