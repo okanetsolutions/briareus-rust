@@ -24,8 +24,9 @@ pub const REQUEST_TIMEOUT_MS: i32 = 30000;
 pub const MAX_REQUEST_BYTES: usize = 1048576;
 /// Files larger than this are refused by [`ApiClient::upload`] before sending.
 pub const API_UPLOAD_LIMIT: usize = 500 * 1024 * 1024;
-/// The largest response read.
-const MAX_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
+/// The response limit for ordinary calls and images.
+pub(crate) const MAX_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_ARCHIVE_BYTES: usize = 300 * 1024 * 1024;
 const USER_AGENT: &str = "Briareus-Windows/1.0";
 
 // MARK: - Errors
@@ -288,9 +289,11 @@ pub struct TransportRequest<'a> {
     /// Name/value pairs: `Authorization`, `Accept`, and `Content-Type` when there is a body.
     pub headers: &'a [(&'a str, &'a str)],
     pub body: &'a [u8],
+    /// Maximum number of response bytes to receive.
+    pub response_limit: usize,
     /// Never 0: the client fills in [`REQUEST_TIMEOUT_MS`].
     pub timeout_ms: i32,
-    /// For an upload that may be stopped from another thread. WinHTTP honours it; a stub may ignore it, and the client
+    /// For a transfer that may be stopped from another thread. WinHTTP honours it; a stub may ignore it, and the client
     /// checks it again once the transport returns.
     pub cancel: Option<&'a ApiStreamCancel>,
 }
@@ -320,7 +323,7 @@ pub trait Transport: Send + Sync {
         let mut auth = format!("Bearer {token}");
         let response = self.round_trip(&TransportRequest {
             method: "GET", url, headers: &[("Authorization", &auth), ("Accept", "text/event-stream"), ("Cache-Control", "no-cache")],
-            body: &[], timeout_ms: 60000, cancel: Some(cancel),
+            body: &[], response_limit: MAX_RESPONSE_BYTES, timeout_ms: 60000, cancel: Some(cancel),
         });
         wipe_string(&mut auth);
         if cancel.is_cancelled() {
@@ -621,7 +624,9 @@ impl ApiClient {
         if let Some(t) = content_type {
             headers.push(("Content-Type", t));
         }
-        let response = self.send_bytes(TransportRequest { method, url, headers: &headers, body, timeout_ms, cancel })?;
+        let response = self.send_bytes(TransportRequest {
+            method, url, headers: &headers, body, response_limit: MAX_RESPONSE_BYTES, timeout_ms, cancel,
+        })?;
         let invalid = || ApiError::new(ApiErrorKind::NonJson, response.status, None, -1.0);
         if !response_is_json(&response) {
             return Err(invalid());
@@ -671,8 +676,35 @@ impl ApiClient {
         let path = fill_path(route, &mut args)?;
         let url = format!("{}{}", self.address.base_url, path);
         self.send_bytes(TransportRequest {
-            method: "GET", url: &url, headers: &[("Accept", "application/json")], body: &[], timeout_ms: 0, cancel: Some(cancel),
+            method: "GET", url: &url, headers: &[("Accept", "application/json")], body: &[], response_limit: MAX_RESPONSE_BYTES, timeout_ms: 0, cancel: Some(cancel),
         }).map(|r| r.body)
+    }
+
+    /// Downloads the repository archive at the ref used by its tree or pull request diff.
+    pub fn repo_archive(&self, arguments: &Json, cancel: &ApiStreamCancel) -> Result<Vec<u8>, ApiError> {
+        let route = api_route("repo_archive").expect("registered archive route");
+        let mut rest = arguments.clone();
+        let mut path = fill_path(route, &mut rest)?;
+        append_query(&rest, &mut path);
+        let url = format!("{}{}", self.address.base_url, path);
+        let request = TransportRequest {
+            method: route.method,
+            url: &url,
+            headers: &[("Accept", "application/gzip")],
+            body: &[],
+            response_limit: MAX_ARCHIVE_BYTES,
+            timeout_ms: REQUEST_TIMEOUT_MS,
+            cancel: Some(cancel),
+        };
+        let response = self.send_bytes(request)?;
+        if response.status != 200
+            || response.content_type.as_deref() != Some("application/gzip")
+            || response.body.len() < 18
+            || !response.body.starts_with(&[0x1f, 0x8b, 8])
+        {
+            return Err(ApiError::new(ApiErrorKind::Network, response.status, Some("The server did not return a repository archive."), -1.0));
+        }
+        Ok(response.body)
     }
 
     fn request(&self, path: &str, method: &str, body: Option<&Json>, timeout_ms: i32) -> Result<Json, ApiError> {
@@ -710,7 +742,7 @@ impl ApiClient {
         let path = fill_path(route, &mut args)?;
         let url = format!("{}{}", self.address.base_url, path);
         let response = self.send_bytes(TransportRequest {
-            method: route.method, url: &url, headers: &[("Accept", "*/*")], body: &[], timeout_ms: 0, cancel: None,
+            method: route.method, url: &url, headers: &[("Accept", "*/*")], body: &[], response_limit: MAX_RESPONSE_BYTES, timeout_ms: 0, cancel: None,
         })?;
         Ok(response.body)
     }
@@ -956,6 +988,7 @@ pub static ROUTES: &[ApiRoute] = &[
     // (the default branch when absent) with its commit, and one file's text at a `ref`, best the tree's `sha`.
     r("repo_tree", "GET", "repo/tree"),
     r("repo_file", "GET", "repo/file"),
+    r("repo_archive", "GET", "repo/archive"),
     r("commit", "GET", "commits/{sha}"), // one commit and the files it changed, for walking an index back
     // Sessions. The list has no project parameter: a `repo` argument cuts the answer down here instead.
     r_filter("sessions", "GET", "sessions", "repo", "sessions"),
@@ -1624,6 +1657,13 @@ unsafe fn winhttp_round_trip(session: *mut c_void, r: &TransportRequest<'_>) -> 
     // SAFETY: a live request with its response received.
     let (content_type, retry_after) =
         unsafe { (api_winhttp_header(h.request, WINHTTP_QUERY_CONTENT_TYPE), api_winhttp_header(h.request, WINHTTP_QUERY_RETRY_AFTER)) };
+    // The server may cut an archive transfer short after sending its headers.
+    let length = if code == 200 && content_type.as_deref() == Some("application/gzip") {
+        // SAFETY: a live request with its response received.
+        unsafe { api_winhttp_header(h.request, WINHTTP_QUERY_CONTENT_LENGTH) }.and_then(|length| length.parse::<usize>().ok())
+    } else {
+        None
+    };
     let mut data: Vec<u8> = Vec::new();
     loop {
         let mut available = 0u32;
@@ -1633,6 +1673,10 @@ unsafe fn winhttp_round_trip(session: *mut c_void, r: &TransportRequest<'_>) -> 
             break;
         }
         let start = data.len();
+        if available as usize > r.response_limit - start {
+            wipe_bytes(&mut data);
+            return Err(Some("The response is too large.".into()));
+        }
         data.resize(start + available as usize, 0);
         let mut read = 0u32;
         // SAFETY: room for `available` bytes at `start`.
@@ -1642,10 +1686,9 @@ unsafe fn winhttp_round_trip(session: *mut c_void, r: &TransportRequest<'_>) -> 
         if read == 0 {
             break;
         }
-        if data.len() > MAX_RESPONSE_BYTES {
-            wipe_bytes(&mut data);
-            return Err(Some("The response is too large.".into()));
-        }
+    }
+    if length.is_some_and(|length| length != data.len()) {
+        return Err(Some("The archive download ended before the file was complete.".to_string()));
     }
     Ok(TransportResponse { status: code as i32, content_type, retry_after, body: data })
 }

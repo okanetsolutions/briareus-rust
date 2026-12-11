@@ -86,7 +86,7 @@ fn footer_rects(bounds: &RECT) -> FooterRects {
         let bitmap = CreateCompatibleBitmap(screen, bounds.right, bounds.bottom);
         let old = SelectObject(dc, bitmap.into());
         if let Some(mut cv) = Canvas::begin_dc(dc, bounds) {
-            sidebar_footer_paint(&mut cv, bounds, &mut out, false);
+            sidebar_footer_paint(&mut cv, bounds, &mut out, false, true);
             cv.end_dc();
         }
         SelectObject(dc, old);

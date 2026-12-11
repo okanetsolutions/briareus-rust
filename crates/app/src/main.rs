@@ -22,6 +22,7 @@ pub mod doc;
 pub mod forge_site;
 pub mod image_cache;
 pub mod media;
+mod notifications;
 pub mod pane;
 pub mod picture;
 pub mod project;

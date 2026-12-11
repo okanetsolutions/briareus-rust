@@ -14,13 +14,13 @@ use super::{Cx, HeaderInfo, Screen, ScreenKind, ScreenRef, WeakScreen};
 use crate::app;
 use crate::attach_list::AttachList;
 use crate::canvas::{Canvas, text_width};
-use crate::doc::{Doc, Item};
+use crate::doc::{ButtonStyle, Doc, Item};
 use crate::saved_prompts::{PromptOwner, PromptPicker};
 use crate::store::{self, Request, Slot, with_store};
 use crate::theme::{DT_CENTER, DT_LEFT, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, FontId, px, theme};
 use crate::voice::{VoiceNote, VoiceState};
 use briareus_core::json::Json;
-use briareus_core::models::{Project, RuntimeCatalog, RuntimeChoice, Session, projects_parse};
+use briareus_core::models::{Project, RuntimeCatalog, RuntimeChoice, Session, projects_parse, sessions_parse};
 use briareus_core::saved_prompt::saved_prompt_insert;
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::UI::WindowsAndMessaging::{DestroyWindow, KillTimer, SW_HIDE, SW_SHOW, ShowWindow};
@@ -29,6 +29,8 @@ pub const KIND: ScreenKind = ScreenKind::NewSession;
 
 pub const ID_COMPOSER: i32 = 401;
 pub const TIMER_VOICE: usize = 3;
+const ACT_CHECK_START: i32 = 1000;
+const ACT_OPEN_RECENT: i32 = 1001;
 
 pub const CHIP_WORKSPACE: usize = 0;
 pub const CHIP_PROJECT: usize = 1;
@@ -66,6 +68,8 @@ pub struct NewSessionScreen {
     req_branches: Slot,
     pub req_start: Slot,
     req_projects: Slot,
+    req_check: Slot,
+    recent_starts: Option<Vec<Session>>,
     /// The arguments of the start under way, as the C kept them on its request.
     pub start_args: Option<Json>,
     pub busy: bool,
@@ -124,6 +128,8 @@ pub fn new(project: Option<&Project>, projects: &[Project]) -> ScreenRef {
         req_branches: None,
         req_start: None,
         req_projects: None,
+        req_check: None,
+        recent_starts: None,
         start_args: None,
         busy: false,
         uncertain: false,
@@ -245,9 +251,10 @@ impl NewSessionScreen {
             return;
         }
         self.error = Some(req.error_or_unexpected());
-        if req.outcome_unknown() {
+        if req.ok || req.outcome_unknown() {
             self.uncertain = true;
         }
+        cx.relayout();
         if let Some(p) = cx.pane() {
             p.footer_changed();
         }
@@ -283,11 +290,39 @@ impl NewSessionScreen {
         self.busy = true;
         self.error = None;
         self.start_args = Some(args.clone());
+        self.recent_starts = None;
+        cx.relayout();
         let done = cx.deliver(|s: &mut NewSessionScreen, cx: &Cx, req: Request| s.start_done(cx, req));
         self.req_start = Some(store::call("start_session", args, 0, done));
         if let Some(p) = cx.pane() {
             p.footer_changed();
         }
+    }
+
+    fn check_start(&mut self, cx: &Cx) {
+        if !self.uncertain || store::is_pending(&self.req_check) || !store::supports("sessions") {
+            return;
+        }
+        let Some(repo) = self.start_args.as_ref().and_then(|args| args.get("repo").dup_nonempty()) else { return };
+        let done = cx.deliver(move |s: &mut NewSessionScreen, cx: &Cx, req: Request| {
+            s.req_check = None;
+            if let Some(mut sessions) = req.result.as_ref().filter(|_| req.ok).and_then(sessions_parse) {
+                sessions.retain(|session| session.repo() == Some(repo.as_str()));
+                sessions.sort_by(|a, b| b.raw.get("createdAt").str().cmp(&a.raw.get("createdAt").str()));
+                sessions.truncate(5);
+                s.recent_starts = Some(sessions);
+                s.uncertain = false;
+                s.error = None;
+            } else {
+                s.error = Some(req.error_or_unexpected());
+            }
+            cx.relayout();
+            if let Some(pane) = cx.pane() {
+                pane.footer_changed();
+            }
+        });
+        self.req_check = Some(store::call("sessions", Json::object(), 0, done));
+        cx.relayout();
     }
 
     fn projects_done(&mut self, cx: &Cx, req: Request) {
@@ -351,6 +386,7 @@ impl Screen for NewSessionScreen {
         self.req_branches = None;
         self.req_start = None;
         self.req_projects = None;
+        self.req_check = None;
         if let Some(hwnd) = cx.hwnd() {
             // SAFETY: the pane's own timer.
             unsafe {
@@ -411,11 +447,45 @@ impl Screen for NewSessionScreen {
             item.text = Some(text);
         }
         doc.text(x, col, "Pick a provider and model below, then describe what to build.", FontId::Body, t.muted, DT_CENTER | DT_WORDBREAK);
+        if self.uncertain {
+            doc.space(px(16));
+            doc.notice(x, col, "The session may have started. Refresh the project’s conversations before trying again.");
+            let pending = store::is_pending(&self.req_check);
+            let label = if pending { "Checking conversations…" } else { "Refresh and check outcome" };
+            doc.button(x, 0, label, ButtonStyle::Bordered, ACT_CHECK_START, 0, !pending && store::supports("sessions"));
+        }
+        if let Some(sessions) = &self.recent_starts {
+            doc.space(px(16));
+            let text = if sessions.is_empty() { "The project has no conversations." } else { "Check the project’s recent conversations before trying again." };
+            doc.text(x, col, text, FontId::Footnote, t.muted, DT_WORDBREAK);
+            for (i, session) in sessions.iter().enumerate() {
+                doc.button(x, col, session.display_title(), ButtonStyle::Bordered, ACT_OPEN_RECENT, i as isize, true);
+            }
+        }
         if self.projects.is_empty() {
             doc.space(px(16));
             doc.text(x, col, "No projects yet, so there is nothing to build. Add one in Settings \u{2192} Projects.", FontId::Footnote, t.muted, DT_CENTER | DT_WORDBREAK);
         }
     }
+
+    fn action(&mut self, cx: &Cx, action: i32, arg: isize, _pt: POINT) {
+        match action {
+            ACT_CHECK_START => self.check_start(cx),
+            ACT_OPEN_RECENT => {
+                if let Some(session) = self.recent_starts.as_ref().and_then(|sessions| sessions.get(arg as usize)) {
+                    app::show_detail(conversation::new(session));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn refresh(&mut self, cx: &Cx) {
+        self.check_start(cx);
+    }
+
+    // Reconnecting should leave the outcome check for the person who started the session.
+    fn connection_changed(&mut self, _cx: &Cx, _offline: bool) {}
 
     fn header(&mut self, _cx: &Cx, _info: &mut HeaderInfo) {}
 
@@ -506,7 +576,7 @@ impl Screen for NewSessionScreen {
     fn adopt(&mut self, cx: &Cx, fresh: &mut dyn Screen) {
         let Some(fresh) = fresh.as_any_mut().downcast_mut::<NewSessionScreen>() else { return };
         let Some(asked) = fresh.asked.clone() else { return };
-        if self.busy {
+        if self.busy || (self.uncertain && store::supports("sessions")) {
             return;
         }
         self.asked = Some(asked.clone());

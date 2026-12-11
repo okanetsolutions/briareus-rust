@@ -78,6 +78,23 @@ fn files_screen_header_names_the_pull_request() {
 }
 
 #[test]
+fn archive_action_uses_the_pull_head_and_requires_the_route() {
+    let mut f = ScreenFixture::new(vec![route("GET", "/pulls/{pr}/files")]);
+    let seen = record(&f);
+    let s = loaded(&mut f);
+    assert!(find(&draw(&s), "Download archive").is_none());
+
+    crate::store::with_store(|store| store.routes.push(route("GET", "/repo/archive")));
+    f.state().read_status = 503;
+    f.state().read_response = Some(r#"{"error":"Archive unavailable"}"#.into());
+    click(&s, "Download archive");
+    f.pump(1);
+    assert_eq!(last(&seen), "https://example.com/api/v1/repo/archive?repo=o%2Fr&ref=h1");
+    assert!(contains(&draw(&s), "Archive unavailable"));
+    s.destroy();
+}
+
+#[test]
 fn tree_joins_single_child_directories_and_lists_directories_first() {
     let mut f = ScreenFixture::new(vec![route("GET", "/pulls/{pr}/files")]);
     let seen = record(&f);

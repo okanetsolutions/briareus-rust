@@ -228,6 +228,7 @@ impl PullFiles {
             }
             return;
         }
+        self.archive.layout(doc, x, w, self.action_base + ACT_ARCHIVE, self.list.pr.get("headSha").str_nonempty());
         if self.list.files.is_empty() && self.list.next_page == 0 {
             doc.text(x + px(8), w - px(16), "No files changed", FontId::Callout, t.secondary, DT_WORDBREAK);
             return;
