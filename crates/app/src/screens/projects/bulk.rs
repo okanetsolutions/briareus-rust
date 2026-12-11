@@ -79,7 +79,7 @@ impl SessionsScreen {
             }
         }
         let foot = RECT { top: y, ..*rc };
-        sidebar_footer_paint(cv, &foot, &mut self.footer, self.select_mode);
+        sidebar_footer_paint(cv, &foot, &mut self.footer, self.select_mode, self.all_projects.is_none());
     }
 
     /// C `screen_projects_sessions_footer_click`.

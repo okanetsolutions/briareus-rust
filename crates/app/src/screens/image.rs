@@ -152,7 +152,7 @@ impl ImageScreen {
 }
 
 /// GetSaveFileNameW in Downloads, suggesting `name`; the chosen path.
-pub(super) fn save_dialog(name: &str, title: &str) -> Option<std::path::PathBuf> {
+pub(crate) fn save_dialog(name: &str, title: &str) -> Option<std::path::PathBuf> {
     use std::ffi::OsString;
     use std::os::windows::ffi::OsStringExt;
     use windows::Win32::System::Com::CoTaskMemFree;

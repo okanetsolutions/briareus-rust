@@ -509,6 +509,8 @@ fn set_root_of(pane: &Option<Pane>, screen: Option<ScreenRef>) {
 }
 
 fn rebuild_for_connection() {
+    #[cfg(not(test))]
+    crate::notifications::scope_changed(window());
     crate::sleep_mode::scope_changed();
     crate::project::ssh::servers_ssh_scope_changed();
     let connected = store::connected();
@@ -883,6 +885,8 @@ fn close_requested(hwnd: HWND) {
 }
 
 fn teardown() {
+    #[cfg(not(test))]
+    crate::notifications::stop(window());
     crate::sleep_mode::stop();
     detached::close_all();
     crate::project::ssh::servers_ssh_sessions_reset();
@@ -1000,6 +1004,16 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         store::WM_APP_STORE_CHANGED => {
             rebuild_for_connection();
             update_connection_notice();
+            return zero;
+        }
+        #[cfg(not(test))]
+        WM_TIMER if wp.0 == crate::notifications::TIMER => {
+            crate::notifications::poll(hwnd);
+            return zero;
+        }
+        #[cfg(not(test))]
+        crate::notifications::WM_OPEN => {
+            crate::notifications::open(hwnd, wp.0);
             return zero;
         }
         WM_APP_POP_OUT => {
@@ -1284,6 +1298,8 @@ pub fn run() -> i32 {
         unsafe { CoUninitialize() };
         return code;
     }
+    #[cfg(not(test))]
+    crate::notifications::identify();
     // SAFETY: registering and creating the main window; its procedure is main_proc.
     let hwnd = unsafe {
         let icon = LoadIconW(Some(instance.into()), PCWSTR(IDI_APP as usize as *const u16)).unwrap_or_default();

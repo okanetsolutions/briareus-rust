@@ -42,6 +42,7 @@ impl PullFiles {
             retried: false,
             error: None,
             req: None,
+            archive: Default::default(),
             nodes: Vec::new(),
             tree_files: 0,
             tree_valid: false,
@@ -192,6 +193,12 @@ impl PullFiles {
                 self.wrap = !self.wrap;
                 cx.relayout();
             }
+            ACT_ARCHIVE => {
+                let done = self.host.deliver(cx, |f, cx, req| f.archive.done(cx, req));
+                let git_ref = self.list.pr.get("headSha").str_nonempty();
+                self.archive.start(&self.project.repo, git_ref, done);
+                cx.relayout();
+            }
             ACT_OPEN_URL => {
                 if let Some(url) = self.selected.and_then(|s| self.list.files.get(s)).and_then(|f| f.url.as_deref()) {
                     open_web_url(url);
@@ -205,6 +212,7 @@ impl PullFiles {
     /// The host goes (C `pull_files_free`): the request is cancelled and the page timer killed.
     pub fn destroy(&mut self, cx: &Cx) {
         self.cancel();
+        self.archive.request = None;
         if let Some(hwnd) = cx.hwnd() {
             // SAFETY: the component's own timer on the pane's window.
             let _ = unsafe { KillTimer(Some(hwnd), self.page_timer) };

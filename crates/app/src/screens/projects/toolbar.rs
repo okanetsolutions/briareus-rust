@@ -332,7 +332,7 @@ pub fn sidebar_footer_height(width: i32) -> i32 {
 /// version at the left, then the SSH servers and Sign out buttons, and ⚙ Settings alone in the bottom-right corner.
 /// The buttons are ghosts (a muted glyph, no plate) until hovered or focused; the native buttons laid over these
 /// rectangles draw that (sidebar_footer_controls.rs), and this underlay matches them.
-pub fn sidebar_footer_paint(cv: &mut Canvas, rc: &RECT, out: &mut FooterRects, select_on: bool) {
+pub fn sidebar_footer_paint(cv: &mut Canvas, rc: &RECT, out: &mut FooterRects, select_on: bool, offer_select: bool) {
     let t = theme();
     cv.fill_rect(rc, t.sidebar);
     let top = player_paint(cv, rc, out) + px(6);
@@ -346,7 +346,7 @@ pub fn sidebar_footer_paint(cv: &mut Canvas, rc: &RECT, out: &mut FooterRects, s
     let (left, right) = (rc.left + px(16), rc.right - px(10));
     let (version, update) = updater_label();
     let sel = "\u{2611} Select";
-    let sw = text_width(sel, FontId::Footnote);
+    let sw = if offer_select { text_width(sel, FontId::Footnote) } else { 0 };
     let vw = text_width(&version, FontId::Caption2);
     let g = RECT { left: right - h, top: y, right, bottom: y + h };
     let c = RECT { left: g.left - px(4) - h, top: y, right: g.left - px(4), bottom: y + h };
@@ -356,7 +356,9 @@ pub fn sidebar_footer_paint(cv: &mut Canvas, rc: &RECT, out: &mut FooterRects, s
     // The version sits between ☑ Select and the buttons, and gives way when the sidebar is too narrow for it.
     let mid = (a.right + buttons_left) / 2;
     let mut v = RECT { left: mid - vw / 2, top: y, right: mid + vw / 2 + 1, bottom: y + h };
-    cv.draw_text(sel, &mut a.clone(), FontId::Footnote, if select_on { t.ink } else { t.muted }, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    if offer_select {
+        cv.draw_text(sel, &mut a.clone(), FontId::Footnote, if select_on { t.ink } else { t.muted }, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    }
     out.version_rc = RECT::default();
     if stacked {
         v = RECT { left, top: y - px(22), right, bottom: y - px(2) };
@@ -370,7 +372,7 @@ pub fn sidebar_footer_paint(cv: &mut Canvas, rc: &RECT, out: &mut FooterRects, s
     cv.draw_glyph(FOOT_SIGN_OUT_GLYPH, &c, FontId::Icon, t.muted);
     a.left -= px(4);
     a.right += px(4);
-    out.select_rc = a;
+    out.select_rc = if offer_select { a } else { RECT::default() };
     out.ssh_rc = ssh;
     out.settings_rc = g;
     out.signout_rc = c;

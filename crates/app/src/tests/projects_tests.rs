@@ -4,7 +4,8 @@
 use crate::pane::Pane;
 use crate::screens::ScreenRef;
 use crate::screens::projects::{
-    self, ACT_BACK, ACT_BOARD, ACT_FOLD_SESSION, ACT_OPEN_PROJECT, ACT_OPEN_SESSION, ACT_PICK, ACT_SIGN_OUT, SessionsScreen,
+    self, ACT_ALL, ACT_BACK, ACT_BOARD, ACT_FOLD_SESSION, ACT_OPEN_PROJECT, ACT_OPEN_SESSION, ACT_PICK, ACT_PIN_SESSION, ACT_SIGN_OUT,
+    ID_SESSION_SEARCH, SessionsScreen,
 };
 use crate::store::{self, with_store};
 use crate::testing::{self, FIXTURE_TOKEN, ScreenFixture};
@@ -16,10 +17,11 @@ use briareus_core::models::{Project, Route};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
-use windows::Win32::UI::WindowsAndMessaging::IDOK;
+use windows::Win32::UI::WindowsAndMessaging::{IDOK, SetDlgItemTextW};
+use windows::core::w;
 
 const ROWS: &str = r#"{"sessions":[{"id":"a","repo":"o/one","status":"idle","title":"First"},{"id":"b","repo":"o/two","status":"running","title":"Second"},{"id":"c","repo":"other/repo","status":"closed"}]}"#;
-const PROJECT_ROWS: &str = r#"{"projects":[{"repo":"o/one"},{"repo":"o/two"}]}"#;
+const PROJECT_ROWS: &str = r#"{"projects":[{"repo":"o/one","label":"One"},{"repo":"o/two"}]}"#;
 static DIRS: AtomicUsize = AtomicUsize::new(0);
 
 fn routes(count: usize) -> Vec<Route> {
@@ -264,7 +266,7 @@ fn project_sessions_request_their_scope_and_open_the_project_board() {
 }
 
 #[test]
-fn projects_lists_only_projects_and_opens_a_projects_sessions() {
+fn projects_list_opens_a_projects_sessions() {
     let e = setup();
     let root = projects::new();
     e.pane.set_root(Some(root.clone()));
@@ -275,7 +277,8 @@ fn projects_lists_only_projects_and_opens_a_projects_sessions() {
     assert!(e.cache.value("sessions").is_none());
     with_store(|s| s.routes = routes(3));
     let doc = testing::draw(&root);
-    // Only the projects themselves, without cross-project session or pull request entries.
+    // The All shortcut has its own action, and project rows keep their indices.
+    assert!(doc.items.iter().any(|i| i.action == ACT_ALL));
     assert_eq!(doc.items.iter().filter(|i| i.action == ACT_OPEN_PROJECT).count(), 2);
     testing::action(&root, ACT_OPEN_PROJECT, 1);
     assert_eq!(e.pane.depth(), 2);
@@ -283,6 +286,73 @@ fn projects_lists_only_projects_and_opens_a_projects_sessions() {
     assert_eq!(project.id(), Some("sessions:o/two"));
     testing::action(&project, ACT_BACK, 0);
     assert_eq!(e.pane.top(), Some(root));
+}
+
+#[test]
+fn all_sessions_labels_each_project_and_searches_titles_and_branches() {
+    let e = setup();
+    let root = projects::new();
+    e.pane.set_root(Some(root.clone()));
+    e.answer(200, r#"{"sessions":[
+        {"id":"a","repo":"o/one","status":"idle","title":"First"},
+        {"id":"b","repo":"o/two","status":"running","title":"Second","branch":"release/Two"}
+    ]}"#);
+    root.with(|s, cx| s.refresh(cx));
+    e.f.pump(2);
+    testing::click(&root, "All");
+    let all = e.pane.top().unwrap();
+    assert_eq!(all.id(), Some("sessions-all"));
+    all.with(|s, cx| s.refresh(cx));
+    e.f.pump(1);
+
+    let rows = || {
+        let doc = testing::draw(&all);
+        doc.items.into_iter().filter(|i| i.action == ACT_OPEN_SESSION).map(|i| i.text.unwrap()).collect::<Vec<_>>()
+    };
+    assert_eq!(rows(), ["First · One", "Second · o/two"]);
+    for (query, expected) in [(w!("fIrSt"), "First · One"), (w!("RELEASE/"), "Second · o/two")] {
+        // SAFETY: writes to the child edit created by visible(true), which notifies the active pane.
+        unsafe { SetDlgItemTextW(e.pane.hwnd(), ID_SESSION_SEARCH, query) }.expect("the search edit exists");
+        assert_eq!(rows(), [expected]);
+    }
+    // SAFETY: clears the same child edit.
+    unsafe { SetDlgItemTextW(e.pane.hwnd(), ID_SESSION_SEARCH, w!("")) }.unwrap();
+    assert_eq!(rows(), ["First · One", "Second · o/two"]);
+}
+
+#[test]
+fn conversation_pins_reorder_rows_and_persist_per_server() {
+    let e = setup();
+    let origin = testing::unique_origin("session-pins");
+    with_store(|s| s.server = Some(origin.clone()));
+    e.answer(200, r#"{"sessions":[
+        {"id":"a","repo":"o/one","status":"idle"},
+        {"id":"b","repo":"o/one","status":"running","parentId":"a"}
+    ]}"#);
+    let open = || {
+        let s = e.open_sessions(&one());
+        e.f.pump(1);
+        s
+    };
+    let toggle_pin = |s: &ScreenRef| {
+        let doc = testing::draw(s);
+        let pin = doc.items.iter().find(|i| i.action == ACT_PIN_SESSION && i.arg == 1).expect("the worker has a pin control");
+        testing::action(s, pin.action, pin.arg);
+    };
+    let s = open();
+    assert_eq!(laid_out(&s).0, "a ^a b");
+    toggle_pin(&s);
+    assert_eq!(laid_out(&s).0, "b a");
+
+    let s = open();
+    assert_eq!(laid_out(&s).0, "b a");
+    with_store(|s| s.server = Some(testing::unique_origin("other-pins")));
+    assert_eq!(laid_out(&open()).0, "a ^a b");
+    with_store(|s| s.server = Some(origin));
+    let s = open();
+    toggle_pin(&s);
+    assert_eq!(laid_out(&s).0, "a ^a b");
+    assert_eq!(laid_out(&open()).0, "a ^a b");
 }
 
 /// Holds the saved file of `key` open without write sharing, so the cache cannot replace it.

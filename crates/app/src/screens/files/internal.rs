@@ -40,6 +40,7 @@ pub struct PullFiles {
     pub(crate) retried: bool,
     pub(crate) error: Option<String>,
     pub(crate) req: Slot,
+    pub(crate) archive: crate::project::archive::ArchiveDownload,
     // The tree, rebuilt when the list changes.
     pub(crate) nodes: Vec<TreeNode>,
     pub(crate) tree_files: usize,
@@ -59,6 +60,7 @@ pub(crate) const ACT_TOGGLE: i32 = 1;
 pub(crate) const ACT_RETRY: i32 = 2;
 pub(crate) const ACT_WRAP: i32 = 3;
 pub(crate) const ACT_OPEN_URL: i32 = 4;
+pub(crate) const ACT_ARCHIVE: i32 = 5;
 
 /// The actions the component uses from its `action_base` up (C `PULL_FILES_ACTIONS`).
 pub const ACTIONS: i32 = 8;

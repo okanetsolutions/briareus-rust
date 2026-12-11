@@ -7,7 +7,9 @@ use crate::screens::conversation::tools::{
     ACT_ALARM_DAILY, ACT_ALARM_ONCE, ACT_ALARMS, ACT_BTW, ACT_CANCEL_ALARM, ACT_OPEN_PUBLISHED_FILE, ACT_PUBLISH_FILE,
     ACT_RECOVERY, ACT_RESUME, ACT_TASK_HISTORY,
 };
-use crate::screens::conversation::{self, ACT_MENU_ITEM, ConversationScreen, MENU_LINK_PR, MENU_PULL, MENU_QA_LOOP, MENU_SESSION_TOOLS};
+use crate::screens::conversation::{
+    self, ACT_MENU_ITEM, ACT_REFRESH_OUTCOME, ConversationScreen, MENU_LINK_PR, MENU_PULL, MENU_QA_LOOP, MENU_SESSION_TOOLS,
+};
 use crate::screens::{HEADER_BUTTONS, HeaderInfo, ScreenRef};
 use crate::store::{self, with_store};
 use crate::testing::{ScreenFixture, action, draw, modal_answer};
@@ -634,5 +636,58 @@ fn session_tools_show_task_cost_history_to_read_only_tokens() {
     f.pump(1);
     assert_eq!(text_count(&screen, "Task not found"), 1);
     assert_eq!(f.writes(), 0);
+    screen.destroy();
+}
+
+#[test]
+fn uncertain_message_keeps_the_draft_until_an_explicit_refresh_succeeds() {
+    let mut available = routes();
+    available.push(route("POST", "/sessions/{sessionId}/messages", "manage"));
+    let mut f = ScreenFixture::new(available);
+    let screen = open_conversation(&mut f);
+    let send = || screen.with_as(|s: &mut ConversationScreen, cx| s.send_message(cx)).unwrap();
+    let draft = || with(&screen, |s| s.composer_text());
+    let response = r#"{"session":{"id":"background-test","status":"idle"},"events":[]}"#;
+    screen.with_as(|s: &mut ConversationScreen, cx| s.set_composer_text(cx, "Keep this reply"));
+    f.state().fail_write = true;
+    send();
+    f.pump(1);
+    assert_eq!(draft(), "Keep this reply");
+
+    f.state().read_response = Some(response.into());
+    screen.with_as(|s: &mut ConversationScreen, cx| s.refresh(cx, false));
+    f.pump(1);
+    send();
+    assert!(!with(&screen, |s| s.busy));
+
+    f.state().read_status = 503;
+    action(&screen, ACT_REFRESH_OUTCOME, 0);
+    send();
+    assert!(!with(&screen, |s| s.busy));
+    f.pump(1);
+    send();
+    assert!(!with(&screen, |s| s.busy));
+
+    f.state().read_status = 200;
+    f.state().read_response = Some(r#"{"session":{"id":"background-test","status":"idle"}}"#.into());
+    action(&screen, ACT_REFRESH_OUTCOME, 0);
+    f.pump(1);
+    send();
+    assert!(!with(&screen, |s| s.busy));
+
+    f.state().read_response = Some(response.into());
+    action(&screen, ACT_REFRESH_OUTCOME, 0);
+    f.pump(1);
+    assert_eq!(draft(), "Keep this reply");
+    assert_eq!(f.writes(), 1);
+    {
+        let mut state = f.state();
+        state.fail_write = false;
+        state.write_response = Some(r#"{"session":{"id":"background-test","status":"idle"}}"#.into());
+    }
+    send();
+    f.pump(2);
+    assert_eq!(f.writes(), 2);
+    assert!(draft().is_empty());
     screen.destroy();
 }
