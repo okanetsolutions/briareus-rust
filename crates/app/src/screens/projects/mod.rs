@@ -269,6 +269,13 @@ impl Screen for ProjectsScreen {
         }
     }
 
+    fn window_visible(&mut self, cx: &Cx, shown: bool) {
+        // Start the initial read before the window's first paint can delay the poll timer.
+        if shown && !self.loaded && store::with_store(|s| s.active) {
+            self.load(cx);
+        }
+    }
+
     fn command(&mut self, cx: &Cx, id: i32, code: i32, control: HWND) {
         if let Some(action) = FooterRects::command(id, code, control) {
             sidebar_common_action(cx.pane().as_ref(), action);

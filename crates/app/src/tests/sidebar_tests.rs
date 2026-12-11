@@ -84,7 +84,7 @@ fn a_project_opened_from_the_list_reads_its_conversations_at_once() {
     f.state().read_response = Some(thirty_projects());
     let s = projects::new();
     let pane = f.mount(&s);
-    // The list is the pane's root and polls as it does in the app: its first read comes from its own poll timer.
+    // Show the projects as the pane's root before opening a project's conversations on the same pane.
     pane.set_root(Some(s.clone()));
     let listed = run_messages_until(2000, || testing::find(&testing::draw(&s), "o/r2").is_some());
     assert!(listed, "the list's poll read the projects (reads: {})", f.reads());
