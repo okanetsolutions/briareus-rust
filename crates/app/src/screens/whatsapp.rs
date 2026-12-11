@@ -9,7 +9,7 @@ use crate::picture::{picture_decode, picture_fit};
 use crate::store::{self, Request};
 use crate::theme::{DT_LEFT, DT_WORDBREAK, FontId, Picture, px, theme};
 use briareus_core::Json;
-use briareus_core::whatsapp::{Account, Accounts, Conversation, Media, Message, next_offset, qr_png};
+use briareus_core::whatsapp::{Account, Accounts, Conversation, MAX_PAGE_OFFSET, Media, Message, next_offset, qr_png};
 use std::collections::HashSet;
 use std::os::windows::ffi::OsStrExt;
 use std::rc::Rc;
@@ -38,10 +38,13 @@ struct Pagination {
 }
 
 impl Pagination {
-    fn update(&mut self, offset: Option<i32>, next: Option<i32>) {
-        // Once an older page has loaded, only another older page advances its cursor.
+    fn update(&mut self, offset: Option<i32>, next: Option<i32>, added: usize) {
         if offset.is_some() || !self.loaded_older {
             self.next = next;
+        } else if let Some(next) = &mut self.next {
+            // New rows at the front move the boundary of the pages already loaded.
+            let added = i32::try_from(added).unwrap_or(i32::MAX);
+            *next = next.saturating_add(added).min(MAX_PAGE_OFFSET);
         }
         self.loaded_older |= offset.is_some();
     }
@@ -190,13 +193,13 @@ impl Inbox {
             let parsed = req.result.as_ref().is_some_and(|result| {
                 if operation == "whatsapp_messages" {
                     if let Some(messages) = Message::list(result) {
-                        s.merge_messages(messages);
-                        s.message_pages.update(offset, next_offset(result));
+                        let added = s.merge_messages(messages);
+                        s.message_pages.update(offset, next_offset(result), added);
                         return true;
                     }
                 } else if let Some(conversations) = Conversation::list(result) {
-                    s.merge_conversations(conversations, offset.is_some());
-                    s.conversation_pages.update(offset, next_offset(result));
+                    let added = s.merge_conversations(conversations, offset.is_some());
+                    s.conversation_pages.update(offset, next_offset(result), added);
                     return true;
                 }
                 false
@@ -206,7 +209,8 @@ impl Inbox {
         cx.relayout();
     }
 
-    fn merge_conversations(&mut self, mut page: Vec<Conversation>, older: bool) {
+    fn merge_conversations(&mut self, mut page: Vec<Conversation>, older: bool) -> usize {
+        let previous_count = self.conversations.as_ref().map_or(0, Vec::len);
         if older {
             let mut previous = self.conversations.take().unwrap_or_default();
             previous.append(&mut page);
@@ -216,15 +220,21 @@ impl Inbox {
         }
         let mut seen = HashSet::new();
         page.retain(|chat| seen.insert(chat.id.clone()));
+        let added = page.len().saturating_sub(previous_count);
         self.conversations = Some(page);
+        added
     }
 
-    fn merge_messages(&mut self, mut newest: Vec<Message>) {
-        newest.extend(self.messages.take().unwrap_or_default());
+    fn merge_messages(&mut self, mut newest: Vec<Message>) -> usize {
+        let previous = self.messages.take().unwrap_or_default();
+        let previous_count = previous.len();
+        newest.extend(previous);
         let mut seen = HashSet::new();
         newest.retain(|message| seen.insert(message.id.clone()));
         newest.sort_by(|a, b| b.timestamp.total_cmp(&a.timestamp));
+        let added = newest.len() - previous_count;
         self.messages = Some(newest);
+        added
     }
 
     fn load_qr(&mut self, cx: &Cx) {

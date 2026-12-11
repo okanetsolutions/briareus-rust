@@ -2,6 +2,8 @@
 
 use crate::{Json, browser::base64_decode};
 
+pub const MAX_PAGE_OFFSET: i32 = 100_000;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Account {
     pub id: String,
@@ -90,7 +92,7 @@ impl Message {
 
 pub fn next_offset(result: &Json) -> Option<i32> {
     let offset = result.get("nextOffset").int_or(0);
-    (1..=100_000).contains(&offset).then_some(offset)
+    (1..=MAX_PAGE_OFFSET).contains(&offset).then_some(offset)
 }
 
 pub fn qr_png(result: &Json) -> Option<Vec<u8>> {
