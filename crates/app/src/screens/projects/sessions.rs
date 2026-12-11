@@ -8,13 +8,13 @@ use super::{cache, projects_list, recount_findings};
 use crate::app;
 use crate::canvas::Canvas;
 use crate::common::Poller;
-use crate::doc::Doc;
+use crate::doc::{Doc, Paint};
 use crate::screens::conversation::{EN_CHANGE, control_text};
 use crate::screens::{Cx, Screen, ScreenFlags, ScreenRef};
 use crate::session_feed::SessionFeed;
 use crate::sidebar_footer_controls::FooterRects;
 use crate::store::{self, Request, Slot};
-use crate::theme::{DT_LEFT, DT_WORDBREAK, FontId, font, px, theme, theme_apply_control};
+use crate::theme::{DT_LEFT, DT_WORDBREAK, FontId, edit_line_height, font, px, theme, theme_apply_control};
 use briareus_core::credentials::{settings_read_session_pins, settings_write_session_pins};
 use briareus_core::json::Json;
 use briareus_core::models::{Project, Session, sessions_json, sessions_parse};
@@ -22,9 +22,9 @@ use briareus_core::session_tree::{SessionFolds, SessionNode, sessions_folded, se
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, EM_SETCUEBANNER};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_ESCAPE};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, GetKeyState, SetFocus, VK_CONTROL, VK_ESCAPE};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, ES_AUTOHSCROLL, HMENU, SW_HIDE, SendMessageW, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE,
+    CreateWindowExW, DestroyWindow, EN_KILLFOCUS, EN_SETFOCUS, ES_AUTOHSCROLL, HMENU, SW_HIDE, SendMessageW, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE,
     WM_SETFONT, WS_CHILD, WS_TABSTOP,
 };
 use windows::core::w;
@@ -333,8 +333,20 @@ impl Screen for SessionsScreen {
             doc_project_row(doc, w, self.project.title(), self.sessions.len() as i32, false, selected.as_deref() == Some(board_id.as_str()), false, px(PROJECT_ROW_H), ACT_BOARD, 0);
         }
         doc.space(px(6));
-        self.search_rc = RECT { left: px(8), top: doc.y, right: w - px(8), bottom: doc.y + px(27) };
-        doc.space(px(35));
+        // A rounded box with a search glyph, the edit inset in it (as the Files screen's Go to File box).
+        let h = px(32);
+        let fh = edit_line_height(FontId::Body);
+        let bx = RECT { left: px(8), top: doc.y, right: w - px(8), bottom: doc.y + h };
+        let search = self.search;
+        let i = doc.add(&bx, Paint::Custom(Box::new(move |_doc, _it, cv, rc| paint_search(search, cv, rc))));
+        if let Some(it) = doc.item_mut(i) {
+            it.action = ACT_FOCUS_SEARCH;
+            it.hover_fill = false;
+        }
+        let top = bx.top + (h - fh) / 2;
+        self.search_rc = RECT { left: bx.left + px(30), top, right: bx.right - px(10), bottom: top + fh };
+        doc.y = bx.bottom;
+        doc.space(px(8));
         if let Some(error) = &self.error {
             doc.notice(px(8), w - px(16), error);
             doc.space(px(8));
@@ -378,6 +390,12 @@ impl Screen for SessionsScreen {
                 }
             }
             ACT_BOARD if self.all_projects.is_none() => app::show_detail(board_screen(&self.project)),
+            ACT_FOCUS_SEARCH => {
+                if let Some(search) = self.search {
+                    // SAFETY: focuses our own child edit.
+                    let _ = unsafe { SetFocus(Some(search)) };
+                }
+            }
             ACT_NEW => {
                 if let Some(projects) = &self.all_projects {
                     app::show_detail(new_session_screen_new(None, projects));
@@ -520,7 +538,12 @@ impl Screen for SessionsScreen {
     }
 
     fn command(&mut self, cx: &Cx, id: i32, code: i32, control: HWND) {
-        if id == ID_SESSION_SEARCH && code == EN_CHANGE as i32 && self.search == Some(control) {
+        if id == ID_SESSION_SEARCH && (code == EN_SETFOCUS as i32 || code == EN_KILLFOCUS as i32) && self.search == Some(control) {
+            // The box's frame shows focus in the accent colour.
+            if let Some(pane) = cx.pane() {
+                pane.repaint();
+            }
+        } else if id == ID_SESSION_SEARCH && code == EN_CHANGE as i32 && self.search == Some(control) {
             self.query = control_text(self.search).trim().to_lowercase();
             self.clear_picks();
             if let Some(pane) = cx.pane() {
@@ -569,4 +592,14 @@ impl Screen for SessionsScreen {
             self.load(cx);
         }
     }
+}
+
+/// The search box's frame and glyph; the edit sits over it. Its fill matches the pane's edit background.
+fn paint_search(search: Option<HWND>, cv: &mut Canvas, rc: &RECT) {
+    let t = theme();
+    // SAFETY: a plain focus query.
+    let focused = search.is_some_and(|s| unsafe { GetFocus() } == s);
+    cv.fill_round_rect(rc, px(6), t.raise, if focused { t.accent_dim } else { t.line });
+    let g = RECT { left: rc.left + px(8), top: rc.top, right: rc.left + px(24), bottom: rc.bottom };
+    cv.draw_glyph('\u{E721}', &g, FontId::IconSmall, t.muted);
 }

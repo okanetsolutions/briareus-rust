@@ -66,6 +66,7 @@ pub const ACT_BULK_DELETE: i32 = 1106;
 pub const ACT_DELETE_ALL: i32 = 1107;
 pub const ACT_FOLD_SESSION: i32 = 1108;
 pub const ACT_PIN_SESSION: i32 = 1109;
+pub const ACT_FOCUS_SEARCH: i32 = 1110;
 pub(crate) const ID_SESSION_SEARCH: i32 = 0x5F31;
 
 thread_local! {
