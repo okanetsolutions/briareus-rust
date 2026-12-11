@@ -2,8 +2,8 @@
 //! (`/stats/server` and `/stats/sessions`), and the sessions' own Resources answered at once.
 
 use super::resources_tests::{
-    Answer, Steps, ch, destroy_window, expire, has_read, header, is_current, other_client, read_id, refresh, root_window,
-    route, show_window, swap_client, temp_cache, timer, until, visible,
+    Answer, Steps, ch, destroy_window, expire, has_read, header, is_current, lock_credentials, other_client, read_id,
+    refresh, root_window, route, show_window, swap_client, temp_cache, timer, until, visible,
 };
 use crate::detached;
 use crate::screens::resources::internal::{RESOURCES_OPEN, RESOURCES_POLL, ResourceKind, ResourcesScreen};
@@ -16,7 +16,7 @@ use briareus_core::cache::DiskCache;
 use briareus_core::credentials::{credentials_read, credentials_remove, credentials_save};
 use briareus_core::json::Json;
 use briareus_core::models::{Device, Session};
-use std::sync::Arc;
+use std::sync::{Arc, MutexGuard};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use windows::Win32::UI::WindowsAndMessaging::{SW_MINIMIZE, SW_RESTORE};
 
@@ -461,10 +461,12 @@ struct Auth {
     /// Per test and per process (`testing::unique_origin`): Credential Manager is shared by every test thread and
     /// every test process of this user, which the C suite ran one at a time.
     origin: String,
+    _credentials: MutexGuard<'static, ()>,
 }
 
 impl Auth {
     fn new(tag: &str) -> Auth {
+        let credentials = lock_credentials();
         let fx = Fx::new();
         let origin = crate::testing::unique_origin(&format!("server-resources-auth-tests-{tag}"));
         with_store(|s| {
@@ -475,7 +477,7 @@ impl Auth {
         private.set_num("memoryBytes", 99.0);
         assert!(fx._cache.store(&private, "server-private"));
         assert!(credentials_save(AUTH_TOKEN, &origin));
-        Auth { fx, origin }
+        Auth { fx, origin, _credentials: credentials }
     }
 }
 

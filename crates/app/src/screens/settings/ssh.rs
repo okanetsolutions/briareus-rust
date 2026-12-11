@@ -52,6 +52,8 @@ pub struct SshForm {
     pub(crate) req_save: Slot,
     pub(crate) req_delete: Slot,
     pub(crate) req_login: Slot,
+    req_monitor: Slot,
+    pub(crate) monitor_config: Option<String>,
     pub(crate) dirty: bool,
     pub(crate) filling: bool,
     pub(crate) shown: bool,
@@ -130,6 +132,9 @@ impl SshForm {
         }
         let confirmed = self.secrets.saved(&row, &req.args, self.sent_secrets);
         self.row = row.clone();
+        if self.row.get("monitoringEnabled").bool_is(false) || self.row.get("enabled").bool_is(false) {
+            self.clear_monitor_config();
+        }
         for key in SSH_SECRET_KEYS {
             self.row.remove(key);
         }
@@ -185,7 +190,7 @@ impl SshForm {
             return;
         }
         let operation = if self.id != 0.0 { "update_ssh_server" } else { "create_ssh_server" };
-        if store::is_pending(&self.req_save) || store::is_pending(&self.req_delete) || !store::supports(operation) {
+        if self.write_pending() || !store::supports(operation) {
             return;
         }
         let mut body = match self.body() {
@@ -217,7 +222,7 @@ impl SshForm {
     }
 
     fn delete(&mut self, cx: &Cx) {
-        if self.id == 0.0 || store::is_pending(&self.req_save) || store::is_pending(&self.req_delete) {
+        if self.id == 0.0 || self.write_pending() {
             return;
         }
         let name = self.row.get("label").str_nonempty().unwrap_or("this SSH server");
@@ -228,6 +233,73 @@ impl SshForm {
         let mut args = Json::object();
         args.set_num("id", self.id);
         self.req_delete = Some(store::call("delete_ssh_server", args, 0, cx.deliver(|s: &mut SshForm, cx, req| s.delete_done(cx, req))));
+        cx.header_changed();
+    }
+
+    pub(crate) fn write_pending(&self) -> bool {
+        store::is_pending(&self.req_save) || store::is_pending(&self.req_delete) || store::is_pending(&self.req_monitor)
+    }
+
+    pub(crate) fn monitor_offered(&self, operation: &str) -> bool {
+        self.id > 0.0 && store::with_store(|s| s.device.permission == "admin") && store::supports(operation)
+    }
+
+    fn clear_monitor_config(&mut self) {
+        if let Some(mut config) = self.monitor_config.take() {
+            wipe_string(&mut config);
+        }
+    }
+
+    fn change_monitor(&mut self, cx: &Cx, issue: bool) {
+        let (operation, title, message, button) = if issue {
+            ("issue_ssh_monitor_token", "Enable or rotate monitoring?",
+             "This creates a monitoring credential for the saved server. The previous token stops working immediately.", "Issue token")
+        } else {
+            ("revoke_ssh_monitor_token", "Revoke monitoring?",
+             "This invalidates the monitor token and stops accepting new resource samples from this server.", "Revoke")
+        };
+        if self.write_pending() || !self.monitor_offered(operation) || !app::confirm(title, message, Some(button), true) {
+            return;
+        }
+        if !cx.screen().is_live() || !self.shown || !self.current() || !self.monitor_offered(operation) {
+            return;
+        }
+        self.clear_monitor_config();
+        self.error = None;
+        let mut args = Json::object();
+        args.set_num("id", self.id);
+        self.req_monitor = Some(store::call(operation, args, 0, cx.deliver(move |s: &mut SshForm, cx, req: Request| {
+            s.req_monitor = None;
+            if !s.current() || !s.monitor_offered(operation) {
+                return;
+            }
+            let result = req.result.as_ref().unwrap_or(&Json::Null);
+            if !req.ok {
+                store::request_write_error_into(&mut s.error, &req);
+            } else if issue && result.get("serverId").num() == Some(s.id)
+                && result.get("token").str_nonempty().is_some() && result.get("endpoint").str_nonempty().is_some()
+            {
+                const CONFIG_KEYS: [&str; 5] = ["serverId", "endpoint", "token", "intervalSeconds", "retentionHours"];
+                let fields: Vec<_> = CONFIG_KEYS.iter().map(|key| format!("  \"{key}\": {}", result.get(key).serialize(false))).collect();
+                s.monitor_config = Some(format!("{{\n{}\n}}", fields.join(",\n")));
+                s.row.set_bool("monitoringEnabled", true);
+            } else if !issue && result.get("ok").bool_is(true) {
+                s.row.set_bool("monitoringEnabled", false);
+            } else {
+                s.error = Some("The server did not confirm the monitoring change.".into());
+            }
+            if s.error.is_none() {
+                loading::settings_ssh_changed();
+            }
+            if s.shown && let Some(error) = s.error.take() {
+                s.error_tab = ST_SERVER;
+                s.show_error(cx, error);
+            } else {
+                cx.relayout();
+                cx.header_changed();
+            }
+        })));
+        cx.relayout();
         cx.header_changed();
     }
 
@@ -288,6 +360,8 @@ impl Screen for SshForm {
         self.req_save = None;
         self.req_delete = None;
         self.req_login = None;
+        self.req_monitor = None;
+        self.clear_monitor_config();
         // C defers the release while a leave confirmation is up (`modal`/`retired`); a Rust screen's destroy already
         // waits for its running callback to return.
         self.release();
@@ -323,6 +397,8 @@ impl Screen for SshForm {
                 }
             }
             ACT_SSH_DELETE => self.delete(cx),
+            ACT_SSH_MONITOR_ISSUE => self.change_monitor(cx, true),
+            ACT_SSH_MONITOR_REVOKE => self.change_monitor(cx, false),
             ACT_SSH_TOGGLE => {
                 self.enabled = !self.enabled;
                 self.changed(cx);
@@ -435,6 +511,7 @@ impl Screen for SshForm {
                 }
             }
         } else {
+            self.clear_monitor_config();
             for edit in self.edits.iter().flatten() {
                 // SAFETY: hides our own child Edit.
                 unsafe {
@@ -445,6 +522,9 @@ impl Screen for SshForm {
     }
 
     fn can_leave(&mut self, cx: &Cx) -> bool {
+        if store::is_pending(&self.req_monitor) {
+            return false;
+        }
         // C refuses while its own confirmation is up (`modal`); a Rust screen asked from inside its running callback is
         // never asked again (the pane treats it as the one navigating).
         if !self.dirty {
@@ -516,6 +596,8 @@ pub fn ssh_settings_screen_new(row: Option<&Json>, defaults: Option<&Json>) -> S
         req_save: None,
         req_delete: None,
         req_login: None,
+        req_monitor: None,
+        monitor_config: None,
         dirty: false,
         filling: false,
         shown: false,
