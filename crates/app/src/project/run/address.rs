@@ -336,6 +336,9 @@ impl ProjectRun {
             doc.notice(0, w, error);
             doc.space(px(10));
         }
+        if store::supports("sessionsPreview") {
+            self.preview.layout(doc, 0, w, self.base + A_PREVIEW);
+        }
         let page = self.url.is_some() && !self.busy && self.web.as_ref().is_some_and(WebView::ready);
         if page && let Some(error) = &self.serve_error {
             doc.text(0, w, error, FontId::Footnote, t.danger, DT_SINGLELINE | DT_END_ELLIPSIS);

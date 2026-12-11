@@ -5,7 +5,7 @@ use super::internal::*;
 use super::pull_header::{conv_read, pull_author};
 use super::pull_loading::board_row;
 use crate::canvas::{Canvas, text_width};
-use crate::doc::Doc;
+use crate::doc::{ButtonStyle, Doc};
 use crate::screens::Cx;
 use crate::store::supports;
 use crate::theme::{
@@ -14,7 +14,7 @@ use crate::theme::{
 };
 use briareus_core::board::safe_web_url;
 use briareus_core::json::Json;
-use briareus_core::markdown::visible_markdown;
+use briareus_core::markdown::{md_block_images, md_parse, visible_markdown};
 use briareus_core::pull_conversation::{
     PullConversationFeed, pull_conversation_time, pull_conversation_timeline, pull_thread_review, pull_thread_root,
 };
@@ -182,7 +182,7 @@ fn feed_index(feed: PullConversationFeed) -> usize {
 
 /// The Conversation tab (C `screen_pulls_layout_conversation`).
 pub(crate) fn layout_conversation(s: &mut PullScreen, _cx: &Cx, doc: &mut Doc, c: Col) {
-    let s: &PullScreen = s;
+    s.qa_videos.clear();
     let t = theme();
     if let Some(e) = s.conv.iter().find_map(|f| f.error.as_deref()) {
         doc.notice(c.x, c.w, e);
@@ -193,7 +193,8 @@ pub(crate) fn layout_conversation(s: &mut PullScreen, _cx: &Cx, doc: &mut Doc, c
         return;
     }
     let null = Json::Null;
-    let items = |k: usize| s.conv[k].items.as_ref().unwrap_or(&null);
+    let (conv, recordings) = (&s.conv, &mut s.qa_videos);
+    let items = |k: usize| conv[k].items.as_ref().unwrap_or(&null);
     let (comments, reviews, lines) = (items(CONV_COMMENTS), items(CONV_REVIEWS), items(CONV_REVIEW_COMMENTS));
     let entries = pull_conversation_timeline(comments, reviews, lines);
     for (e, en) in entries.iter().enumerate() {
@@ -210,6 +211,17 @@ pub(crate) fn layout_conversation(s: &mut PullScreen, _cx: &Cx, doc: &mut Doc, c
             bx = b;
             if !layout_comment_body(doc, ix, iw, v) {
                 doc.text(ix, iw, "No description provided.", FontId::CalloutItalic, t.secondary, DT_WORDBREAK);
+            }
+            if crate::screens::video::qa_offered() {
+                let body = visible_markdown(v.get("body").str().unwrap_or(""));
+                for file in md_parse(&body).iter().flat_map(md_block_images).filter_map(|image| crate::screens::video::qa_file(&image.url)) {
+                    if !recordings.contains(&file) {
+                        let name = file.rsplit('/').next().unwrap_or(&file);
+                        doc.space(px(6));
+                        doc.button(ix, 0, &format!("Play {name}"), ButtonStyle::Bordered, ACT_CONV_VIDEO, recordings.len() as isize, true);
+                        recordings.push(file);
+                    }
+                }
             }
         } else if feed == CONV_REVIEWS {
             let (verdict, glyph, color) = review_verdict(v);

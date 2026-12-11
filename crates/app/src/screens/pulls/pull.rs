@@ -77,11 +77,12 @@ fn intersect(a: &RECT, b: &RECT) -> Option<RECT> {
 
 /// F5: reads everything again; on the Run tab it reloads the page, as in a browser (C `screen_pulls_pull_refresh`).
 pub(crate) fn pull_refresh(s: &mut PullScreen, cx: &Cx) {
-    if s.tab == PR_TAB_RUN
-        && let Some(web) = &mut s.web
-    {
-        web.reload();
-        return;
+    if s.tab == PR_TAB_RUN {
+        super::pull_preview::read_preview(s, cx);
+        if let Some(web) = &mut s.web {
+            web.reload();
+            return;
+        }
     }
     // Refreshing is how an uncertain start is checked: its conversation is listed in the Sessions tab if it began.
     s.uncertain = false;
@@ -135,6 +136,7 @@ impl Screen for PullScreen {
         }
         s.files = None;
         s.req_run = None;
+        s.preview_record.request = None;
         s.req_profiles = None;
         s.req_log = None;
         kill_timer(cx, TIMER_RUN_LOG);

@@ -200,6 +200,8 @@ pub(crate) const ACT_REVIEW_DECISION_VERDICT: i32 = 1141;
 pub(crate) const ACT_REVIEW_DECISION_VERIFICATION: i32 = 1142;
 pub(crate) const ACT_REVIEW_DECISION_SAVE: i32 = 1143;
 pub(crate) const ACT_REVIEW_DECISION_CANCEL: i32 = 1144;
+pub(crate) const ACT_RUN_PREVIEW: i32 = 1145;
+pub(crate) const ACT_CONV_VIDEO: i32 = 1146;
 /// The Files changed tab's own actions, PULL_FILES_ACTIONS of them.
 pub(crate) const ACT_FILES_BASE: i32 = 1200;
 
@@ -382,6 +384,8 @@ pub(crate) struct PullScreen {
     pub profiles: Vec<String>,
     pub profiles_read: bool,
     pub req_run: Slot,
+    pub preview_record: crate::screens::preview::Preview,
+    pub qa_videos: Vec<String>,
     pub req_profiles: Slot,
     /// The log of the Run under way, from its session's transcript: `log_session` is the session followed (found in the
     /// Sessions list while `serve_pull` prepares it).

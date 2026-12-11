@@ -34,6 +34,7 @@ pub(crate) const ACT_EXPAND: i32 = 1009;
 pub(crate) const ACT_DETACH: i32 = 1010;
 pub(crate) const ACT_DOCK: i32 = 1011;
 pub(crate) const ACT_CLOSE_PANE: i32 = 1012;
+pub(crate) const ACT_PREVIEW_FEEDBACK: i32 = 1013;
 
 pub(crate) const TIMER_POLL: usize = 1;
 pub(crate) const TIMER_RECONNECT: usize = 2;
@@ -80,6 +81,8 @@ pub(crate) struct BrowserScreen {
     pub req_state: Slot,
     pub req_toggle: Slot,
     pub req_input: Slot,
+    pub req_screenshot: Slot,
+    pub screenshot_error: Option<String>,
     /// Reads the state while the browser is down: the agent's next turn starts it.
     pub poller: Poller,
     pub feed: Option<Feed>,
@@ -121,6 +124,8 @@ impl BrowserScreen {
             req_state: None,
             req_toggle: None,
             req_input: None,
+            req_screenshot: None,
+            screenshot_error: None,
             poller: Poller::default(),
             feed: None,
             failures: 0,

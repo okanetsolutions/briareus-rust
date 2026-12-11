@@ -257,6 +257,19 @@ impl ConversationScreen {
             header_button(info, 0xE8A7, "Pull request", ACT_MENU_ITEM + MENU_PULL, true, false);
             return;
         }
+        if store::supports("sessionsPreview") {
+            if let Some(url) = &self.preview.url {
+                if info.buttons.len() < HEADER_BUTTONS {
+                    info.buttons.push(HeaderButton {
+                        glyph: '\u{E8A7}', action: ACT_PREVIEW, enabled: true,
+                        label: "Preview".into(), tip: Some(url.clone()), ..Default::default()
+                    });
+                }
+            } else if let Some(status) = &self.preview.status {
+                info.subtitle.push_str(" · ");
+                info.subtitle.push_str(status);
+            }
+        }
         if store::supports("session_stats") {
             header_button(info, 0xE9D9, "Resources", ACT_MENU_ITEM + MENU_RESOURCES, true, false);
         }
@@ -380,6 +393,7 @@ impl ConversationScreen {
             return;
         }
         match action {
+            ACT_PREVIEW if !self.removed => self.preview.open(),
             ACT_ANSWER => {
                 let (seq, index) = ((arg >> 8) as i32, (arg & 0xFF) as usize);
                 let label = self

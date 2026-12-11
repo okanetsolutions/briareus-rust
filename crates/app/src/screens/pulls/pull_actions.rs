@@ -263,10 +263,16 @@ pub(crate) fn pull_action(s: &mut PullScreen, cx: &Cx, action: i32, arg: isize, 
         }
         ACT_RUN_PROFILE => run_pick_profile(s, cx, pt),
         ACT_RUN_RETRY => run_start(s, cx),
+        ACT_RUN_PREVIEW => s.preview_record.open(),
         ACT_WEB_BROWSER => {
             let url = s.web.as_ref().and_then(|w| w.url()).or(s.run_url.as_deref());
             if let Some(url) = url {
                 open_web_url(url);
+            }
+        }
+        ACT_CONV_VIDEO if s.tab == PR_TAB_CONVERSATION && crate::screens::video::qa_offered() => {
+            if let (Some(file), Some(pane)) = (s.qa_videos.get(arg as usize), cx.pane()) {
+                pane.push(crate::screens::video::new_recording(file));
             }
         }
         ACT_CONV_URL => {

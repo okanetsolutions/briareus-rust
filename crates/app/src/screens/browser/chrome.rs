@@ -259,7 +259,7 @@ impl BrowserScreen {
             doc.text_at(&rc, "Browser", FontId::FootnoteSemibold, t.ink, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         }
         doc.y = top + bar + px(4);
-        let notice = self.error.clone().or_else(|| self.state_error.clone());
+        let notice = self.error.clone().or_else(|| self.state_error.clone()).or_else(|| self.screenshot_error.clone());
         if !self.state_read || !self.state.running {
             doc.space(px(8));
             if let Some(notice) = &notice {
@@ -333,6 +333,17 @@ impl BrowserScreen {
                 DT_SINGLELINE | DT_END_ELLIPSIS,
             );
             doc.space(px(6));
+        }
+        if self.feedback_url().is_some() {
+            doc.button(0, 0, "Preview feedback", ButtonStyle::Bordered, ACT_PREVIEW_FEEDBACK, 0, true);
+            doc.space(px(6));
+        }
+        {
+            let picture = self.picture.borrow();
+            if picture.pixels.is_some() && picture.fw == 0 {
+                doc.text(0, w, "Browser screenshot", FontId::Caption, t.muted, DT_SINGLELINE);
+                doc.space(px(6));
+            }
         }
         // The picture fills what is left of the pane.
         let view = cx.pane().map(|p| p.content_rect()).unwrap_or_default();

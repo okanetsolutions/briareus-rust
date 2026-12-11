@@ -19,11 +19,12 @@ use windows::Win32::Foundation::{E_POINTER, HWND, RECT, S_OK};
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW};
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RRF_SUBKEY_WOW6432KEY, RegGetValueW};
-use windows::Win32::UI::Shell::{FOLDERID_LocalAppData, KNOWN_FOLDER_FLAG, SHGetKnownFolderPath};
+use windows::Win32::UI::Shell::{FOLDERID_LocalAppData, KNOWN_FOLDER_FLAG, SHCreateMemStream, SHGetKnownFolderPath};
 use windows::core::{BOOL, GUID, HRESULT, IUnknown, Interface, PCWSTR, PWSTR, s, w};
 
 // ICoreWebView2Environment
 const ENV_CREATE_CONTROLLER: usize = 3;
+const ENV_CREATE_RESOURCE_RESPONSE: usize = 4;
 // ICoreWebView2Controller
 const CTRL_PUT_IS_VISIBLE: usize = 4;
 const CTRL_PUT_BOUNDS: usize = 6;
@@ -47,11 +48,15 @@ const CORE_ADD_WEB_RESOURCE_REQUESTED: usize = 55;
 const CORE_ADD_WEB_RESOURCE_REQUESTED_FILTER: usize = 57;
 // ICoreWebView2WebResourceRequestedEventArgs, ICoreWebView2WebResourceRequest, ICoreWebView2HttpRequestHeaders
 const ARGS_GET_REQUEST: usize = 3;
+const ARGS_PUT_RESPONSE: usize = 5;
 const REQUEST_GET_URI: usize = 3;
 const REQUEST_GET_HEADERS: usize = 9;
 const HEADERS_SET_HEADER: usize = 6;
 // COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL
 const RESOURCE_CONTEXT_ALL: i32 = 0;
+
+/// Intercepted only by the player that owns the downloaded recording.
+pub(crate) const VIDEO_RESOURCE_URL: &str = "https://briareus-video.invalid/recording.webm";
 
 /// The Cloudflare Access service token (`GET /preview/access`): sent as CF-Access-Client-Id and CF-Access-Client-Secret
 /// with every request to a host ending in `.` + `host_suffix`, and to no other (C `WebViewAccess`). It is copied.
@@ -152,6 +157,8 @@ struct Inner {
     can_back: Cell<bool>,
     can_forward: Cell<bool>,
     access: Option<AccessToken>,
+    video: Option<Rc<Vec<u8>>>,
+    environment: OnceCell<IUnknown>,
     changed: RefCell<Option<Rc<dyn Fn()>>>,
 }
 
@@ -224,6 +231,8 @@ type ExecuteScript = unsafe extern "system" fn(Unknown, PCWSTR, Unknown) -> HRES
 type AddHandler = unsafe extern "system" fn(Unknown, Unknown, *mut i64) -> HRESULT;
 type AddFilter = unsafe extern "system" fn(Unknown, PCWSTR, i32) -> HRESULT;
 type SetHeader = unsafe extern "system" fn(Unknown, PCWSTR, PCWSTR) -> HRESULT;
+type PutResponse = unsafe extern "system" fn(Unknown, Unknown) -> HRESULT;
+type CreateResponse = unsafe extern "system" fn(Unknown, Unknown, i32, PCWSTR, PCWSTR, *mut Unknown) -> HRESULT;
 type CreateController = unsafe extern "system" fn(Unknown, HWND, Unknown) -> HRESULT;
 
 /// # Safety
@@ -382,7 +391,9 @@ static PAGE_CHANGED: HandlerVtbl<EventFn> =
 unsafe extern "system" fn resource_requested(h: *mut Handler, _sender: Unknown, args: Unknown) -> HRESULT {
     // SAFETY: WebView2 invokes a live handler.
     let wv = unsafe { state(h) };
-    let Some(access) = wv.access.as_ref().filter(|_| !wv.closed.get() && !args.is_null()) else { return S_OK };
+    if wv.closed.get() || args.is_null() {
+        return S_OK;
+    }
     // SAFETY: `args` is the event's ICoreWebView2WebResourceRequestedEventArgs, borrowed for the call; what its getters
     // return is owned and released by the wrappers.
     unsafe {
@@ -396,7 +407,23 @@ unsafe extern "system" fn resource_requested(h: *mut Handler, _sender: Unknown, 
             return S_OK;
         }
         let Some(url) = take_string(uri) else { return S_OK };
-        let Some(headers) = access.headers(&url) else { return S_OK };
+        if url == VIDEO_RESOURCE_URL
+            && let (Some(video), Some(env)) = (&wv.video, wv.environment.get())
+        {
+            // An independent stream for every request, including an explicit player reload.
+            let Some(stream) = SHCreateMemStream(Some(video)) else { return S_OK };
+            let mut response = std::ptr::null_mut();
+            let hr = method::<CreateResponse>(env.as_raw(), ENV_CREATE_RESOURCE_RESPONSE)(
+                env.as_raw(), stream.as_raw(), 200, w!("OK"),
+                w!("Content-Type: video/webm\r\nAccess-Control-Allow-Origin: *\r\nCache-Control: no-store"),
+                &mut response,
+            );
+            if hr.is_ok() && let Some(response) = owned(response) {
+                let _ = method::<PutResponse>(args, ARGS_PUT_RESPONSE)(args, response.as_raw());
+            }
+            return S_OK;
+        }
+        let Some(headers) = wv.access.as_ref().and_then(|access| access.headers(&url)) else { return S_OK };
         let mut list: Unknown = std::ptr::null_mut();
         if method::<GetPtr>(request.as_raw(), REQUEST_GET_HEADERS)(request.as_raw(), &mut list).is_err() {
             return S_OK;
@@ -458,11 +485,18 @@ unsafe extern "system" fn controller_created(h: *mut Handler, hr: HRESULT, contr
         add_handler(&core, CORE_ADD_SOURCE_CHANGED, ev);
         add_handler(&core, CORE_ADD_HISTORY_CHANGED, ev);
         handler_release(ev);
-        if wv.access.is_some() {
+        if wv.access.is_some() || wv.video.is_some() {
             let rr = handler_new(&RESOURCE_REQUESTED, wv);
             add_handler(&core, CORE_ADD_WEB_RESOURCE_REQUESTED, rr);
             handler_release(rr);
-            let _ = method::<AddFilter>(core.as_raw(), CORE_ADD_WEB_RESOURCE_REQUESTED_FILTER)(core.as_raw(), w!("*"), RESOURCE_CONTEXT_ALL);
+            let resource = if wv.video.is_some() { utf8_to_wide(VIDEO_RESOURCE_URL) } else { utf8_to_wide("*") };
+            let hr = method::<AddFilter>(core.as_raw(), CORE_ADD_WEB_RESOURCE_REQUESTED_FILTER)(
+                core.as_raw(), PCWSTR(resource.as_ptr()), RESOURCE_CONTEXT_ALL,
+            );
+            if hr.is_err() && wv.video.is_some() {
+                wv.fail("The browser would not load the recording", hr);
+                return S_OK;
+            }
         }
         // The page may have moved to another window while the browser started.
         let c = controller.as_raw();
@@ -494,6 +528,12 @@ unsafe extern "system" fn environment_created(h: *mut Handler, hr: HRESULT, env:
     if hr.is_err() || env.is_null() {
         wv.fail("The browser runtime did not start", hr);
         return S_OK;
+    }
+    if wv.video.is_some() {
+        // SAFETY: the callback borrows the new environment; cloning takes our own reference.
+        if let Some(env) = unsafe { IUnknown::from_raw_borrowed(&env) }.cloned() {
+            let _ = wv.environment.set(env);
+        }
     }
     let next = handler_new(&CONTROLLER_CREATED, wv);
     // SAFETY: CreateCoreWebView2Controller on the borrowed environment; it AddRefs the handler it keeps.
@@ -608,15 +648,23 @@ impl WebView {
     /// whenever the page's title, address or the browser's state changes. `access` may be `None`; it is copied. A
     /// failure shows in [`WebView::error`] (C `webview_new`). Tests never start the runtime.
     pub fn new(parent: HWND, url: &str, access: Option<&WebViewAccess>, changed: Box<dyn Fn()>) -> WebView {
-        Self::start(parent, url, false, access, changed)
+        Self::start(parent, url, false, access, None, changed)
     }
 
     /// Starts a browser that opens the given HTML as its top-level page.
     pub fn new_html(parent: HWND, html: &str, changed: Box<dyn Fn()>) -> WebView {
-        Self::start(parent, html, true, None, changed)
+        Self::start(parent, html, true, None, None, changed)
     }
 
-    fn start(parent: HWND, content: &str, is_html: bool, access: Option<&WebViewAccess>, changed: Box<dyn Fn()>) -> WebView {
+    /// Starts a local HTML player with one in-memory WebM resource.
+    pub(crate) fn new_html_with_video(parent: HWND, html: &str, video: Rc<Vec<u8>>, changed: Box<dyn Fn()>) -> WebView {
+        Self::start(parent, html, true, None, Some(video), changed)
+    }
+
+    fn start(
+        parent: HWND, content: &str, is_html: bool, access: Option<&WebViewAccess>, video: Option<Rc<Vec<u8>>>,
+        changed: Box<dyn Fn()>,
+    ) -> WebView {
         let changed: Rc<dyn Fn()> = Rc::from(changed);
         let inner = Rc::new(Inner {
             closed: Cell::new(false),
@@ -632,6 +680,8 @@ impl WebView {
             can_back: Cell::new(false),
             can_forward: Cell::new(false),
             access: AccessToken::from_access(access),
+            video,
+            environment: OnceCell::new(),
             changed: RefCell::new(Some(changed)),
         });
         let create = if cfg!(test) { None } else { runtime_entry() };

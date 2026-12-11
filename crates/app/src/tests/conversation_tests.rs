@@ -312,3 +312,54 @@ fn conversation_qa_and_link_pr_controls_require_their_route_and_manage_permissio
     assert!(!shown(MENU_LINK_PR));
     screen.destroy();
 }
+
+#[test]
+fn the_preview_header_uses_the_record_for_a_read_token() {
+    use crate::screens::conversation::ACT_PREVIEW;
+    use std::sync::Mutex;
+
+    for offered in [false, true] {
+        let mut routes = routes();
+        if offered {
+            routes.push(route("GET", "/sessions/{id}/preview", "read"));
+        }
+        let mut f = ScreenFixture::new(routes);
+        f.set_permission("read");
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let calls = seen.clone();
+        f.wrap_transport(move |fixture, req| {
+            calls.lock().unwrap().push((req.method.to_string(), req.url.to_string()));
+            fixture.round_trip(req)
+        });
+        f.state().read_response = Some(r#"{"links":[{"url":"https://preview.example/page"}]}"#.into());
+        let s = conversation::new(&session(r#"{"id":"s1","status":"idle"}"#));
+        f.mount(&s);
+        s.with(|s, cx| s.visible(cx, true));
+        if offered {
+            f.pump(1);
+            assert_eq!(*seen.lock().unwrap(), [("GET".into(), "https://example.com/api/v1/sessions/s1/preview".into())]);
+            let button = header(&s).buttons.into_iter().find(|it| it.action == ACT_PREVIEW).unwrap();
+            assert!(button.enabled);
+            assert_eq!(button.tip.as_deref(), Some("https://preview.example/page"));
+
+            f.state().read_response = Some(r#"{"links":[]}"#.into());
+            s.with_as(|s: &mut ConversationScreen, cx| s.read_preview(cx));
+            f.pump(1);
+            assert!(header(&s).subtitle.contains("Preview unavailable"));
+            assert!(!header(&s).buttons.iter().any(|it| it.action == ACT_PREVIEW));
+
+            {
+                let mut state = f.state();
+                state.read_status = 404;
+                state.read_response = Some(r#"{"error":"Preview session missing"}"#.into());
+            }
+            s.with_as(|s: &mut ConversationScreen, cx| s.read_preview(cx));
+            f.pump(1);
+            assert!(header(&s).subtitle.contains("Preview session missing"));
+        } else {
+            assert!(!header(&s).buttons.iter().any(|it| it.action == ACT_PREVIEW));
+            assert!(seen.lock().unwrap().is_empty());
+        }
+        s.destroy();
+    }
+}

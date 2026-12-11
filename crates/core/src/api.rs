@@ -715,6 +715,18 @@ impl ApiClient {
         Ok(response.body)
     }
 
+    /// Reads a screenshot or QA recording from the paired server using the device token.
+    pub fn preview_file(&self, name: &str, mut args: Json) -> Result<Vec<u8>, ApiError> {
+        let route = api_route(name)
+            .filter(|r| matches!(r.name, "sessionsBrowserScreenshot" | "videosGet"))
+            .ok_or_else(|| ApiError::http(400, "Unknown call"))?;
+        let path = fill_path(route, &mut args)?;
+        let url = format!("{}{}", self.address.base_url, path);
+        self.send_bytes(TransportRequest {
+            method: route.method, url: &url, headers: &[("Accept", "*/*")], body: &[], timeout_ms: 0, cancel: None,
+        }).map(|r| r.body)
+    }
+
     /// One call by name, on its route. `timeout_ms` is for a call that answers only once its work is done; 0 leaves the
     /// 30-second default. A name not in the table, or a missing path argument, is refused with a 400 before any
     /// network call. Arguments that are not an object count as none.
@@ -1116,6 +1128,11 @@ pub static ROUTES: &[ApiRoute] = &[
     r("run_project_update", "POST", "settings/projects/{id}/update"),
     r("project_backup_status", "GET", "settings/projects/{id}/backup"),
     r("run_project_backup", "POST", "settings/projects/{id}/backup"),
+    // Preview and QA recordings.
+    r("sessionsPreview", "GET", "sessions/{id}/preview"),
+    r("sessionsPreviewFeedback", "POST", "sessions/{id}/preview/feedback"),
+    r("sessionsBrowserScreenshot", "GET", "sessions/{id}/browser/screenshot"),
+    r("videosGet", "GET", "videos/{file}"),
 ];
 
 /// The table entry for a call name, or `None` for a name this app does not make.
@@ -1162,7 +1179,13 @@ fn fill_path(route: &ApiRoute, rest: &mut Json) -> Result<String, ApiError> {
         path.push_str(&p[..open]);
         let close = open + p[open..].find('}').expect("route parameters are closed");
         let arg = &p[open + 1..close];
-        let value = url_value(rest.get(arg), true).ok_or_else(|| ApiError::http(400, &format!("Missing argument: {arg}")))?;
+        let value = if route.name == "videosGet" {
+            // The server's wildcard takes path segments, and OpenAPI renders it as {file}.
+            rest.get(arg).str_nonempty().filter(|file| file.split('/').all(crate::preview::video_segment))
+                .map(|file| file.split('/').map(url_encode).collect::<Vec<_>>().join("/"))
+        } else {
+            url_value(rest.get(arg), true)
+        }.ok_or_else(|| ApiError::http(400, &format!("Missing argument: {arg}")))?;
         path.push_str(&value);
         rest.remove(arg);
         p = &p[close + 1..];

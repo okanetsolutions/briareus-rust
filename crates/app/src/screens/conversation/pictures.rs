@@ -82,7 +82,9 @@ fn layout_video(doc: &mut Doc, x: i32, w: i32, image: &MdImage, urls: &Rc<RefCel
 /// `urls`.
 pub(crate) fn layout_picture(doc: &mut Doc, x: i32, w: i32, image: &MdImage, urls: &Rc<RefCell<Vec<String>>>) {
     if remote_video_url(&image.url) {
-        layout_video(doc, x, w, image, urls);
+        if crate::screens::video::qa_file(&image.url).is_none() || crate::screens::video::qa_offered() {
+            layout_video(doc, x, w, image, urls);
+        }
         return;
     }
     let info = image_cache::get(&image.url);
@@ -154,10 +156,18 @@ impl ConversationScreen {
         }
         let Some(url) = self.picture_url(arg) else { return true };
         if action == ACT_VIDEO_OPEN {
+            let video = if let Some(file) = crate::screens::video::qa_file(&url) {
+                if !crate::screens::video::qa_offered() {
+                    return true;
+                }
+                crate::screens::video::new_recording(&file)
+            } else {
+                crate::screens::video::new(&url)
+            };
             if let Some(pane) = cx.pane() {
                 // Back from the video, the conversation is where it was left, as from a picture.
                 self.return_scroll = if self.at_bottom { -1 } else { pane.scroll_y() };
-                pane.push(crate::screens::video::new(&url));
+                pane.push(video);
             }
         } else if action == ACT_PICTURE_ALLOW {
             image_cache::allow(&url);

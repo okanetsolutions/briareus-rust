@@ -56,6 +56,7 @@ pub const ACT_PICTURE_ALLOW: i32 = 1007;
 pub const ACT_PICTURE_RETRY: i32 = 1008;
 /// A video under a reply, which plays it in the app; the arg is as a picture's.
 pub const ACT_VIDEO_OPEN: i32 = 1009;
+pub const ACT_PREVIEW: i32 = 1050;
 /// Plus a MENU_ id: the header's buttons.
 pub const ACT_MENU_ITEM: i32 = 1100;
 
@@ -116,6 +117,7 @@ pub struct ConversationScreen {
     pub write_error: Option<String>,
     pub req_refresh: Slot,
     pub req_mutate: Slot,
+    preview: super::preview::Preview,
     /// The arguments of the write under way, as the C kept them on its request.
     pub mutate_args: Option<Json>,
     pub poller: Poller,
@@ -176,6 +178,7 @@ pub fn new(initial: &Session) -> ScreenRef {
         write_error: None,
         req_refresh: None,
         req_mutate: None,
+        preview: Default::default(),
         mutate_args: None,
         poller: Poller::default(),
         feed: None,
@@ -323,6 +326,18 @@ impl ConversationScreen {
         }
     }
 
+    pub(crate) fn read_preview(&mut self, cx: &Cx) {
+        if !self.removed && store::supports("sessionsPreview") {
+            let args = super::preview::session_args(self.initial.id());
+            self.preview.request = Some(store::call("sessionsPreview", args, 0, cx.deliver(
+                |s: &mut ConversationScreen, cx, req| {
+                    s.preview.done(req);
+                    cx.header_changed();
+                },
+            )));
+        }
+    }
+
     fn session_changed(&mut self, cx: &Cx) {
         self.poller.set_base(self.base_poll_ms());
         if cx.pane().and_then(|p| p.top()).as_ref() == Some(cx.screen()) {
@@ -357,6 +372,9 @@ impl ConversationScreen {
             }
         }
         if let Some(session) = snapshot {
+            if self.session().raw.get("serveLinks") != session.raw.get("serveLinks") {
+                self.read_preview(cx);
+            }
             self.snapshot = Some(session);
             self.session_changed(cx);
             cx.header_changed();
@@ -393,6 +411,9 @@ impl ConversationScreen {
             let result = req.result.clone().unwrap_or(Json::Null);
             let events = result.get("events");
             if let Some(next) = Session::parse(result.get("session")) {
+                if self.session().raw.get("serveLinks") != next.raw.get("serveLinks") {
+                    self.read_preview(cx);
+                }
                 self.snapshot = Some(next);
             }
             self.append_transcript(events, full);
@@ -620,6 +641,7 @@ impl ConversationScreen {
     /// Ctrl+R and F5: everything again, the pictures that failed with it.
     fn refresh_all(&mut self, cx: &Cx) {
         image_cache::retry_failed();
+        self.read_preview(cx);
         self.refresh(cx, true);
     }
 
@@ -659,6 +681,7 @@ impl Screen for ConversationScreen {
         self.feed = None;
         self.req_refresh = None;
         self.req_mutate = None;
+        self.preview.request = None;
         image_cache::unwatch(self.watch_id);
         self.poller.stop();
         Self::set_timer(cx, TIMER_WORKING, 0, false);
@@ -764,6 +787,7 @@ impl Screen for ConversationScreen {
             self.show_panel(cx);
             pane.stick_to_bottom(true);
             pane.show_bottom_button(true);
+            self.read_preview(cx);
             self.set_reading(cx, true);
             if self.session().is_active() {
                 Self::set_timer(cx, TIMER_WORKING, 120, true);

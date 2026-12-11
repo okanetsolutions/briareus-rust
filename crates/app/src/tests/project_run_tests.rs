@@ -530,3 +530,37 @@ fn the_tab_reads_the_token_before_its_browser_starts() {
     assert!(find(&doc, "Open in your browser instead \u{2197}").is_some());
     s.destroy();
 }
+
+#[test]
+fn run_tab_uses_the_preview_record_and_hides_its_link_without_the_route() {
+    for offered in [false, true] {
+        let mut routes = routes();
+        if offered {
+            routes.push(route("GET", "/sessions/{id}/preview", "read"));
+        }
+        let f = ScreenFixture::new(routes);
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let wire = seen.clone();
+        f.wrap_transport(move |_, req| {
+            wire.lock().unwrap().push((req.method.to_string(), req.url.to_string()));
+            if req.url.ends_with("/branches/serve") {
+                json(200, r#"{"session":{"id":"run1"},"url":"https://initial.example/"}"#)
+            } else {
+                json(200, r#"{"links":[{"url":"https://record.example/"}]}"#)
+            }
+        });
+        let s = host();
+        tab(&s, |run, cx| run.start(cx));
+        f.pump(1 + usize::from(offered));
+        let doc = draw(&s);
+        let link = doc.items.iter().find(|it| it.action == BASE + A_PREVIEW);
+        if offered {
+            assert_eq!(link.unwrap().tip.as_deref(), Some("https://record.example/"));
+            assert_eq!(seen.lock().unwrap()[1], ("GET".into(), "https://example.com/api/v1/sessions/run1/preview".into()));
+        } else {
+            assert!(link.is_none());
+            assert_eq!(seen.lock().unwrap().len(), 1);
+        }
+        s.destroy();
+    }
+}
