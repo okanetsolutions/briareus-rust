@@ -972,10 +972,14 @@ pub static ROUTES: &[ApiRoute] = &[
     // The SSH servers agents may run commands on, each held to one project; also for an admin token.
     r("ssh_requests", "GET", "ssh/requests"),
     r("ssh_decision", "POST", "ssh/requests/{id}/decision"),
+    r("ssh_servers", "GET", "ssh/servers"),
+    r("ssh_resources", "GET", "ssh/servers/{id}/resources"),
     r("settings_ssh_servers", "GET", "settings/ssh/servers"),
     r("create_ssh_server", "POST", "settings/ssh/servers"),
     r("update_ssh_server", "PUT", "settings/ssh/servers/{id}"),
     r("delete_ssh_server", "DELETE", "settings/ssh/servers/{id}"),
+    r("issue_ssh_monitor_token", "POST", "settings/ssh/servers/{id}/monitor-token"),
+    r("revoke_ssh_monitor_token", "DELETE", "settings/ssh/servers/{id}/monitor-token"),
     // A server's database login, opened: the Settings form reads the username back from it.
     r("ssh_db_credentials", "GET", "settings/ssh/servers/{id}/db-credentials"),
     // Admin registry for project GitHub identities; tokens are write-only.

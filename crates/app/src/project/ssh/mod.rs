@@ -20,6 +20,7 @@ mod scope;
 mod view;
 
 pub use scope::{servers_ssh_scope_changed, servers_ssh_sessions_reset};
+pub(crate) use scope::project_ssh_scope;
 
 use crate::app;
 use crate::screens::{Cx, Screen, WeakScreen};
@@ -59,6 +60,11 @@ pub struct ProjectSsh {
     pub(crate) loading: bool,
     pub(crate) error: Option<String>,
     pub(crate) req: Slot,
+    pub(crate) resources: Option<Json>,
+    pub(crate) resource_error: Option<String>,
+    /// Server IDs behind the history buttons in the last layout, even if a poll has just replaced the rows.
+    pub(crate) history_ids: Vec<f64>,
+    req_resources: Slot,
     /// The terminal's area, in content coordinates.
     pub(crate) term_rc: RECT,
     /// The session last given the keyboard.
@@ -167,6 +173,10 @@ impl ProjectSsh {
             loading: false,
             error: None,
             req: None,
+            resources: None,
+            resource_error: None,
+            history_ids: Vec::new(),
+            req_resources: None,
             term_rc: RECT::default(),
             focused: None,
             host: None,
@@ -219,6 +229,10 @@ impl ProjectSsh {
             return;
         }
         self.req = None;
+        self.req_resources = None;
+        self.resources = None;
+        self.resource_error = None;
+        self.history_ids.clear();
         self.rows = Json::array();
         self.folded = Json::object();
         self.error = None;
@@ -295,6 +309,9 @@ impl ProjectSsh {
     pub fn load(&mut self, cx: &Cx) {
         self.attach(cx);
         self.check_scope(cx);
+        if self.resources.is_none() && self.resource_error.is_none() {
+            self.load_resources(cx);
+        }
         if !self.current() || self.loaded || store::is_pending(&self.req) {
             return;
         }
@@ -312,6 +329,28 @@ impl ProjectSsh {
         self.req = None;
         self.loaded = false;
         self.load(cx);
+        self.load_resources(cx);
+    }
+
+    pub(crate) fn load_resources(&mut self, cx: &Cx) {
+        if !self.global || !self.current() || !store::supports("ssh_servers") || store::is_pending(&self.req_resources) {
+            return;
+        }
+        let done = self.deliver(cx, |p, cx, req: Request| {
+            p.req_resources = None;
+            if !p.current() || !store::supports("ssh_servers") {
+                return;
+            }
+            let servers = req.result.as_ref().map(|r| r.get("servers")).filter(|s| s.is_array());
+            if let Some(servers) = servers.filter(|_| req.ok) {
+                p.resources = Some(servers.clone());
+                p.resource_error = None;
+            } else {
+                p.resource_error = Some(req.error_or_unexpected());
+            }
+            relayout(cx);
+        });
+        self.req_resources = Some(store::call("ssh_servers", Json::object(), 0, done));
     }
 
     // MARK: - Connecting
@@ -418,7 +457,7 @@ impl ProjectSsh {
     pub fn action(&mut self, cx: &Cx, action: i32, arg: isize, _pt: POINT) -> bool {
         self.attach(cx);
         self.check_scope(cx);
-        if !self.current() || !offered() {
+        if !self.current() || !(offered() || (self.global && store::supports("ssh_servers"))) {
             return false;
         }
         if action < self.base || action >= self.base + PROJECT_SSH_ACTIONS {
@@ -428,7 +467,7 @@ impl ProjectSsh {
         match action - self.base {
             A_FOLDER => {
                 let projects = crate::screens::projects::projects_list();
-                let folders = ssh_server_folders(&self.rows, &projects, Some(""));
+                let folders = ssh_server_folders(self.global_rows(), &projects, Some(""));
                 if arg >= 0
                     && let Some(repo) = folders.at(arg as usize).get("repo").str()
                 {
@@ -440,6 +479,15 @@ impl ProjectSsh {
             A_SERVER => {
                 let row = if arg >= 0 { self.rows.at(arg as usize).clone() } else { Json::Null };
                 self.connect_row(cx, &row);
+            }
+            A_HISTORY if self.global && store::supports("ssh_resources") => {
+                if let Ok(i) = usize::try_from(arg)
+                    && let Some(&id) = self.history_ids.get(i)
+                    && let Some(row) = self.resource_row(id)
+                {
+                    app::push_from(cx.screen(), crate::screens::ssh_servers::history(row));
+                }
+                return true;
             }
             A_TAB => term::set_active(by_index(arg)),
             A_TAB_CLOSE => Self::close_term(by_index(arg)),
@@ -484,6 +532,7 @@ impl ProjectSsh {
             term::remove_listener(l);
         }
         self.req = None;
+        self.req_resources = None;
     }
 }
 
