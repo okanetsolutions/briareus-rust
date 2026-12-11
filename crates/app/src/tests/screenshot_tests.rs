@@ -634,13 +634,11 @@ fn screenshot_every_screen() {
     take("settings-new-provider-dark", Mode::Dark, &settings_form(settings::ACT_NEW_PROVIDER));
     take("settings-new-ssh-dark", Mode::Dark, &settings_form(settings::ACT_NEW_SSH));
     take("settings-new-forge-dark", Mode::Dark, &settings_form(settings::ACT_NEW_FORGE));
-    take("settings-new-mcp-dark", Mode::Dark, &settings_form(settings::ACT_NEW_MCP));
     take("settings-new-github-dark", Mode::Dark, &settings_form(settings::ACT_NEW_GITHUB));
     take("settings-new-envoyer-dark", Mode::Dark, &settings_form(settings::ACT_NEW_ENVOYER));
     take("settings-new-mail-dark", Mode::Dark, &settings_form(settings::ACT_NEW_MAIL));
     take("settings-home-assistant-dark", Mode::Dark, &settings_form(settings::ACT_OPEN_HOME));
     take("settings-personal-connections-dark", Mode::Dark, &settings_form(settings::ACT_PERSONAL_CONNECTIONS));
-    take("settings-sleep-dark", Mode::Dark, &settings_form(settings::ACT_SLEEP));
     take("new-session-dark", Mode::Dark, &|shot| {
         shot.open_project("okanet/okacore");
         shot.sidebar_action(ACT_NEW, 0);

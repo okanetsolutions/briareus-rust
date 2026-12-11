@@ -261,6 +261,8 @@ impl Screen for EnvoyerForm {
             return;
         }
         let w = doc.width;
+        // A gap under the header, as the other settings forms have under their tabs.
+        doc.space(px(16));
         if let Some(error) = &self.error {
             doc.notice_box(0, w, error);
         }

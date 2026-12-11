@@ -362,6 +362,8 @@ impl Screen for HomeScreen {
     }
 
     fn layout(&mut self, _cx: &Cx, doc: &mut Doc) {
+        // A gap under the header, as the other screens' first rows have.
+        doc.space(px(16));
         if !self.current() {
             note(doc, "Smart home requires access to Home Assistant on this server. Reopen this screen after reconnecting.");
             return;
