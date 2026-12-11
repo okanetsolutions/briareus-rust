@@ -416,12 +416,7 @@ impl ConversationScreen {
                 extra.set_num("index", arg as f64);
                 self.mutate(cx, "drop_message", Some(extra));
             }
-            ACT_REFRESH_OUTCOME => {
-                self.uncertain = false;
-                self.write_error = None;
-                self.refresh(cx, false);
-                cx.relayout();
-            }
+            ACT_REFRESH_OUTCOME => self.refresh_all(cx),
             ACT_DISMISS_ERROR => {
                 self.write_error = None;
                 cx.relayout();

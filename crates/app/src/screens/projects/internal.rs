@@ -48,6 +48,7 @@ pub(crate) const FOOT_BUTTON: i32 = 32;
 
 /// A project row; the arg is its index.
 pub const ACT_OPEN_PROJECT: i32 = 1000;
+pub const ACT_ALL: i32 = 1001;
 pub const ACT_SLACK: i32 = 1009;
 
 /// The lists' poll.
@@ -64,6 +65,8 @@ pub const ACT_BULK_CLOSE: i32 = 1105;
 pub const ACT_BULK_DELETE: i32 = 1106;
 pub const ACT_DELETE_ALL: i32 = 1107;
 pub const ACT_FOLD_SESSION: i32 = 1108;
+pub const ACT_PIN_SESSION: i32 = 1109;
+pub(crate) const ID_SESSION_SEARCH: i32 = 0x5F31;
 
 thread_local! {
     /// Approvals waiting for a decision, the ⚑ badge (C `screen_projects_g_waiting`).

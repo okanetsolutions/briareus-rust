@@ -37,6 +37,7 @@ pub(crate) const A_CLEAR_FIND: i32 = 9;
 pub(crate) const A_RETRY_FILE: i32 = 10;
 pub(crate) const A_MODE: i32 = 11;
 pub(crate) const A_INDEX_RETRY: i32 = 12;
+pub(crate) const A_ARCHIVE: i32 = 13;
 
 /// The finder's edit control id.
 pub(crate) const ID_FIND: i32 = 0x5F30;
@@ -99,6 +100,7 @@ pub struct ProjectFiles {
     pub(crate) loaded: bool,
     pub(crate) error: Option<String>,
     pub(crate) req: Slot,
+    pub(crate) archive: crate::project::archive::ArchiveDownload,
     /// The branch the tree shown was read for (`git_ref` then), whether from the server or the cache.
     pub(crate) tree_ref: Option<String>,
     /// Numbers each read of the tree, so a cached tree read for an earlier one is not taken.

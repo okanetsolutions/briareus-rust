@@ -58,6 +58,7 @@ impl ProjectFiles {
             loaded: false,
             error: None,
             req: None,
+            archive: Default::default(),
             tree_ref: None,
             tree_seq: 0,
             branches: Vec::new(),
@@ -126,6 +127,11 @@ impl ProjectFiles {
 
     pub(crate) fn active_file(&self) -> Option<&FileTab> {
         self.active_index().map(|a| &self.tabs[a])
+    }
+
+    fn archive_ref(&self) -> Option<&str> {
+        let tree = self.tree.as_ref().filter(|_| self.tree_ref == self.git_ref)?;
+        tree.sha.as_deref().filter(|sha| !sha.is_empty()).or_else(|| (!tree.git_ref.is_empty()).then_some(tree.git_ref.as_str()))
     }
 
     /// A tab's menu: close it, the others, or all of them.
@@ -200,6 +206,7 @@ impl ProjectTab for ProjectFiles {
         let tree_w = if wide { (w * 28 / 100).clamp(px(240), px(340)) } else { w };
         let gap = px(16);
         let file_top = doc.y;
+        self.archive.layout(doc, 0, tree_w, self.base + A_ARCHIVE, self.archive_ref());
         // The finder, and the branch being read when it changes.
         self.layout_find(cx, doc, 0, tree_w);
         // A tree shown while the branch is read: the one before, or the one kept from last time.
@@ -378,6 +385,12 @@ impl ProjectTab for ProjectFiles {
                     let _ = unsafe { SetFocus(Some(find)) };
                 }
             }
+            A_ARCHIVE => {
+                let git_ref = self.archive_ref().map(str::to_owned);
+                let done = self.host.deliver(cx, |p, cx, req| p.archive.done(cx, req));
+                self.archive.start(&self.repo, git_ref.as_deref(), done);
+                cx.relayout();
+            }
             A_CLEAR_FIND => {
                 self.find_clear();
                 relayout(cx);
@@ -448,6 +461,7 @@ impl ProjectTab for ProjectFiles {
     fn destroy(&mut self, cx: &Cx) {
         self.req = None;
         self.req_branches = None;
+        self.archive.request = None;
         // What was read so far is kept for next time.
         self.index_drop();
         if let Some(hwnd) = cx.hwnd() {

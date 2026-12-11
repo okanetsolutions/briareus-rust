@@ -7,6 +7,8 @@
 
 use crate::project::board::BoardTab;
 use crate::project::db::ProjectDb;
+use crate::project::deployments::ProjectDeployments;
+use crate::project::envoyer::ProjectEnvoyer;
 use crate::project::files::ProjectFiles;
 use crate::project::forge::ProjectForge;
 use crate::project::memories::ProjectMemories;
@@ -66,6 +68,8 @@ pub(crate) const ACT_BOARD_BASE: i32 = 1200;
 pub(crate) const ACT_REPO_FILES_BASE: i32 = 1220;
 /// The Memories tab's own actions.
 pub(crate) const ACT_MEMORIES_BASE: i32 = 1240;
+pub(crate) const ACT_DEPLOYMENTS_BASE: i32 = 1260;
+pub(crate) const ACT_ENVOYER_BASE: i32 = 1280;
 
 pub(crate) const TAB_PULLS: i32 = 0;
 pub(crate) const TAB_ISSUES: i32 = 1;
@@ -78,6 +82,8 @@ pub(crate) const TAB_BOARD: i32 = 7;
 pub(crate) const TAB_REVIEW: i32 = 8;
 pub(crate) const TAB_FILES: i32 = 9;
 pub(crate) const TAB_MEMORIES: i32 = 10;
+pub(crate) const TAB_DEPLOYMENTS: i32 = 11;
+pub(crate) const TAB_ENVOYER: i32 = 12;
 
 pub(crate) const TIMER_POLL: usize = 1;
 pub(crate) const TIMER_BOARD_RUN_LOG: usize = 3;
@@ -110,6 +116,8 @@ pub(crate) struct PullsScreen {
     pub run: Option<ProjectRun>,
     pub db: Option<ProjectDb>,
     pub forge: Option<ProjectForge>,
+    pub deployments: Option<ProjectDeployments>,
+    pub envoyer: Option<ProjectEnvoyer>,
     pub board_tab: Option<BoardTab>,
     pub files: Option<ProjectFiles>,
     pub memories: Option<ProjectMemories>,

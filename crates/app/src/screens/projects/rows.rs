@@ -5,7 +5,7 @@
 //! accent-tinted fill; a conversation is two lines (its dot and semibold title, then a muted "agent · branch · state ·
 //! age"), with hairlines between rows and rounded hover and selection fills (sidebar_kit.rs).
 
-use super::internal::ACT_FOLD_SESSION;
+use super::internal::{ACT_FOLD_SESSION, ACT_PIN_SESSION};
 use crate::canvas::{Canvas, text_width};
 use crate::doc::{Doc, Item, Paint};
 use crate::sidebar_kit::{
@@ -87,6 +87,7 @@ const SESSION_LINE2: i32 = 19;
 struct SessionRowData {
     title: String,
     provider: String,
+    project: String,
     branch: String,
     state: String,
     ago: String,
@@ -114,7 +115,7 @@ impl SessionRowData {
         let mut chars = self.state.chars();
         let state = chars.next().map(|c| c.to_uppercase().chain(chars).collect::<String>()).unwrap_or_default();
         let age = self.ago.strip_suffix(" ago").unwrap_or(&self.ago);
-        [self.provider.as_str(), self.branch_text(), state.as_str(), age]
+        [self.project.as_str(), self.provider.as_str(), self.branch_text(), state.as_str(), age]
             .into_iter()
             .filter(|s| !s.is_empty())
             .collect::<Vec<_>>()
@@ -169,7 +170,8 @@ fn paint_session_row(d: &SessionRowData, doc: &Doc, item: &Item, cv: &mut Canvas
         px(8)
     };
     let text_left = x + mark_w + px(9);
-    let mut l1 = RECT { left: text_left, top, right, bottom: top + line_h };
+    let title_right = if d.select_mode { right } else { right - px(23) };
+    let mut l1 = RECT { left: text_left, top, right: title_right, bottom: top + line_h };
     cv.draw_text(&d.title, &mut l1, FontId::BodySemibold, t.ink, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     // Line two: the muted metadata, on one line.
     let mut l2 = RECT { left: text_left, top: top + line_h, right, bottom: top + line_h + px(SESSION_LINE2) };
@@ -194,13 +196,14 @@ fn session_age(s: &Session) -> String {
 /// A conversation's row (C `screen_projects_doc_dashboard_session_row`). `depth` indents a worker under its
 /// orchestrator; `fold` is `None` for a conversation with no workers on the list, else whether they are hidden, and
 /// draws the chevron that toggles them.
-pub fn doc_dashboard_session_row(doc: &mut Doc, w: i32, s: &Session, lit: bool, select_mode: bool, picked: bool, action: i32, arg: isize, depth: i32, fold: Option<bool>) {
+pub fn doc_dashboard_session_row(doc: &mut Doc, w: i32, s: &Session, lit: bool, select_mode: bool, picked: bool, action: i32, arg: isize, depth: i32, fold: Option<bool>, project: Option<&str>, pinned: bool) {
     let raw = &s.raw;
     let pr = raw.get("prStatus");
     let pr_state = pr.get("state").str().map(|st| if st == "open" && pr.get("draft").bool_is(true) { "draft".to_string() } else { st.to_string() });
     let d = SessionRowData {
         title: s.display_title().to_string(),
         provider: s.provider().unwrap_or("").to_string(),
+        project: project.unwrap_or("").to_string(),
         branch: raw.get("branch").str_nonempty().unwrap_or("").to_string(),
         state: session_state(s),
         ago: session_age(s),
@@ -215,9 +218,25 @@ pub fn doc_dashboard_session_row(doc: &mut Doc, w: i32, s: &Session, lit: bool, 
     let gutter = px(8) + if select_mode { px(13) + px(8) } else { 0 } + d.indent;
     let h = px(SESSION_PAD) * 2 + px(SESSION_LINE1) + px(SESSION_LINE2);
     let top = doc.y;
-    let title = d.title.clone();
+    let title = project.map_or_else(|| d.title.clone(), |project| format!("{} · {project}", d.title));
     let i = doc.custom(0, w, h, Box::new(move |doc, item, cv, rc| paint_session_row(&d, doc, item, cv, rc)), action, arg);
     doc.items[i].text = Some(title);
+    if !select_mode {
+        let rc = RECT { left: w - px(33), top: top + px(SESSION_PAD), right: w - px(9), bottom: top + px(SESSION_PAD + SESSION_LINE1) };
+        let paint = move |doc: &Doc, item: &Item, cv: &mut Canvas, rc: &RECT| {
+            let t = theme();
+            let color = if pinned { t.accent } else if doc.item_hovered(item) { t.ink } else { t.muted };
+            cv.draw_glyph(if pinned { '\u{E77A}' } else { '\u{E718}' }, rc, FontId::IconSmall, color);
+        };
+        let k = doc.add(&rc, Paint::Custom(Box::new(paint)));
+        let item = &mut doc.items[k];
+        let label = if pinned { "Unpin conversation" } else { "Pin conversation" };
+        item.action = ACT_PIN_SESSION;
+        item.arg = arg;
+        item.hand = true;
+        item.tip = Some(label.to_string());
+        item.text = Some(label.to_string());
+    }
     let Some(folded) = fold else { return };
     // Over the row's gutter, beside its title line, so it takes the click before the row does.
     let line1 = top + px(SESSION_PAD);

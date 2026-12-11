@@ -3,7 +3,7 @@
 
 use super::attach_tests::route;
 use crate::doc::{ACTION_TIP, Doc};
-use crate::screens::conversation::{self, ACT_MENU_ITEM, ConversationScreen, MENU_LINK_PR, MENU_PULL, MENU_QA_LOOP};
+use crate::screens::conversation::{self, ACT_MENU_ITEM, ACT_REFRESH_OUTCOME, ConversationScreen, MENU_LINK_PR, MENU_PULL, MENU_QA_LOOP};
 use crate::screens::{HEADER_BUTTONS, HeaderInfo, ScreenRef};
 use crate::store::{self, with_store};
 use crate::testing::{ScreenFixture, action, draw, modal_answer};
@@ -362,4 +362,57 @@ fn the_preview_header_uses_the_record_for_a_read_token() {
         }
         s.destroy();
     }
+}
+
+#[test]
+fn uncertain_message_keeps_the_draft_until_an_explicit_refresh_succeeds() {
+    let mut available = routes();
+    available.push(route("POST", "/sessions/{sessionId}/messages", "manage"));
+    let mut f = ScreenFixture::new(available);
+    let screen = open_conversation(&mut f);
+    let send = || screen.with_as(|s: &mut ConversationScreen, cx| s.send_message(cx)).unwrap();
+    let draft = || with(&screen, |s| s.composer_text());
+    let response = r#"{"session":{"id":"background-test","status":"idle"},"events":[]}"#;
+    screen.with_as(|s: &mut ConversationScreen, cx| s.set_composer_text(cx, "Keep this reply"));
+    f.state().fail_write = true;
+    send();
+    f.pump(1);
+    assert_eq!(draft(), "Keep this reply");
+
+    f.state().read_response = Some(response.into());
+    screen.with_as(|s: &mut ConversationScreen, cx| s.refresh(cx, false));
+    f.pump(1);
+    send();
+    assert!(!with(&screen, |s| s.busy));
+
+    f.state().read_status = 503;
+    action(&screen, ACT_REFRESH_OUTCOME, 0);
+    send();
+    assert!(!with(&screen, |s| s.busy));
+    f.pump(1);
+    send();
+    assert!(!with(&screen, |s| s.busy));
+
+    f.state().read_status = 200;
+    f.state().read_response = Some(r#"{"session":{"id":"background-test","status":"idle"}}"#.into());
+    action(&screen, ACT_REFRESH_OUTCOME, 0);
+    f.pump(1);
+    send();
+    assert!(!with(&screen, |s| s.busy));
+
+    f.state().read_response = Some(response.into());
+    action(&screen, ACT_REFRESH_OUTCOME, 0);
+    f.pump(1);
+    assert_eq!(draft(), "Keep this reply");
+    assert_eq!(f.writes(), 1);
+    {
+        let mut state = f.state();
+        state.fail_write = false;
+        state.write_response = Some(r#"{"session":{"id":"background-test","status":"idle"}}"#.into());
+    }
+    send();
+    f.pump(2);
+    assert_eq!(f.writes(), 2);
+    assert!(draft().is_empty());
+    screen.destroy();
 }

@@ -100,23 +100,20 @@ fn settings_read(name: &str) -> Option<String> {
         if RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(key_name.as_ptr()), None, KEY_READ, &mut key) != ERROR_SUCCESS {
             return None;
         }
-        let mut buffer = [0u16; 1024];
-        let mut size = std::mem::size_of_val(&buffer) as u32;
+        let mut size = 0;
         let mut kind = REG_VALUE_TYPE::default();
-        let status = RegQueryValueExW(
-            key,
-            PCWSTR(value_name.as_ptr()),
-            None,
-            Some(&mut kind),
-            Some(buffer.as_mut_ptr() as *mut u8),
-            Some(&mut size),
-        );
+        let name = PCWSTR(value_name.as_ptr());
+        if RegQueryValueExW(key, name, None, Some(&mut kind), None, Some(&mut size)) != ERROR_SUCCESS || kind != REG_SZ {
+            let _ = RegCloseKey(key);
+            return None;
+        }
+        let mut buffer = vec![0u16; (size as usize).div_ceil(2) + 1];
+        let status = RegQueryValueExW(key, name, None, Some(&mut kind), Some(buffer.as_mut_ptr().cast()), Some(&mut size));
         let _ = RegCloseKey(key);
         if status != ERROR_SUCCESS || kind != REG_SZ {
             return None;
         }
-        let end = (size as usize / 2).min(1023);
-        let value = wide_to_utf8(&buffer[..end]);
+        let value = wide_to_utf8(&buffer);
         (!value.is_empty()).then_some(value)
     }
 }
@@ -148,8 +145,12 @@ pub fn settings_write_origin(origin: &str) {
 }
 
 pub fn settings_remove_origin() {
+    settings_remove("serverOrigin");
+}
+
+fn settings_remove(name: &str) {
     let key_name = utf8_to_wide(SETTINGS_KEY);
-    let value_name = utf8_to_wide("serverOrigin");
+    let value_name = utf8_to_wide(name);
     let mut key = HKEY::default();
     // SAFETY: NUL-terminated names and a key handle closed below.
     unsafe {
@@ -158,6 +159,24 @@ pub fn settings_remove_origin() {
         }
         let _ = RegDeleteValueW(key, PCWSTR(value_name.as_ptr()));
         let _ = RegCloseKey(key);
+    }
+}
+
+/// Conversation pins belong to one server and are independent of its response cache.
+pub fn settings_read_session_pins(origin: &str) -> Vec<String> {
+    settings_read(&format!("sessionPins:{origin}"))
+        .and_then(|value| crate::json::Json::parse_str(&value))
+        .map(|pins| pins.items().iter().filter_map(crate::json::Json::dup_nonempty).collect())
+        .unwrap_or_default()
+}
+
+pub fn settings_write_session_pins(origin: &str, pins: &[String]) {
+    let name = format!("sessionPins:{origin}");
+    if pins.is_empty() {
+        settings_remove(&name);
+    } else {
+        let value = crate::json::Json::Array(pins.iter().cloned().map(crate::json::Json::string).collect());
+        settings_write(&name, &value.serialize(false));
     }
 }
 

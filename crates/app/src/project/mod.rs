@@ -13,8 +13,11 @@
 //!
 //! Each tab uses `N` action numbers from the `action_base` its host gives it (C `PROJECT_<TAB>_ACTIONS`).
 
+pub(crate) mod archive;
 pub mod board;
 pub mod db;
+pub mod deployments;
+pub mod envoyer;
 pub mod files;
 pub mod forge;
 pub mod github;

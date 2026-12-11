@@ -11,10 +11,12 @@ pub mod sessions;
 mod toolbar;
 
 pub use internal::{
-    ACT_BACK, ACT_BOARD, ACT_BULK_CLOSE, ACT_BULK_DELETE, ACT_DASHBOARD, ACT_DELETE_ALL, ACT_FINDINGS, ACT_FOLD_SESSION, ACT_MAIL,
-    ACT_NEW, ACT_OPEN_PROJECT, ACT_OPEN_SESSION, ACT_PICK, ACT_SELECT, ACT_SELECT_ALL, ACT_SETTINGS, ACT_SIGN_OUT, ACT_SSH,
+    ACT_ALL, ACT_BACK, ACT_BOARD, ACT_BULK_CLOSE, ACT_BULK_DELETE, ACT_DASHBOARD, ACT_DELETE_ALL, ACT_FINDINGS, ACT_FOLD_SESSION, ACT_MAIL,
+    ACT_NEW, ACT_OPEN_PROJECT, ACT_OPEN_SESSION, ACT_PICK, ACT_PIN_SESSION, ACT_SELECT, ACT_SELECT_ALL, ACT_SETTINGS, ACT_SIGN_OUT, ACT_SSH,
     ACT_STATUS, ACT_WHATSAPP, TIMER_POLL, status_count, waiting,
 };
+#[cfg(test)]
+pub(crate) use internal::ID_SESSION_SEARCH;
 pub use sessions::{SessionsScreen, forget as sessions_forget};
 pub(crate) use toolbar::sign_out;
 pub use toolbar::{sidebar_common_action, sidebar_footer_height, sidebar_footer_paint, sidebar_top};
@@ -212,6 +214,11 @@ impl Screen for ProjectsScreen {
             doc.notice(px(8), w - px(16), error);
             doc.space(px(8));
         }
+        if self.loaded && store::supports("sessions") {
+            let h = px(rows::PROJECT_ROW_H);
+            rows::doc_project_row(doc, w, "All", self.counts.iter().sum(), self.busy.iter().any(|b| *b), false, true, h, ACT_ALL, 0);
+            doc.space(px(2));
+        }
         for (i, p) in self.projects.iter().enumerate() {
             let count = self.counts.get(i).copied().unwrap_or(0);
             let busy = self.busy.get(i).copied().unwrap_or(false);
@@ -235,6 +242,12 @@ impl Screen for ProjectsScreen {
         }
         if action == ACT_NEW {
             app::show_detail(sessions::new_session_screen_new(None, &self.projects));
+            return;
+        }
+        if action == ACT_ALL && self.loaded && store::supports("sessions") {
+            if let Some(pane) = pane {
+                pane.push(sessions::all(&self.projects));
+            }
             return;
         }
         if action == ACT_OPEN_PROJECT
@@ -270,7 +283,7 @@ impl Screen for ProjectsScreen {
     }
 
     fn footer_paint(&mut self, cx: &Cx, cv: &mut Canvas, rc: &RECT) {
-        sidebar_footer_paint(cv, rc, &mut self.footer, false);
+        sidebar_footer_paint(cv, rc, &mut self.footer, false, true);
         if let Some(hwnd) = cx.hwnd() {
             self.footer.place(hwnd);
         }

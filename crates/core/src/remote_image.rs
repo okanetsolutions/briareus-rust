@@ -188,6 +188,7 @@ pub fn remote_image_download_with(transport: &dyn Transport, url: &str) -> Resul
         url: address,
         headers: &headers,
         body: &[],
+        response_limit: crate::api::MAX_RESPONSE_BYTES,
         timeout_ms: REMOTE_IMAGE_TIMEOUT_MS,
         cancel: None,
     };

@@ -601,7 +601,7 @@ struct HandleState {
     cancelled: Cell<bool>,
     finished: Cell<bool>,
     /// An upload's worker stops when the request is cancelled.
-    upload_cancel: Option<Arc<ApiStreamCancel>>,
+    transfer_cancel: Option<Arc<ApiStreamCancel>>,
 }
 
 /// A pending request. Dropping it cancels the request (C `request_cancel(&slot)`): keep it in the owner's slot.
@@ -621,7 +621,7 @@ impl RequestHandle {
         if self.state.finished.get() || self.state.cancelled.replace(true) {
             return;
         }
-        if let Some(cancel) = &self.state.upload_cancel {
+        if let Some(cancel) = &self.state.transfer_cancel {
             cancel.cancel();
         }
     }
@@ -762,6 +762,7 @@ fn spawn_with<P: Send + 'static>(payload: P, run: impl FnOnce(P) + Send + 'stati
 /// The network part of a request, kept apart from `Request` (C's audio/file fields).
 enum Work {
     Call,
+    Archive(Arc<ApiStreamCancel>),
     Transcribe { audio: Vec<u8>, content_type: String },
     Upload { name: String, bytes: Vec<u8>, cancel: Arc<ApiStreamCancel> },
 }
@@ -782,6 +783,7 @@ fn perform(mut req: Request, work: Work, client: &ApiClient) -> Request {
         Work::Call if matches!(req.operation.as_str(), "sessionsBrowserScreenshot" | "videosGet") => {
             client.preview_file(&req.operation, std::mem::take(&mut req.args)).map(|bytes| req.bytes = Some(bytes))
         }
+        Work::Archive(cancel) => client.repo_archive(&req.args, &cancel).map(|bytes| req.bytes = Some(bytes)),
         Work::Call if req.operation == "whatsapp_media" => {
             client.whatsapp_media(std::mem::take(&mut req.args)).map(|bytes| req.bytes = Some(bytes))
         }
@@ -789,7 +791,7 @@ fn perform(mut req: Request, work: Work, client: &ApiClient) -> Request {
             let result = client.call(&req.operation, &req.args, req.timeout_ms);
             // The body may hold a password, which no completion reads back.
             scrub_secrets(&mut req);
-            scrub_personal_token(&mut req);
+            scrub_request_token(&mut req);
             result.map(|j| req.result = Some(j))
         }
         Work::Transcribe { audio, content_type } => client.transcribe(&audio, Some(&content_type)).map(|t| req.text = Some(t)),
@@ -814,8 +816,8 @@ fn register(pending: Pending) -> u64 {
 }
 
 /// Creates the request's two halves: the pending entry and the caller's handle.
-fn request_new(done: Done, options: RequestOptions, upload_cancel: Option<Arc<ApiStreamCancel>>) -> (Pending, RequestHandle) {
-    let state = Rc::new(HandleState { upload_cancel, ..Default::default() });
+fn request_new(done: Done, options: RequestOptions, transfer_cancel: Option<Arc<ApiStreamCancel>>) -> (Pending, RequestHandle) {
+    let state = Rc::new(HandleState { transfer_cancel, ..Default::default() });
     let pending = Pending { done: Some(done), completed: options.completed, state: state.clone(), client: None };
     (pending, RequestHandle { state, detached: false })
 }
@@ -823,14 +825,14 @@ fn request_new(done: Done, options: RequestOptions, upload_cancel: Option<Arc<Ap
 /// C `request_refuse`: a 403 delivered through the queue, as an answer would be.
 fn request_refuse(id: u64, mut req: Request, message: &str) {
     scrub_secrets(&mut req);
-    scrub_personal_token(&mut req);
+    scrub_request_token(&mut req);
     req.ok = false;
     req.error = Some(ApiError::new(ApiErrorKind::Http, 403, Some(message), -1.0));
     Waker::current().send(Arrival::Request(id, Box::new(req)), WM_APP_REQUEST_DONE);
 }
 
-fn scrub_personal_token(req: &mut Request) {
-    if matches!(req.operation.as_str(), "set_me_github" | "set_me_home_assistant")
+fn scrub_request_token(req: &mut Request) {
+    if matches!(req.operation.as_str(), "set_me_github" | "set_me_home_assistant" | "create_envoyer_account" | "update_envoyer_account")
         && let Some(Json::String(mut token)) = req.args.remove("token")
     {
         wipe_string(&mut token);
@@ -886,6 +888,23 @@ pub fn call_with(operation: &str, args: Json, timeout_ms: i32, options: RequestO
 pub fn call_background(operation: &str, args: Json, timeout_ms: i32, done: impl FnOnce(Request) + 'static) -> RequestHandle {
     call_with(operation, args, timeout_ms, RequestOptions { background: true, ..Default::default() }, done)
 }
+/// Downloads the archive on a worker and cancels the transfer when its owner goes away.
+pub fn repo_archive(repo: &str, git_ref: &str, done: impl FnOnce(Request) + 'static) -> RequestHandle {
+    let mut args = Json::object();
+    args.set_str("repo", Some(repo));
+    args.set_str("ref", Some(git_ref));
+    let req = Request { operation: "repo_archive".to_string(), args, ..Default::default() };
+    let cancel = Arc::new(ApiStreamCancel::new());
+    let (pending, handle) = request_new(Box::new(done), RequestOptions::default(), Some(cancel.clone()));
+    if !connected() || !supports("repo_archive") {
+        let id = register(pending);
+        request_refuse(id, req, "This token cannot download repository archives.");
+    } else {
+        request_start(pending, req, Work::Archive(cancel), true);
+    }
+    handle
+}
+
 /// Transcribes a voice note; the answer's `text` is what was said.
 pub fn transcribe(audio: Vec<u8>, content_type: Option<&str>, done: impl FnOnce(Request) + 'static) -> RequestHandle {
     let req = Request { operation: "transcribe".to_string(), ..Default::default() };

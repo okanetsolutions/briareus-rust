@@ -149,6 +149,33 @@ fn files_tree_and_file_errors_remain_visible() {
     }
 }
 
+#[test]
+fn archive_action_uses_the_tree_commit_and_requires_the_route() {
+    let f = ScreenFixture::new(routes());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    f.wrap_transport(move |_, req| {
+        if req.url.contains("/repo/archive") {
+            log.lock().unwrap().push(req.url.to_owned());
+            return json_response(503, r#"{"error":"Archive unavailable"}"#);
+        }
+        json_response(200, r#"{"ref":"main","sha":"tree-commit","entries":[]}"#)
+    });
+    let files = host();
+    tab(&files, |p, cx| p.open(cx));
+    f.pump(1);
+    assert!(crate::testing::find(&draw(&files), "Download archive").is_none());
+    action(&files, BASE + A_ARCHIVE, 0);
+    assert!(!tab(&files, |p, _| store::is_pending(&p.archive.request)));
+
+    store::with_store(|s| s.routes.push(route("GET", "/repo/archive")));
+    crate::testing::click(&files, "Download archive");
+    f.pump(1);
+    assert_eq!(*seen.lock().unwrap(), ["https://example.com/api/v1/repo/archive?repo=o%2Fr&ref=tree-commit"]);
+    assert!(contains(&draw(&files), "Archive unavailable"));
+    files.destroy();
+}
+
 // MARK: - The tree
 
 fn row_args(doc: &Doc) -> Vec<isize> {

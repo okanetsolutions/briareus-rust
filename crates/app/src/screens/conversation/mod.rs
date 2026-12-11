@@ -67,6 +67,7 @@ pub const TIMER_VOICE: usize = 3;
 pub const ID_COMPOSER: i32 = 301;
 
 pub const TAG_REFRESH: i32 = 1;
+const TAG_CHECK_OUTCOME: i32 = 3;
 pub const TAG_MUTATE: i32 = 2;
 
 pub const MENU_CHANGES: i32 = 1;
@@ -111,6 +112,7 @@ pub struct ConversationScreen {
     pub uncertain: bool,
     pub pending_full: bool,
     pub pending_refresh: bool,
+    check_outcome: bool,
     pub renaming: bool,
     pub dialog_open: bool,
     pub error: Option<String>,
@@ -172,6 +174,7 @@ pub fn new(initial: &Session) -> ScreenRef {
         uncertain: false,
         pending_full: false,
         pending_refresh: false,
+        check_outcome: false,
         renaming: false,
         dialog_open: false,
         error: None,
@@ -414,6 +417,13 @@ impl ConversationScreen {
                 if self.session().raw.get("serveLinks") != next.raw.get("serveLinks") {
                     self.read_preview(cx);
                 }
+                if req.tag == TAG_CHECK_OUTCOME && next.id() == self.initial.id() && events.is_array() {
+                    self.uncertain = false;
+                    self.write_error = None;
+                    if let Some(pane) = cx.pane() {
+                        pane.footer_changed();
+                    }
+                }
                 self.snapshot = Some(next);
             }
             self.append_transcript(events, full);
@@ -482,7 +492,9 @@ impl ConversationScreen {
         args.set_str("sessionId", Some(self.initial.id()));
         args.set_num("since", if full { 0.0 } else { self.transcript.cursor as f64 });
         let done = cx.deliver(|s: &mut ConversationScreen, cx: &Cx, req: Request| s.refresh_done(cx, req));
-        let options = RequestOptions { tag: TAG_REFRESH, arg: isize::from(full), ..Default::default() };
+        let check_outcome = full && std::mem::take(&mut self.check_outcome);
+        let tag = if check_outcome { TAG_CHECK_OUTCOME } else { TAG_REFRESH };
+        let options = RequestOptions { tag, arg: isize::from(full), ..Default::default() };
         self.req_refresh = Some(store::call_with("session", args, 0, options, done));
     }
 
@@ -492,11 +504,15 @@ impl ConversationScreen {
         self.busy = false;
         self.req_mutate = None;
         let name = req.operation.clone();
-        if !req.ok {
-            store::request_error_into(&mut self.write_error, &req);
+        let confirmed = name != "message" || req.result.as_ref().is_some_and(|result| {
+            let session = result.get("session");
+            session.get("id").str() == Some(self.initial.id()) && session.get("status").str().is_some()
+        });
+        if !req.ok || !confirmed {
+            self.write_error = Some(req.error_or_unexpected());
             // A refusal (draining, closed elsewhere) changed nothing, so the screen stays usable; it is read again,
             // since a refusal often means what it shows is out of date.
-            if req.outcome_unknown() {
+            if req.ok || req.outcome_unknown() {
                 self.uncertain = true;
             } else {
                 self.refresh(cx, false);
@@ -642,6 +658,8 @@ impl ConversationScreen {
     fn refresh_all(&mut self, cx: &Cx) {
         image_cache::retry_failed();
         self.read_preview(cx);
+        // A refresh requested by the person can reconcile a write. Feed and reconnect refreshes only update the view.
+        self.check_outcome = self.uncertain;
         self.refresh(cx, true);
     }
 
