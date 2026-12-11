@@ -387,6 +387,13 @@ fn projects_retry_failed_counts_on_the_next_poll_with_a_live_feed() {
     assert_eq!(count_reads.load(Ordering::SeqCst), 1);
     assert_eq!(screen.with_as(|s: &mut ProjectsScreen, _| s.counts_need_reload()), Some(true));
 
+    f.state().read_status = 503;
+    screen.with(|s, cx| s.timer(cx, projects::TIMER_POLL));
+    f.pump(1);
+    assert_eq!(count_reads.load(Ordering::SeqCst), 1);
+    assert_eq!(screen.with_as(|s: &mut ProjectsScreen, _| (s.error.is_some(), s.counts_need_reload())), Some((true, true)));
+
+    f.state().read_status = 200;
     screen.with(|s, cx| s.timer(cx, projects::TIMER_POLL));
     f.pump(2);
     assert_eq!(count_reads.load(Ordering::SeqCst), 2);

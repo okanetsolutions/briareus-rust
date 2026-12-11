@@ -140,7 +140,7 @@ impl ProjectsScreen {
     }
 
     fn done(&mut self, cx: &Cx, req: Request) {
-        let reload_counts = std::mem::take(&mut self.reload_counts);
+        let reload_counts = req.ok && std::mem::take(&mut self.reload_counts);
         if req.ok {
             if let Some(result) = &req.result {
                 self.show(result);
