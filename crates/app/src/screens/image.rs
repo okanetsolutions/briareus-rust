@@ -143,7 +143,7 @@ impl ImageScreen {
         let Some(bytes) = self.bytes.clone() else { return };
         // The dialog runs its own message loop, in which the screen may go: it works on copies.
         let name: String = self.name.chars().map(|c| if "<>:\"/\\|?*".contains(c) || (c as u32) < 32 { '_' } else { c }).collect();
-        let Some(path) = save_dialog(&name) else { return };
+        let Some(path) = save_dialog(&name, "Save picture") else { return };
         if std::fs::write(&path, &bytes).is_err() {
             let _ = std::fs::remove_file(&path);
             app::alert("Save picture", "The picture could not be written there.");
@@ -152,7 +152,7 @@ impl ImageScreen {
 }
 
 /// GetSaveFileNameW in Downloads, suggesting `name`; the chosen path.
-fn save_dialog(name: &str) -> Option<std::path::PathBuf> {
+pub(super) fn save_dialog(name: &str, title: &str) -> Option<std::path::PathBuf> {
     use std::ffi::OsString;
     use std::os::windows::ffi::OsStringExt;
     use windows::Win32::System::Com::CoTaskMemFree;
@@ -160,7 +160,7 @@ fn save_dialog(name: &str) -> Option<std::path::PathBuf> {
         GetSaveFileNameW, OFN_EXPLORER, OFN_HIDEREADONLY, OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW,
     };
     use windows::Win32::UI::Shell::{FOLDERID_Downloads, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
-    use windows::core::{PCWSTR, PWSTR, w};
+    use windows::core::{PCWSTR, PWSTR};
     const CHARS: usize = 520;
     let mut file = vec![0u16; CHARS];
     for (i, c) in name.encode_utf16().take(CHARS - 1).enumerate() {
@@ -170,6 +170,7 @@ fn save_dialog(name: &str) -> Option<std::path::PathBuf> {
     let downloads = unsafe { SHGetKnownFolderPath(&FOLDERID_Downloads, KF_FLAG_DEFAULT, None) }.ok();
     let filter: Vec<u16> = "All files\0*.*\0\0".encode_utf16().collect();
     let owner = app::dialog_owner();
+    let title: Vec<u16> = title.encode_utf16().chain(Some(0)).collect();
     let mut ofn = OPENFILENAMEW {
         lStructSize: size_of::<OPENFILENAMEW>() as u32,
         hwndOwner: owner,
@@ -177,7 +178,7 @@ fn save_dialog(name: &str) -> Option<std::path::PathBuf> {
         lpstrFile: PWSTR(file.as_mut_ptr()),
         nMaxFile: CHARS as u32,
         lpstrInitialDir: downloads.map_or(PCWSTR::null(), |d| PCWSTR(d.0)),
-        lpstrTitle: w!("Save picture"),
+        lpstrTitle: PCWSTR(title.as_ptr()),
         Flags: OFN_EXPLORER | OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR,
         ..Default::default()
     };

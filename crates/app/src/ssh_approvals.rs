@@ -266,13 +266,14 @@ impl SshApprovals {
         self.read = Some(self.call("ssh_requests", Json::object(), None));
     }
 
-    /// The owner's timer `id`: the poll.
-    pub fn timer(&mut self, id: usize) {
+    /// The owner's timer `id`: whether the approval poll ran.
+    pub fn timer(&mut self, id: usize) -> bool {
         if !self.poller.fired(id) {
-            return;
+            return false;
         }
         self.refresh();
         self.poller.finished(false, -1.0);
+        true
     }
 
     /// The owner is (or stops being) shown: poll, or stop and forget what was drawn.

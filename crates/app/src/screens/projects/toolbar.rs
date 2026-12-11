@@ -10,7 +10,6 @@ use crate::pane::Pane;
 use crate::screens;
 use crate::sidebar_footer_controls::{FOOT_SETTINGS_GLYPH, FOOT_SIGN_OUT_GLYPH, FooterRects};
 use crate::sidebar_kit::{draw_hairline, paint_accent_pill, paint_icon_button_plate, paint_slider};
-use crate::ssh_approvals;
 use crate::store;
 use crate::theme::{
     DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, FontId, blend, px, rgb, theme,
@@ -110,9 +109,9 @@ pub fn sidebar_top(doc: &mut Doc, selected: Option<&str>) {
     doc.space(px(10));
     let (y, h, gap) = (doc.y, px(STRIP_H), px(STRIP_GAP));
     let mail = mail_inbox_offered() || mail_settings_offered();
-    // ⚑ Findings holds only SSH approvals: without them it could show nothing.
-    let findings = ssh_approvals::offered();
-    let icons = STRIP_ICONS + i32::from(mail) + i32::from(findings);
+    let slack = screens::slack_inbox::offered();
+    let findings = screens::findings::offered();
+    let icons = STRIP_ICONS + i32::from(mail) + i32::from(slack) + i32::from(findings);
     // Squares as tall as the strip, narrowing (down to ICON_MIN_W) before ＋ New session gets too narrow for its label.
     let iw = ((w - px(NEW_MIN_W) - gap * icons) / icons).clamp(px(ICON_MIN_W), h);
     let icons_w = iw * icons + gap * (icons - 1);
@@ -128,11 +127,16 @@ pub fn sidebar_top(doc: &mut Doc, selected: Option<&str>) {
     strip_button(doc, &nr, button("\u{FF0B} New session", true, 0, false, StripMark::None), ACT_NEW, None);
     let mut x = w - icons_w;
     let at = |x: i32| RECT { left: x, top: y, right: x + iw, bottom: y + h };
-    strip_button(doc, &at(x), button("", false, 0, is("whatsapp"), StripMark::WhatsApp), ACT_WHATSAPP, None);
+    let whatsapp = is("whatsapp") || is("whatsapp-inbox");
+    strip_button(doc, &at(x), button("", false, 0, whatsapp, StripMark::WhatsApp), ACT_WHATSAPP, None);
     x += iw + gap;
     if mail {
         let on = is("mail") || is("mail-settings") || selected.is_some_and(|s| s.starts_with("mail-settings:"));
         strip_button(doc, &at(x), button("", false, 0, on, StripMark::Mail), ACT_MAIL, Some("Mail"));
+        x += iw + gap;
+    }
+    if slack {
+        strip_button(doc, &at(x), button("💬", false, 0, is("slack"), StripMark::None), ACT_SLACK, Some("Slack"));
         x += iw + gap;
     }
     strip_button(doc, &at(x), button("\u{25C9}", false, status_count(), is("status"), StripMark::None), ACT_STATUS, Some("Status"));
@@ -402,11 +406,22 @@ pub fn sidebar_common_action(pane: Option<&Pane>, action: i32) -> bool {
                 app::show_detail(screens::mail::mail_settings_screen_new());
             }
         }
+        ACT_SLACK => {
+            if screens::slack_inbox::offered() {
+                app::show_detail(screens::slack_inbox::new());
+            }
+        }
         ACT_STATUS => app::show_detail(screens::status::new()),
         ACT_DASHBOARD => app::show_detail(screens::dashboard::new()),
-        ACT_WHATSAPP => app::show_detail(screens::web_app::new(screens::web_app::WebApp::WhatsApp)),
+        ACT_WHATSAPP => {
+            if store::supports("whatsapp_accounts") {
+                app::show_detail(screens::whatsapp::new());
+            } else {
+                app::show_detail(screens::web_app::new(screens::web_app::WebApp::WhatsApp));
+            }
+        }
         ACT_FINDINGS => {
-            if ssh_approvals::offered() {
+            if screens::findings::offered() {
                 app::show_detail(screens::findings::new());
             }
         }

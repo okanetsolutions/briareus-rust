@@ -4,6 +4,7 @@
 use super::internal::*;
 use super::project::{FormScreen, project_github_offered};
 use super::project_fields::{field_tab, field_text, is_edit, is_multiline, runtime_tab};
+use super::project_ops::{BACKUP, UPDATE};
 use super::{FIELDS, RUNTIMES, g_tab, settings_unavailable};
 use crate::canvas::font_height;
 use crate::common::doc_tab;
@@ -244,6 +245,7 @@ impl FormScreen {
                 }
                 doc.space(px(4));
                 self.field(doc, x, col, F_LOCAL_DIR);
+                self.project_operation_layout(doc, UPDATE);
                 self.field(doc, x, col, F_BOARD);
                 self.field(doc, x, col, F_SETUP);
                 self.field(doc, x, col, F_PHP);
@@ -252,6 +254,7 @@ impl FormScreen {
             T_DATABASE => {
                 self.field(doc, x, col, F_DB_NAME);
                 self.field(doc, x, col, F_DB_EXT);
+                self.project_operation_layout(doc, BACKUP);
             }
             T_REVIEW => self.review_layout(doc, x, col),
             T_ORCHESTRATOR => {

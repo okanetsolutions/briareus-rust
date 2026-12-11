@@ -34,6 +34,7 @@ pub mod sftp_session;
 pub mod sidebar_footer_controls;
 pub mod sidebar_kit;
 pub mod sleep_mode;
+mod slack_approvals;
 pub mod ssh_approvals;
 pub mod ssh_query;
 pub mod stat_components;

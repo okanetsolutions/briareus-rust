@@ -557,6 +557,13 @@ impl ApiStreamCancel {
     }
 }
 
+fn response_is_json(response: &TransportResponse) -> bool {
+    response.content_type.as_deref().is_some_and(|t| {
+        let folded = t.to_ascii_lowercase();
+        crate::strutil::trim(folded.split(';').next().unwrap_or("")) == "application/json"
+    })
+}
+
 impl ApiClient {
     /// Fails with `InvalidToken` unless the token has the token shape. The transport starts as WinHTTP.
     pub fn new(address: &ServerAddress, token: &str) -> Result<ApiClient, ApiError> {
@@ -584,23 +591,32 @@ impl ApiClient {
         timeout_ms: i32,
         cancel: Option<&ApiStreamCancel>,
     ) -> Result<Json, ApiError> {
+        let mut headers = vec![("Accept", "application/json")];
+        if let Some(t) = content_type {
+            headers.push(("Content-Type", t));
+        }
+        let response = self.send_bytes(TransportRequest { method, url, headers: &headers, body, timeout_ms, cancel })?;
+        let invalid = || ApiError::new(ApiErrorKind::NonJson, response.status, None, -1.0);
+        if !response_is_json(&response) {
+            return Err(invalid());
+        }
+        Json::parse(&response.body).ok_or_else(invalid)
+    }
+
+    fn send_bytes(&self, request: TransportRequest<'_>) -> Result<TransportResponse, ApiError> {
+        let cancel = request.cancel;
         if cancel.is_some_and(ApiStreamCancel::is_cancelled) {
             return Err(ApiError::cancelled());
         }
         let mut auth = format!("Bearer {}", self.token);
-        let mut headers: Vec<(&str, &str)> = vec![("Authorization", &auth), ("Accept", "application/json")];
-        if let Some(t) = content_type {
-            headers.push(("Content-Type", t));
-        }
+        let mut headers: Vec<(&str, &str)> = vec![("Authorization", &auth)];
+        headers.extend_from_slice(request.headers);
         let transport = self.transport.read().unwrap_or_else(|e| e.into_inner()).clone();
         // No automatic application-level retries, including for POST reads: the screen owns read backoff.
         let request = TransportRequest {
-            method,
-            url,
             headers: &headers,
-            body,
-            timeout_ms: if timeout_ms != 0 { timeout_ms } else { REQUEST_TIMEOUT_MS },
-            cancel,
+            timeout_ms: if request.timeout_ms != 0 { request.timeout_ms } else { REQUEST_TIMEOUT_MS },
+            ..request
         };
         let received = transport.round_trip(&request);
         drop(headers);
@@ -616,18 +632,21 @@ impl ApiClient {
         if (300..400).contains(&status) {
             return Err(ApiError::new(ApiErrorKind::Redirected, status, None, -1.0));
         }
-        let json = response.content_type.as_deref().is_some_and(|t| {
-            let folded = t.to_ascii_lowercase();
-            crate::strutil::trim(folded.split(';').next().unwrap_or("")) == "application/json"
-        });
         if !(200..300).contains(&status) {
-            let payload = if json { Json::parse(&response.body) } else { None };
+            let payload = if response_is_json(&response) { Json::parse(&response.body) } else { None };
             return Err(http_refusal(status, payload.as_ref(), response.retry_after.as_deref()));
         }
-        if !json {
-            return Err(ApiError::new(ApiErrorKind::NonJson, status, None, -1.0));
-        }
-        Json::parse(&response.body).ok_or_else(|| ApiError::new(ApiErrorKind::NonJson, status, None, -1.0))
+        Ok(response)
+    }
+
+    /// Gets a Slack attachment from the paired core using the device token.
+    pub fn slack_file(&self, mut args: Json, cancel: &ApiStreamCancel) -> Result<Vec<u8>, ApiError> {
+        let route = api_route("slack_file").expect("Slack file route");
+        let path = fill_path(route, &mut args)?;
+        let url = format!("{}{}", self.address.base_url, path);
+        self.send_bytes(TransportRequest {
+            method: "GET", url: &url, headers: &[("Accept", "application/json")], body: &[], timeout_ms: 0, cancel: Some(cancel),
+        }).map(|r| r.body)
     }
 
     fn request(&self, path: &str, method: &str, body: Option<&Json>, timeout_ms: i32) -> Result<Json, ApiError> {
@@ -659,6 +678,17 @@ impl ApiClient {
         routes_parse(&j).ok_or_else(|| ApiError::of(ApiErrorKind::NonJson))
     }
 
+    /// Downloads a WhatsApp attachment as bytes with the same authorization and error handling as JSON calls.
+    pub fn whatsapp_media(&self, mut args: Json) -> Result<Vec<u8>, ApiError> {
+        let route = api_route("whatsapp_media").expect("the WhatsApp media route");
+        let path = fill_path(route, &mut args)?;
+        let url = format!("{}{}", self.address.base_url, path);
+        let response = self.send_bytes(TransportRequest {
+            method: route.method, url: &url, headers: &[("Accept", "*/*")], body: &[], timeout_ms: 0, cancel: None,
+        })?;
+        Ok(response.body)
+    }
+
     /// One call by name, on its route. `timeout_ms` is for a call that answers only once its work is done; 0 leaves the
     /// 30-second default. A name not in the table, or a missing path argument, is refused with a 400 before any
     /// network call. Arguments that are not an object count as none.
@@ -686,6 +716,8 @@ impl ApiClient {
         let mut result = self.call_route(name, route, &mut rest, timeout_ms);
         if scrub {
             ssh_secrets_scrub(&mut rest);
+        } else if matches!(name, crate::slack::CREATE_WORKSPACE | crate::slack::UPDATE_WORKSPACE) {
+            crate::slack::scrub_workspace_secrets(&mut rest);
         }
         if matches!(name, "set_me_github" | "set_me_home_assistant" | "create_envoyer_account" | "update_envoyer_account")
             && let Some(Json::String(token)) = rest.get_mut("token")
@@ -989,6 +1021,24 @@ pub static ROUTES: &[ApiRoute] = &[
     r("delete_mcp_server", "DELETE", "settings/mcp/servers/{id}"),
     r("connect_mcp_server", "POST", "settings/mcp/servers/{id}/connect"),
     r("finish_mcp_sign_in", "POST", "settings/mcp/servers/{id}/finish-sign-in"),
+    // Slack
+    r("slack_requests", "GET", "slack/requests"),
+    r("slack_decide", "POST", "slack/requests/{id}/decision"),
+    r("slack_workspaces", "GET", "slack/workspaces"),
+    r("slack_conversations", "GET", "slack/workspaces/{id}/conversations"),
+    r("slack_conversation", "GET", "slack/workspaces/{id}/conversations/{channel}"),
+    r("slack_messages", "GET", "slack/workspaces/{id}/conversations/{channel}/messages"),
+    r("slack_send", "POST", "slack/workspaces/{id}/conversations/{channel}/messages"),
+    r("slack_thread", "GET", "slack/workspaces/{id}/conversations/{channel}/threads/{ts}"),
+    r("slack_people", "GET", "slack/workspaces/{id}/people"),
+    r("slack_open_dm", "POST", "slack/workspaces/{id}/direct-messages"),
+    r("slack_file", "GET", "slack/workspaces/{id}/files/{file}"),
+    r("slack_read", "POST", "slack/workspaces/{id}/conversations/{channel}/read"),
+    r("slack_events", "GET", "slack/workspaces/{id}/events"),
+    r(crate::slack::WORKSPACES, "GET", "settings/slack/workspaces"),
+    r(crate::slack::CREATE_WORKSPACE, "POST", "settings/slack/workspaces"),
+    r(crate::slack::UPDATE_WORKSPACE, "PUT", "settings/slack/workspaces/{id}"),
+    r(crate::slack::DELETE_WORKSPACE, "DELETE", "settings/slack/workspaces/{id}"),
     r("mail_messages", "GET", "mail/messages"),
     r("mail_message", "GET", "mail/accounts/{account}/messages/{id}"),
     r("reply_mail_message", "POST", "mail/accounts/{account}/messages/{id}/reply"),
@@ -1042,6 +1092,34 @@ pub static ROUTES: &[ApiRoute] = &[
     r("create_envoyer_account", "POST", "settings/envoyer/accounts"),
     r("update_envoyer_account", "PUT", "settings/envoyer/accounts/{id}"),
     r("delete_envoyer_account", "DELETE", "settings/envoyer/accounts/{id}"),
+    // WhatsApp
+    r("whatsapp_accounts", "GET", "whatsapp/accounts"),
+    r("whatsapp_account", "GET", "whatsapp/accounts/{id}"),
+    r("whatsapp_start", "POST", "whatsapp/accounts/{id}/start"),
+    r("whatsapp_qr", "GET", "whatsapp/accounts/{id}/qr"),
+    r("whatsapp_logout", "POST", "whatsapp/accounts/{id}/logout"),
+    r("whatsapp_conversations", "GET", "whatsapp/accounts/{id}/conversations"),
+    r("whatsapp_messages", "GET", "whatsapp/accounts/{id}/conversations/{chat}/messages"),
+    r("whatsapp_send", "POST", "whatsapp/accounts/{id}/conversations/{chat}/messages"),
+    r("whatsapp_read", "POST", "whatsapp/accounts/{id}/conversations/{chat}/read"),
+    r("whatsapp_media", "GET", "whatsapp/accounts/{id}/conversations/{chat}/messages/{message}/media"),
+    // Server administration.
+    r("settings_users", "GET", "users"),
+    r("settings_shares", "GET", "settings/shares"),
+    r("set_settings_shares", "PUT", "settings/shares"),
+    r("maintenance", "GET", "maintenance"),
+    r("set_maintenance", "POST", "maintenance"),
+    r("settings_templates", "GET", "settings/templates"),
+    r("set_settings_templates", "PUT", "settings/templates"),
+    r("settings_ci_rates", "GET", "settings/ci-rates"),
+    r("set_settings_ci_rates", "PUT", "settings/ci-rates"),
+    r("settings_workspaces", "GET", "settings/workspaces"),
+    r("clean_settings_workspace", "POST", "settings/workspaces/{slot}/clean"),
+    r("reset_settings_workspace_setup", "POST", "settings/workspaces/{slot}/reset-setup"),
+    r("project_update_status", "GET", "settings/projects/{id}/update"),
+    r("run_project_update", "POST", "settings/projects/{id}/update"),
+    r("project_backup_status", "GET", "settings/projects/{id}/backup"),
+    r("run_project_backup", "POST", "settings/projects/{id}/backup"),
 ];
 
 /// The table entry for a call name, or `None` for a name this app does not make.
