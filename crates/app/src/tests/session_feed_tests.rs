@@ -13,6 +13,7 @@ use briareus_core::models::{Project, Route};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 use windows::Win32::UI::WindowsAndMessaging::KillTimer;
@@ -43,6 +44,7 @@ impl Stream {
 struct StreamTransport {
     requests: Arc<FixtureTransport>,
     streams: Sender<Stream>,
+    report_open: AtomicBool,
 }
 
 impl Transport for StreamTransport {
@@ -60,7 +62,9 @@ impl Transport for StreamTransport {
     ) -> Result<(), ApiError> {
         let (send, receive) = mpsc::channel();
         let cancelled = Arc::new(Event::default());
-        opened();
+        if self.report_open.load(Ordering::SeqCst) {
+            opened();
+        }
         self.streams.send(Stream { url: url.to_string(), send, cancelled: cancelled.clone() }).unwrap();
         let mut parser = SseParser::new();
         while !cancel.is_cancelled() {
@@ -82,7 +86,9 @@ impl Transport for StreamTransport {
 fn with_streams(routes: Vec<Route>) -> (ScreenFixture, Receiver<Stream>) {
     let f = ScreenFixture::new(routes);
     let (streams, receive) = mpsc::channel();
-    f.client.set_transport(Arc::new(StreamTransport { requests: f.transport.clone(), streams }));
+    f.client.set_transport(Arc::new(StreamTransport {
+        requests: f.transport.clone(), streams, report_open: AtomicBool::new(true),
+    }));
     (f, receive)
 }
 
@@ -122,7 +128,12 @@ fn feed_tick(screen: &ScreenRef) {
 
 #[test]
 fn conversation_appends_and_resumes_from_its_last_sequence_without_polling() {
-    let (mut f, streams) = with_streams(conversation_routes(true));
+    let mut f = ScreenFixture::new(conversation_routes(true));
+    let (send, streams) = mpsc::channel();
+    let transport = Arc::new(StreamTransport {
+        requests: f.transport.clone(), streams: send, report_open: AtomicBool::new(true),
+    });
+    f.client.set_transport(transport.clone());
     let screen = open_conversation(&mut f);
     let first = streams.recv_timeout(TIMEOUT).expect("conversation follows its advertised route");
     assert_eq!(first.url, "https://example.com/api/v1/sessions/a%2Fb/events?since=4");
@@ -145,17 +156,18 @@ fn conversation_appends_and_resumes_from_its_last_sequence_without_polling() {
     });
     let resumed = streams.recv_timeout(TIMEOUT).expect("the stream reconnects once");
     assert_eq!(resumed.url, "https://example.com/api/v1/sessions/a%2Fb/events?since=5");
-    resumed.data(b"id: 6\ndata: {\"seq\":6,\"kind\":\"text\",\"text\":\"After reconnect\"}\n\n");
+    resumed.data(b": ping\n\n");
     feed_tick(&screen);
     let resumed_timer = screen.with_as(|s: &mut ConversationScreen, _| s.feed.as_ref().unwrap().timer).unwrap();
+    transport.report_open.store(false, Ordering::SeqCst);
     resumed.send.send(Step::End).unwrap();
     eventually(|| {
         feed_tick(&screen);
         screen.with_as(|s: &mut ConversationScreen, _| s.feed.as_ref().is_some_and(|feed| feed.timer != resumed_timer)).unwrap()
     });
-    let next = streams.recv_timeout(TIMEOUT).expect("a stream that delivered events can reconnect again");
-    assert_eq!(next.url, "https://example.com/api/v1/sessions/a%2Fb/events?since=6");
-    // Two consecutive ends without an event switch the conversation back to polling.
+    let next = streams.recv_timeout(TIMEOUT).expect("an opened idle stream can reconnect again");
+    assert_eq!(next.url, "https://example.com/api/v1/sessions/a%2Fb/events?since=5");
+    // When this reconnect ends before opening, the conversation switches back to polling.
     next.send.send(Step::End).unwrap();
     eventually(|| {
         feed_tick(&screen);

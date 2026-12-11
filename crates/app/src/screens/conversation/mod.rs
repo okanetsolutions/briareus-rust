@@ -334,8 +334,8 @@ impl ConversationScreen {
     fn drain_feed(&mut self, cx: &Cx) {
         let Some(feed) = &self.feed else { return };
         let batch = feed.drain();
-        // An event confirms that the reconnected stream resumed delivering updates.
-        if !batch.events.is_empty() {
+        // An open stream can stay idle and send only keep-alive comments.
+        if batch.opened || !batch.events.is_empty() {
             self.reconnected = false;
         }
         let mut events = Vec::new();
