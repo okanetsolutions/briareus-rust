@@ -786,7 +786,7 @@ fn perform(mut req: Request, work: Work, client: &ApiClient) -> Request {
             let result = client.call(&req.operation, &req.args, req.timeout_ms);
             // The body may hold a password, which no completion reads back.
             scrub_secrets(&mut req);
-            scrub_personal_token(&mut req);
+            scrub_request_token(&mut req);
             result.map(|j| req.result = Some(j))
         }
         Work::Transcribe { audio, content_type } => client.transcribe(&audio, Some(&content_type)).map(|t| req.text = Some(t)),
@@ -820,14 +820,14 @@ fn request_new(done: Done, options: RequestOptions, upload_cancel: Option<Arc<Ap
 /// C `request_refuse`: a 403 delivered through the queue, as an answer would be.
 fn request_refuse(id: u64, mut req: Request, message: &str) {
     scrub_secrets(&mut req);
-    scrub_personal_token(&mut req);
+    scrub_request_token(&mut req);
     req.ok = false;
     req.error = Some(ApiError::new(ApiErrorKind::Http, 403, Some(message), -1.0));
     Waker::current().send(Arrival::Request(id, Box::new(req)), WM_APP_REQUEST_DONE);
 }
 
-fn scrub_personal_token(req: &mut Request) {
-    if matches!(req.operation.as_str(), "set_me_github" | "set_me_home_assistant")
+fn scrub_request_token(req: &mut Request) {
+    if matches!(req.operation.as_str(), "set_me_github" | "set_me_home_assistant" | "create_envoyer_account" | "update_envoyer_account")
         && let Some(Json::String(mut token)) = req.args.remove("token")
     {
         wipe_string(&mut token);

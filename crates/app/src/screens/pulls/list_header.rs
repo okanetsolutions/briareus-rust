@@ -187,6 +187,10 @@ pub(crate) fn pulls_header(s: &mut PullsScreen, cx: &Cx, info: &mut HeaderInfo) 
             info.buttons.push(refresh_button("Read the project's SSH servers again"));
             return;
         }
+        TAB_DEPLOYMENTS | TAB_ENVOYER => {
+            info.buttons.push(refresh_button("Refresh deployments"));
+            return;
+        }
         TAB_FORGE => {
             if let Some(forge) = s.forge.as_mut() {
                 ProjectTab::header(forge, cx, info);

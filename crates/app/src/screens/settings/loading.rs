@@ -2,7 +2,7 @@
 //! a project up or down.
 
 use super::{
-    SettingsScreen, current, external, forge, github_list, is_form_id, is_store_client, project, publish_project_rows,
+    SettingsScreen, current, envoyer, external, forge, github_list, is_form_id, is_store_client, project, publish_project_rows,
     row_id, rows, ssh, store_client, store_device, store_permission, with_settings,
 };
 use crate::app;
@@ -315,6 +315,7 @@ pub fn settings_load(s: &mut SettingsScreen, cx: &Cx) {
     projects_load(s, cx);
     ssh_load(s, cx);
     forge_load(s, cx);
+    envoyer::load(s, cx);
     github_list::github_load(s, cx);
     mcp_load(s, cx);
     mail_load(s, cx);

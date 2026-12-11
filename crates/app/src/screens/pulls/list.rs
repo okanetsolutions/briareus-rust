@@ -13,7 +13,7 @@ use super::list_view::{pull_menu, pulls_layout};
 use super::pull::{board_open_run, pull_detail_new};
 use crate::app;
 use crate::doc::Doc;
-use crate::project::{ProjectTab, TabHost, board, db, files, forge, locate_in, memories, run, sftp, ssh};
+use crate::project::{ProjectTab, TabHost, board, db, deployments, envoyer, files, forge, locate_in, memories, run, sftp, ssh};
 use crate::screens::{Cx, DragPhase, HeaderInfo, Screen, ScreenRef};
 use briareus_core::board::{BoardFilter, FilterKind, issue_folds_toggle, stack_position_parse};
 use briareus_core::json::Json;
@@ -114,6 +114,8 @@ impl Screen for PullsScreen {
         if let Some(x) = self.forge.as_mut() {
             ProjectTab::destroy(x, cx);
         }
+        self.deployments = None;
+        self.envoyer = None;
         if let Some(x) = self.board_tab.as_mut() {
             ProjectTab::destroy(x, cx);
         }
@@ -149,6 +151,8 @@ impl Screen for PullsScreen {
             || self.run.as_mut().is_some_and(|x| x.action(cx, action, arg, pt))
             || self.db.as_mut().is_some_and(|x| x.action(cx, action, arg, pt))
             || self.forge.as_mut().is_some_and(|x| x.action(cx, action, arg, pt))
+            || (self.tab == TAB_DEPLOYMENTS && self.deployments.as_mut().is_some_and(|x| x.action(cx, action, arg, pt)))
+            || (self.tab == TAB_ENVOYER && self.envoyer.as_mut().is_some_and(|x| x.action(cx, action, arg, pt)))
             || self.board_tab.as_mut().is_some_and(|x| x.action(cx, action, arg, pt))
             || self.files.as_mut().is_some_and(|x| x.action(cx, action, arg, pt))
             || (self.tab == TAB_MEMORIES && self.memories.as_mut().is_some_and(|x| x.action(cx, action, arg, pt)));
@@ -191,11 +195,23 @@ impl Screen for PullsScreen {
                     || (arg == TAB_RUN && run::offered())
                     || (arg == TAB_DB && db::offered())
                     || (arg == TAB_FORGE && forge::offered())
+                    || (arg == TAB_DEPLOYMENTS && deployments::offered())
+                    || (arg == TAB_ENVOYER && envoyer::offered())
                     || (arg == TAB_BOARD && board::offered(&self.project))
                     || (arg == TAB_FILES && files::offered())
                     || (arg == TAB_MEMORIES && memories::offered())
                     || arg == TAB_REVIEW;
                 self.tab = if offered { arg } else { TAB_PULLS };
+                if self.tab == TAB_DEPLOYMENTS
+                    && let Some(tab) = self.deployments.as_mut()
+                {
+                    tab.open(cx);
+                }
+                if self.tab == TAB_ENVOYER
+                    && let Some(tab) = self.envoyer.as_mut()
+                {
+                    tab.open(cx);
+                }
                 review_quality_load(self, cx);
                 if self.tab == TAB_RUN
                     && let Some(run) = self.run.as_mut()
@@ -312,9 +328,10 @@ impl Screen for PullsScreen {
         self.tab == TAB_FORGE && self.forge.as_mut().is_some_and(|f| ProjectTab::key(f, cx, vk, ctrl, shift))
     }
 
-    /// The board gives way to another screen unless a Forge site's unsaved changes are kept.
     fn can_leave(&mut self, cx: &Cx) -> bool {
-        self.forge.as_mut().is_none_or(|f| ProjectTab::can_leave(f, cx))
+        self.deployments.as_mut().is_none_or(|tab| tab.can_leave(cx))
+            && self.envoyer.as_mut().is_none_or(|tab| tab.can_leave(cx))
+            && self.forge.as_mut().is_none_or(|f| ProjectTab::can_leave(f, cx))
     }
 
     fn context(&mut self, cx: &Cx, action: i32, arg: isize, pt: POINT) {
@@ -391,6 +408,16 @@ impl Screen for PullsScreen {
                 }
                 cx.relayout();
             }
+            TAB_DEPLOYMENTS => {
+                if let Some(tab) = self.deployments.as_mut() {
+                    tab.refresh(cx);
+                }
+            }
+            TAB_ENVOYER => {
+                if let Some(tab) = self.envoyer.as_mut() {
+                    tab.refresh(cx);
+                }
+            }
             TAB_RUN => {
                 if let Some(x) = self.run.as_mut() {
                     ProjectTab::refresh(x, cx);
@@ -460,6 +487,8 @@ pub fn new(project: &Project) -> ScreenRef {
     s.run = Some(run::ProjectRun::new(repo, host(|s| s.run.as_mut()), ACT_RUN_BASE, TIMER_BOARD_RUN_LOG));
     s.db = Some(db::ProjectDb::new(repo, host(|s| s.db.as_mut()), ACT_DB_BASE));
     s.forge = Some(forge::ProjectForge::new(repo, host(|s| s.forge.as_mut()), ACT_FORGE_BASE));
+    s.deployments = Some(deployments::ProjectDeployments::new(repo, host(|s| s.deployments.as_mut()), ACT_DEPLOYMENTS_BASE));
+    s.envoyer = Some(envoyer::ProjectEnvoyer::new(repo, host(|s| s.envoyer.as_mut()), ACT_ENVOYER_BASE));
     s.board_tab = Some(board::BoardTab::new(project, host(|s| s.board_tab.as_mut()), ACT_BOARD_BASE));
     s.files = Some(files::ProjectFiles::new(repo, host(|s| s.files.as_mut()), ACT_REPO_FILES_BASE, TIMER_FILES_GOTO));
     s.memories = Some(memories::ProjectMemories::new(repo, host(|s| s.memories.as_mut()), ACT_MEMORIES_BASE));

@@ -4,7 +4,7 @@ use super::internal::*;
 use super::rows::{layout_move_arrows, paint_back, project_row, project_row_form_id, provider_row, section_title};
 use super::server_admin::{ACT_OPEN_ADMIN, Section};
 use super::{
-    SettingsScreen, external, forge_form_id, github_list, is_store_client, loading, personal_connections, row_id, rows, settings_unavailable,
+    SettingsScreen, envoyer, external, forge_form_id, github_list, is_store_client, loading, personal_connections, row_id, rows, settings_unavailable,
     ssh_form_id, ssh_row_id, ssh_unavailable,
 };
 use crate::doc::{ButtonStyle, Doc, ItemPaint};
@@ -292,6 +292,7 @@ pub fn settings_layout(s: &mut SettingsScreen, cx: &Cx, doc: &mut Doc) {
     if store::supports("settings_forge_accounts") {
         layout_forge(s, doc, w, selected);
     }
+    envoyer::section(s, doc, w, selected);
     github_list::github_section(s, doc, w, selected);
     if external::mcp_settings_supported("settings_mcp_servers") {
         layout_mcp(s, doc, w, selected);

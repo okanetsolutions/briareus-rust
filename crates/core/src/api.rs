@@ -745,7 +745,9 @@ impl ApiClient {
         } else if matches!(name, crate::slack::CREATE_WORKSPACE | crate::slack::UPDATE_WORKSPACE) {
             crate::slack::scrub_workspace_secrets(&mut rest);
         }
-        if matches!(name, "set_me_github" | "set_me_home_assistant") && let Some(Json::String(token)) = rest.get_mut("token") {
+        if matches!(name, "set_me_github" | "set_me_home_assistant" | "create_envoyer_account" | "update_envoyer_account")
+            && let Some(Json::String(token)) = rest.get_mut("token")
+        {
             // A refusal can come from an upstream service. Keep the submitted token out of its displayed diagnostics.
             if let Err(error) = &mut result && !token.is_empty() {
                 for text in [&mut error.message, &mut error.code].into_iter().flatten() {
@@ -773,6 +775,15 @@ impl ApiClient {
             append_query(rest, &mut path);
             self.request(&path, route.method, None, timeout_ms)?
         } else {
+            if matches!(name, "configure_deployments" | "plan_deployment" | "dispatch_deployment" | "acknowledge_deployment") {
+                let repo = rest.get("repo").str_nonempty().ok_or_else(|| ApiError::http(400, "Missing argument: repo"))?;
+                path.push_str("?repo=");
+                path.push_str(&url_encode(repo));
+                rest.remove("repo");
+                if matches!(name, "plan_deployment" | "acknowledge_deployment") {
+                    return self.request(&path, route.method, None, timeout_ms);
+                }
+            }
             // Keep arbitrary Home Assistant data separate from path and query arguments.
             if name == "home_assistant_action" || name == "home_assistant_event" {
                 let data = rest.get("data");
@@ -1088,6 +1099,25 @@ pub static ROUTES: &[ApiRoute] = &[
     r("memory_policy", "POST", "memories/{id}/policy"),
     r("merge_memories", "POST", "memories/merge"),
     r("memories_health", "GET", "memories/health"),
+    // Deployments
+    r("deployments", "GET", "deployments"),
+    r("deployment_config", "GET", "deployments/config"),
+    r("configure_deployments", "POST", "deployments/config"),
+    r("plan_deployment", "POST", "deployments/plan"),
+    r("dispatch_deployment", "POST", "deployments/dispatch"),
+    r("acknowledge_deployment", "POST", "deployments/acknowledge"),
+    // Envoyer
+    r("envoyer_accounts", "GET", "envoyer/accounts"),
+    r("envoyer_projects", "GET", "envoyer/accounts/{id}/projects"),
+    r("envoyer_project", "GET", "envoyer/accounts/{id}/projects/{project}"),
+    r("envoyer_servers", "GET", "envoyer/accounts/{id}/projects/{project}/servers"),
+    r("envoyer_deployments", "GET", "envoyer/accounts/{id}/projects/{project}/deployments"),
+    r("deploy_envoyer_project", "POST", "envoyer/accounts/{id}/projects/{project}/deployments"),
+    r("envoyer_deployment", "GET", "envoyer/accounts/{id}/projects/{project}/deployments/{deployment}"),
+    r("settings_envoyer_accounts", "GET", "settings/envoyer/accounts"),
+    r("create_envoyer_account", "POST", "settings/envoyer/accounts"),
+    r("update_envoyer_account", "PUT", "settings/envoyer/accounts/{id}"),
+    r("delete_envoyer_account", "DELETE", "settings/envoyer/accounts/{id}"),
     // WhatsApp
     r("whatsapp_accounts", "GET", "whatsapp/accounts"),
     r("whatsapp_account", "GET", "whatsapp/accounts/{id}"),
