@@ -188,6 +188,10 @@ impl ConversationScreen {
                 add_time(doc, x, w, e, false);
                 doc.space(px(10));
             }
+            Some("btw" | "btw_answer") => {
+                let label = if e.kind() == Some("btw") { "/btw question" } else { super::tools::side_answer_label(e.is_error == 1) };
+                super::tools::layout_side_question(doc, x, w, label, e.text().unwrap_or(""));
+            }
             Some("ask") => {
                 doc.space(px(10));
                 let b = doc.box_begin(x, w, px(12), t.raise, t.accent, px(12));

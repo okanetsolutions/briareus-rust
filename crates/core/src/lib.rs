@@ -44,6 +44,7 @@ pub mod server_admin;
 pub mod server_stats;
 pub mod server_stats_view;
 pub mod session_overview;
+pub mod session_tools;
 pub mod session_tree;
 pub mod session_working;
 pub mod sftp;

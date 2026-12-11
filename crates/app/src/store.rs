@@ -21,13 +21,15 @@
 use briareus_core::cache::DiskCache;
 use briareus_core::credentials::{self, credentials_failure_text, credentials_read, credentials_remove, credentials_save};
 use briareus_core::ssh_approval::SshApprovalQueue;
-use briareus_core::api::{ApiClient, ApiError, ApiErrorKind, ApiStreamCancel, ServerAddress, api_error_description, api_route};
+use briareus_core::api::{API_UPLOAD_LIMIT, ApiClient, ApiError, ApiErrorKind, ApiStreamCancel, ServerAddress, api_error_description, api_route};
 use briareus_core::json::Json;
 use briareus_core::models::{Connection, Device, Discovery, Route, discovery_voice_notes_off, routes_allow};
 use briareus_core::ssh_settings::{ssh_secrets_scrub, wipe_string};
 use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
+use std::io::Read;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -765,6 +767,7 @@ enum Work {
     Archive(Arc<ApiStreamCancel>),
     Transcribe { audio: Vec<u8>, content_type: String },
     Upload { name: String, bytes: Vec<u8>, cancel: Arc<ApiStreamCancel> },
+    PublishFile { path: PathBuf, cancel: Arc<ApiStreamCancel> },
 }
 
 fn scrub_secrets(req: &mut Request) {
@@ -794,6 +797,15 @@ fn perform(mut req: Request, work: Work, client: &ApiClient) -> Request {
         Work::Transcribe { audio, content_type } => client.transcribe(&audio, Some(&content_type)).map(|t| req.text = Some(t)),
         Work::Upload { name, bytes, cancel } => {
             client.upload_cancellable(Some(&name), &bytes, Some(&cancel)).map(|t| req.text = Some(t))
+        }
+        Work::PublishFile { path, cancel } => {
+            let mut bytes = Vec::new();
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            std::fs::File::open(&path)
+                .and_then(|file| file.take(API_UPLOAD_LIMIT as u64 + 1).read_to_end(&mut bytes))
+                .map_err(|error| ApiError::new(ApiErrorKind::Http, 400, Some(&format!("Could not read {name}: {error}")), -1.0))
+                .and_then(|_| client.publish_session_file(req.args.get("id").str_or(""), &name, &bytes, Some(&cancel)))
+                .map(|result| req.result = Some(result))
         }
     };
     match outcome {
@@ -842,7 +854,7 @@ fn request_start(mut pending: Pending, req: Request, work: Work, worker_required
     pending.client = Some(client.clone());
     let id = register(pending);
     let waker = Waker::current();
-    let upload = matches!(work, Work::Upload { .. });
+    let upload = matches!(work, Work::Upload { .. } | Work::PublishFile { .. });
     let payload = (req, work, client, waker);
     crate::trace!("request {id} {} start", payload.0.operation);
     let refused = spawn_with(payload, move |(req, work, client, waker)| {
@@ -931,6 +943,23 @@ pub fn upload_with(name: &str, bytes: Vec<u8>, options: RequestOptions, done: im
     }
     let name = if name.is_empty() { "file" } else { name }.to_string();
     request_start(pending, req, Work::Upload { name, bytes, cancel }, false);
+    handle
+}
+
+/// Reads a file on the upload worker and publishes it as a session download.
+pub fn publish_session_file(session_id: &str, path: PathBuf, done: impl FnOnce(Request) + 'static) -> RequestHandle {
+    let operation = "session-filesPublish";
+    let mut args = Json::object();
+    args.set_str("id", Some(session_id));
+    let req = Request { operation: operation.to_string(), args, ..Default::default() };
+    let cancel = Arc::new(ApiStreamCancel::new());
+    let (pending, handle) = request_new(Box::new(done), RequestOptions::default(), Some(cancel.clone()));
+    if !connected() || !can_manage() || !supports(operation) {
+        let id = register(pending);
+        request_refuse(id, req, "This token cannot publish session files.");
+        return handle;
+    }
+    request_start(pending, req, Work::PublishFile { path, cancel }, false);
     handle
 }
 

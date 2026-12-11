@@ -12,6 +12,7 @@ mod composer;
 mod events;
 mod footer;
 mod pictures;
+pub(crate) mod tools;
 mod view;
 
 pub(crate) use composer::{
@@ -83,6 +84,7 @@ pub const MENU_MAIL_WAKE: i32 = 11;
 pub const MENU_RESOURCES: i32 = 12;
 pub const MENU_QA_LOOP: i32 = 13;
 pub const MENU_LINK_PR: i32 = 14;
+pub const MENU_SESSION_TOOLS: i32 = 15;
 
 pub const CHIP_WORKSPACE: usize = 0;
 pub const CHIP_PROJECT: usize = 1;
@@ -118,6 +120,7 @@ pub struct ConversationScreen {
     pub write_error: Option<String>,
     pub req_refresh: Slot,
     pub req_mutate: Slot,
+    tools: tools::SessionTools,
     /// The arguments of the write under way, as the C kept them on its request.
     pub mutate_args: Option<Json>,
     pub poller: Poller,
@@ -179,6 +182,7 @@ pub fn new(initial: &Session) -> ScreenRef {
         write_error: None,
         req_refresh: None,
         req_mutate: None,
+        tools: tools::SessionTools::default(),
         mutate_args: None,
         poller: Poller::default(),
         feed: None,
@@ -316,6 +320,7 @@ impl ConversationScreen {
             self.transcript = Transcript::new();
         }
         self.transcript.append(events);
+        self.tools.btw_answers.retain(|answer| !tools::has_side_answer(&self.transcript, &answer.id));
         if let Some(cache) = with_store(|s| s.cache.clone()) {
             let key = self.cache_key();
             if full || self.unsaved {
@@ -677,6 +682,7 @@ impl Screen for ConversationScreen {
         self.feed = None;
         self.req_refresh = None;
         self.req_mutate = None;
+        self.tools.request = None;
         image_cache::unwatch(self.watch_id);
         self.poller.stop();
         Self::set_timer(cx, TIMER_WORKING, 0, false);

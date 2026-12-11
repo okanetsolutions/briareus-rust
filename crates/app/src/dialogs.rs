@@ -896,6 +896,7 @@ pub fn dialog_action_input(owner: HWND, source: &ScreenRef, repo: &str, action: 
 
 struct EditItemState {
     caption: String,
+    labels: Option<(&'static str, &'static str, &'static str)>,
     title: RefCell<String>,
     body: RefCell<String>,
 }
@@ -923,6 +924,11 @@ unsafe extern "system" fn edit_item_proc(dialog: HWND, msg: u32, wp: WPARAM, lp:
             // GitHub takes a body of up to 65,536 characters.
             send(item(dialog, IDC_EDIT_BODY), win::EM_SETLIMITTEXT, 65536, 0);
             set_window_title(dialog, &s.caption);
+            if let Some((title, body, ok)) = s.labels {
+                set_control_text(dialog, IDC_EDIT_TITLE_LABEL, title);
+                set_control_text(dialog, IDC_EDIT_BODY_LABEL, body);
+                set_control_text(dialog, IDOK, ok);
+            }
             let title = s.title.borrow().clone();
             set_control_text(dialog, IDC_EDIT_TITLE, &title);
             // GitHub keeps a body as it was typed, often with CRLF; the box adds its own CR to each line.
@@ -967,7 +973,21 @@ unsafe extern "system" fn edit_item_proc(dialog: HWND, msg: u32, wp: WPARAM, lp:
 /// An issue's or pull request's title and description, edited from `title` and `body`: both on Save (the title
 /// trimmed), which a blank title keeps disabled; `None` when cancelled.
 pub fn dialog_edit_item(owner: HWND, caption: &str, title: &str, body: &str) -> Option<(String, String)> {
-    let state = EditItemState { caption: caption.to_string(), title: RefCell::new(title.to_string()), body: RefCell::new(body.to_string()) };
+    edit_item(owner, caption, title, body, None)
+}
+
+/// The alarm's time and the instruction the session will receive when it wakes.
+pub fn dialog_alarm(owner: HWND, daily: bool) -> Option<(String, String)> {
+    let (caption, time) = if daily {
+        ("Schedule a daily alarm", "Time and IANA timezone (e.g. 09:30 America/Caracas)")
+    } else {
+        ("Schedule a one-time alarm", "ISO timestamp with UTC offset (e.g. 2027-03-15T09:30:00-04:00)")
+    };
+    edit_item(owner, caption, "", "", Some((time, "Instruction to run", "Schedule")))
+}
+
+fn edit_item(owner: HWND, caption: &str, title: &str, body: &str, labels: Option<(&'static str, &'static str, &'static str)>) -> Option<(String, String)> {
+    let state = EditItemState { caption: caption.to_string(), labels, title: RefCell::new(title.to_string()), body: RefCell::new(body.to_string()) };
     let (result, state) = modal_box(IDD_EDIT_ITEM, owner, Some(edit_item_proc), Box::new(state));
     (result == IDOK as isize).then(|| (state.title.into_inner(), state.body.into_inner()))
 }

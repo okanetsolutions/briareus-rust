@@ -234,6 +234,7 @@ impl ConversationScreen {
                 it.tip = Some(working);
             }
         }
+        self.layout_session_tools(doc, x, w);
         doc.space(px(30));
         let anchor = RECT { left: x, top: doc.y, right: x + w, bottom: doc.y + 1 };
         let ai = doc.add(&anchor, crate::doc::Paint::None);
@@ -310,6 +311,9 @@ impl ConversationScreen {
                 });
             }
         }
+        if info.buttons.len() < HEADER_BUTTONS - 1 && self.session_tools_offered() {
+            header_button(info, 0xE713, "Session tools", ACT_MENU_ITEM + MENU_SESSION_TOOLS, true, false);
+        }
     }
 
     /// C `screen_conversation_menu_choice`.
@@ -369,13 +373,18 @@ impl ConversationScreen {
                     self.mutate(cx, "link_pr", Some(extra));
                 }
             }
+            MENU_SESSION_TOOLS if self.session_tools_offered() => {
+                if let Some(pane) = cx.pane() {
+                    pane.scroll_to_bottom();
+                }
+            }
             _ => {}
         }
     }
 
     /// C `screen_conversation_conversation_action`.
     pub(crate) fn action_view(&mut self, cx: &Cx, action: i32, arg: isize) {
-        if action > ACT_MENU_ITEM && action <= ACT_MENU_ITEM + MENU_LINK_PR {
+        if action > ACT_MENU_ITEM && action <= ACT_MENU_ITEM + MENU_SESSION_TOOLS {
             self.menu_choice(cx, action - ACT_MENU_ITEM);
             return;
         }
@@ -408,6 +417,7 @@ impl ConversationScreen {
                 cx.relayout();
             }
             ACT_REOPEN => self.confirm_and_mutate(cx, "reopen"),
+            tools::ACT_BTW..=tools::ACT_OPEN_PUBLISHED_FILE => self.session_tool_action(cx, action, arg),
             _ => {
                 self.picture_action(cx, action, arg);
             }
