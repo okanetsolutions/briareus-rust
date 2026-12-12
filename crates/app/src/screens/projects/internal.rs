@@ -1,7 +1,7 @@
 //! Port of app/screen_projects_internal.h: what both sidebar screens share, the actions and metrics, and the stand-ins
 //! for app modules other ports own.
 //!
-//! The sidebar, as the dashboard draws it: the ＋ New session strip with WhatsApp, Mail and the 📊 and ⚑ switches, the
+//! The sidebar, as the dashboard draws it: the ＋ New session strip with WhatsApp and the 📊 and ⚑ switches, the
 //! projects with their session counts, and inside a project its conversations; what Spotify plays, ☑ Select,
 //! ⚙ Settings and the ⎋ Sign out button along the foot.
 
@@ -19,11 +19,10 @@ pub const ACT_SIGN_OUT: i32 = 903;
 pub const ACT_DASHBOARD: i32 = 904;
 pub const ACT_SETTINGS: i32 = 905;
 pub const ACT_WHATSAPP: i32 = 906;
-pub const ACT_MAIL: i32 = 907;
 pub const ACT_STATUS: i32 = 908;
 pub const ACT_SSH: i32 = 909;
 
-/// The strip's metrics; WhatsApp, Status and 📊 always, Mail and ⚑ when offered.
+/// The strip's metrics; WhatsApp, Status and 📊 always, ⚑ when offered.
 /// The icon buttons are squares as tall as the strip, narrowing to `ICON_MIN_W` so ＋ New session keeps `NEW_MIN_W`.
 pub(crate) const STRIP_H: i32 = 36;
 pub(crate) const ICON_MIN_W: i32 = 26;
@@ -111,12 +110,6 @@ pub(crate) fn cache_remove(key: &str) {
 fn admin_device() -> bool {
     with_store(|s| s.has_device && permission_rank(Some(s.device.permission.as_str())) == 2)
 }
-
-/// C `mail_inbox_offered` (app/screen_mail_inbox.c).
-pub(crate) use crate::screens::mail_inbox::mail_inbox_offered;
-
-/// C `mail_settings_offered` (app/screen_mail.c).
-pub(crate) use crate::screens::mail::mail_settings_offered;
 
 // The player above the foot (app/media.c).
 pub(crate) use crate::media::{MediaCommand, MediaState, media_command, media_set_volume};

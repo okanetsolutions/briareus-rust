@@ -10,13 +10,14 @@ mod rows;
 pub mod sessions;
 mod toolbar;
 
-pub use internal::{
-    ACT_ALL, ACT_BACK, ACT_BOARD, ACT_BULK_CLOSE, ACT_BULK_DELETE, ACT_DASHBOARD, ACT_DELETE_ALL, ACT_FINDINGS, ACT_FOLD_SESSION, ACT_MAIL,
-    ACT_NEW, ACT_OPEN_PROJECT, ACT_OPEN_SESSION, ACT_PICK, ACT_PIN_SESSION, ACT_SELECT, ACT_SELECT_ALL, ACT_SETTINGS, ACT_SIGN_OUT, ACT_SSH,
-    ACT_STATUS, ACT_WHATSAPP, TIMER_POLL, status_count, waiting,
-};
 #[cfg(test)]
 pub(crate) use internal::ID_SESSION_SEARCH;
+pub use internal::{
+    ACT_ALL, ACT_BACK, ACT_BOARD, ACT_BULK_CLOSE, ACT_BULK_DELETE, ACT_DASHBOARD, ACT_DELETE_ALL,
+    ACT_FINDINGS, ACT_FOLD_SESSION, ACT_NEW, ACT_OPEN_PROJECT, ACT_OPEN_SESSION, ACT_PICK,
+    ACT_PIN_SESSION, ACT_SELECT, ACT_SELECT_ALL, ACT_SETTINGS, ACT_SIGN_OUT, ACT_SSH, ACT_STATUS,
+    ACT_WHATSAPP, TIMER_POLL, status_count, waiting,
+};
 pub use sessions::{SessionsScreen, forget as sessions_forget};
 pub(crate) use toolbar::sign_out;
 pub use toolbar::{sidebar_common_action, sidebar_footer_height, sidebar_footer_paint, sidebar_top};

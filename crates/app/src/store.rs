@@ -70,11 +70,6 @@ pub struct Store {
     pub ssh_approvals: Vec<SshApprovalQueue>,
     /// Last Slack approval count for the device id and permission that read it.
     pub slack_approval_count: Option<(String, String, usize)>,
-    /// Inbox cooldown (GetTickCount64 ms) surviving navigation.
-    pub mail_retry_until: u64,
-    pub mail_failures: i32,
-    /// Owned connection-scoped reply drafts and send interlocks.
-    pub mail_replies: Vec<briareus_core::mail_reply::MailReply>,
     /// Smart home read cooldowns (epoch ms).
     pub home_retry_until: [f64; 4],
     pub status_detail_retry_until: f64,
@@ -177,9 +172,6 @@ fn drop_client() {
         s.status_uncertain = Json::Null;
         s.home_uncertain = false;
         s.home_retry_until = [0.0; 4];
-        s.mail_replies.clear();
-        s.mail_retry_until = 0;
-        s.mail_failures = 0;
         s.has_device = false;
         s.last_online = None;
         s.offline_since = None;

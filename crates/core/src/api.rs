@@ -10,7 +10,6 @@
 
 use crate::browser::SseParser;
 use crate::json::Json;
-use crate::mail_reply::mail_reply_body;
 use crate::models::{Discovery, Route, board_date_parse, routes_parse};
 use crate::saved_prompt::saved_prompt_wire;
 use crate::ssh_settings::{ssh_secrets_scrub, wipe_bytes, wipe_string};
@@ -745,18 +744,6 @@ impl ApiClient {
         let route = api_route(name).ok_or_else(|| ApiError::http(400, "Unknown call"))?;
         let mut rest = if arguments.is_object() { arguments.clone() } else { Json::object() };
         let scrub = name == "create_ssh_server" || name == "update_ssh_server";
-        if name == "reply_mail_message" {
-            let body = mail_reply_body(rest.get("text").str());
-            let target = rest.get("account").int_or(0) > 0 && rest.get("id").str_nonempty().is_some();
-            if body.is_none() || !target {
-                return Err(ApiError::http(400, "Invalid reply text"));
-            }
-            let mut safe = Json::object();
-            safe.set_num("account", rest.get("account").int_or(0) as f64);
-            safe.set_str("id", rest.get("id").str());
-            safe.set_str("text", rest.get("text").str());
-            rest = safe;
-        }
         if name == "create_prompt" || name == "update_prompt" {
             rest = saved_prompt_wire(&rest, name == "create_prompt").ok_or_else(|| {
                 ApiError::http(400, "Invalid saved prompt title or body (limits: 120 and 20000 UTF-16 units).")
@@ -1092,10 +1079,6 @@ pub static ROUTES: &[ApiRoute] = &[
     r(crate::slack::CREATE_WORKSPACE, "POST", "settings/slack/workspaces"),
     r(crate::slack::UPDATE_WORKSPACE, "PUT", "settings/slack/workspaces/{id}"),
     r(crate::slack::DELETE_WORKSPACE, "DELETE", "settings/slack/workspaces/{id}"),
-    r("mail_messages", "GET", "mail/messages"),
-    r("mail_message", "GET", "mail/accounts/{account}/messages/{id}"),
-    r("reply_mail_message", "POST", "mail/accounts/{account}/messages/{id}/reply"),
-    r("delete_mail_message", "DELETE", "mail/accounts/{account}/messages/{id}"),
     // Global mailbox settings; all six routes require an Admin token in the deployed catalog.
     r("settings_mail_accounts", "GET", "settings/mail/accounts"),
     r("connect_mail_account", "POST", "settings/mail/accounts/connect"),

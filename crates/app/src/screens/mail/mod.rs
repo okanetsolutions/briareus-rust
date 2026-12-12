@@ -1,6 +1,5 @@
 //! Port of app/screen_mail.c, screen_mail_view.c and screen_mail_sync.c (with screen_mail_internal.h and
-//! mail_settings.h): the global mailbox settings. The read-only inbox is `screens::mail_inbox`, the session's mail wake
-//! rules `screens::mail_wake`.
+//! mail_settings.h): the global mailbox settings.
 
 pub(crate) mod internal;
 mod sync;

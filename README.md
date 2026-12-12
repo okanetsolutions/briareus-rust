@@ -1,7 +1,7 @@
 # Briareus for Windows (Rust)
 
 A full-parity Rust port of Briareus for Windows, the native Win32 client for a Briareus server: sessions, pull requests,
-issues, mail, SSH approvals and settings over the server's `/api/v1`. The UI is raw Win32 with Direct2D/DirectWrite via
+issues, SSH approvals and settings over the server's `/api/v1`. The UI is raw Win32 with Direct2D/DirectWrite via
 Microsoft's [`windows`](https://crates.io/crates/windows) crate; the result is one statically linked `Briareus.exe`.
 
 ## Build and test

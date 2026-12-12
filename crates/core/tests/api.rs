@@ -446,9 +446,6 @@ const ROUTE_TABLE: &[Expected] = &[
     x("create_forge_account", "POST", "settings/forge/accounts"),
     x("update_forge_account", "PUT", "settings/forge/accounts/{id}"),
     x("delete_forge_account", "DELETE", "settings/forge/accounts/{id}"),
-    x("mail_messages", "GET", "mail/messages"),
-    x("mail_message", "GET", "mail/accounts/{account}/messages/{id}"),
-    x("delete_mail_message", "DELETE", "mail/accounts/{account}/messages/{id}"),
     x("settings_mail_accounts", "GET", "settings/mail/accounts"),
     x("connect_mail_account", "POST", "settings/mail/accounts/connect"),
     x("finish_mail_account", "POST", "settings/mail/accounts/connect/finish"),
@@ -1685,48 +1682,6 @@ fn mcp_contract_and_errors() {
 }
 
 #[test]
-fn mail_read_transport() {
-    let stub = StubTransport::new();
-    let c = client(&stub);
-    let mut args = Json::object();
-    args.set_num("account", 8.0);
-    args.set("id", "A/+=%?");
-    stub_json(&stub, 200, "{\"message\":{}}");
-    assert!(c.call("mail_message", &args, 1000).is_ok());
-    assert_eq!(url(&stub), base!("mail/accounts/8/messages/A%2F%2B%3D%25%3F"));
-    assert_eq!(method(&stub), "GET");
-    assert!(body(&stub).is_none());
-    args.remove("id");
-    args.set("q", "sender & subject");
-    args.set_num("unread", 0.0);
-    args.set_num("inbox", 1.0);
-    args.set_num("starred", 0.0);
-    args.set("label", "My /folder");
-    args.set("thread", "thread/+=");
-    args.set("cursor", "cursor/+=");
-    args.set_num("limit", 50.0);
-    stub_json(&stub, 200, "{\"messages\":[],\"nextCursor\":null}");
-    assert!(c.call("mail_messages", &args, 1000).is_ok());
-    assert_eq!(
-        url(&stub),
-        base!("mail/messages?account=8&q=sender%20%26%20subject&unread=0&inbox=1&starred=0&label=My%20%2Ffolder&thread=thread%2F%2B%3D&cursor=cursor%2F%2B%3D&limit=50")
-    );
-    assert_eq!(method(&stub), "GET");
-    assert!(body(&stub).is_none());
-    for status in [400, 401, 403, 404, 409, 429, 503] {
-        stub_json(&stub, status, "{\"error\":\"refused\"}");
-        set_retry(&stub, Some("91"));
-        let before = calls(&stub);
-        let e = c.call("mail_messages", &args, 1000).unwrap_err();
-        assert_eq!(calls(&stub), before + 1);
-        assert_eq!(e.status, status);
-        assert_eq!(e.retry_after, 91.0);
-    }
-    fail(&stub, Some("offline"));
-    assert_eq!(c.call("mail_messages", &args, 1000).unwrap_err().kind, ApiErrorKind::Network);
-}
-
-#[test]
 fn mail_transport_contract() {
     let stub = StubTransport::new();
     let c = client(&stub);
@@ -2316,7 +2271,6 @@ fn final_catalog_shapes() {
     let schemas = j.get("components").get("schemas");
     assert!(check_schema_references(&j, schemas) > 0);
     assert!(!schemas.get("TranscriptEvent").is_null());
-    assert!(!schemas.get("MailMessage").is_null());
     let p = response_schema(&j, "/settings/mail/accounts", "get", "200").get("properties");
     for k in ["accounts", "providers", "callbackUrl", "defaults"] {
         assert!(!p.get(k).is_null(), "{k}");
