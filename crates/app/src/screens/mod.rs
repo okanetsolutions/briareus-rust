@@ -51,7 +51,6 @@ pub mod status;
 pub mod video;
 pub mod web_app;
 pub mod webhook;
-pub mod whatsapp;
 pub(crate) mod preview;
 pub(crate) mod preview_feedback;
 

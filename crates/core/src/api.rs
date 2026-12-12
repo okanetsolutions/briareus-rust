@@ -1145,12 +1145,6 @@ pub static ROUTES: &[ApiRoute] = &[
     r("create_envoyer_account", "POST", "settings/envoyer/accounts"),
     r("update_envoyer_account", "PUT", "settings/envoyer/accounts/{id}"),
     r("delete_envoyer_account", "DELETE", "settings/envoyer/accounts/{id}"),
-    // WhatsApp
-    r("whatsapp_accounts", "GET", "whatsapp/accounts"),
-    r("whatsapp_account", "GET", "whatsapp/accounts/{id}"),
-    r("whatsapp_start", "POST", "whatsapp/accounts/{id}/start"),
-    r("whatsapp_qr", "GET", "whatsapp/accounts/{id}/qr"),
-    r("whatsapp_logout", "POST", "whatsapp/accounts/{id}/logout"),
     // Server administration.
     r("settings_users", "GET", "users"),
     r("settings_shares", "GET", "settings/shares"),

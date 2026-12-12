@@ -130,7 +130,7 @@ pub fn sidebar_top(doc: &mut Doc, selected: Option<&str>) {
     strip_button(doc, &nr, button(text, true, 0, false, StripMark::None), ACT_NEW, tip);
     let mut x = w - icons_w;
     let at = |x: i32| RECT { left: x, top: y, right: x + iw, bottom: y + h };
-    let whatsapp = is("whatsapp") || is("whatsapp-inbox");
+    let whatsapp = is("whatsapp");
     strip_button(doc, &at(x), button("", false, 0, whatsapp, StripMark::WhatsApp), ACT_WHATSAPP, None);
     x += iw + gap;
     if mail {
@@ -409,13 +409,7 @@ pub fn sidebar_common_action(pane: Option<&Pane>, action: i32) -> bool {
         }
         ACT_STATUS => app::show_detail(screens::status::new()),
         ACT_DASHBOARD => app::show_detail(screens::dashboard::new()),
-        ACT_WHATSAPP => {
-            if store::supports("whatsapp_accounts") {
-                app::show_detail(screens::whatsapp::new());
-            } else {
-                app::show_detail(screens::web_app::new(screens::web_app::WebApp::WhatsApp));
-            }
-        }
+        ACT_WHATSAPP => app::show_detail(screens::web_app::new(screens::web_app::WebApp::WhatsApp)),
         ACT_FINDINGS => {
             if screens::findings::offered() {
                 app::show_detail(screens::findings::new());
