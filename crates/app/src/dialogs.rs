@@ -1,5 +1,5 @@
 //! Port of app/dialogs.c, app/dialogs.h and app/dialogs_input_internal.h: modal dialogs (rename, one line of text,
-//! a password, an errand's input, an item's title and body, a usage range, a mail reply draft) and the dialog theming
+//! a password, an errand's input, an item's title and body, a usage range) and the dialog theming
 //! helpers (`dialog_theme`, `dialog_ctl_color`).
 //!
 //! Each dialog is a template of res/briareus.rc run by `DialogBoxParamW` between `app::modal_begin`/`modal_end`. Its
@@ -21,7 +21,6 @@ use briareus_core::board::BoardAction;
 use briareus_core::memories::{BODY_LIMIT, DESCRIPTION_LIMIT, MEMORY_TYPES, MemoryContent, NAME_LIMIT};
 use briareus_core::saved_prompt::{saved_prompt_insert, saved_prompt_scope_allowed};
 use briareus_core::usage::{UsageRange, usage_range_make};
-use briareus_core::mail_reply::mail_reply_body;
 use briareus_core::strutil::{utf8_to_wide, wide_to_utf8};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -77,7 +76,6 @@ pub mod ids {
     pub const IDC_USAGE_FROM: i32 = 801;
     pub const IDC_USAGE_TO: i32 = 802;
 
-    pub const IDD_MAIL_REPLY: i32 = 900;
     pub const IDD_ACTION_RUNTIME: i32 = 1000;
 
     pub const IDD_EDIT_MEMORY: i32 = 1100;
@@ -1181,83 +1179,6 @@ pub fn dialog_usage_range(owner: HWND, range: &UsageRange) -> Option<UsageRange>
     (result == IDOK as isize).then(|| state.value.into_inner())
 }
 
-// MARK: - Plain-text mail draft
-
-struct MailDraftState {
-    context: String,
-    text: RefCell<String>,
-}
-
-fn mail_draft_update(dialog: HWND) {
-    let text = control_text(dialog, IDC_INPUT);
-    let ok = mail_reply_body(Some(&text)).is_some();
-    set_control_text(
-        dialog,
-        IDC_RECORDING,
-        if ok { "Plain text, ready to send from the reader." } else { "Use nonempty text, at most 100000 UTF-16 characters." },
-    );
-}
-
-unsafe extern "system" fn mail_draft_proc(dialog: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> isize {
-    if msg == WM_INITDIALOG {
-        attach_state(dialog, lp);
-    }
-    // SAFETY: this proc runs only the dialog `dialog_mail_reply` starts with a `MailDraftState`.
-    let Some(s) = (unsafe { dialog_state::<MailDraftState>(dialog) }) else { return 0 };
-    if msg == WM_CTLCOLORSTATIC {
-        return dialog_ctl_color(dialog, msg, wp, lp).0;
-    }
-    if let Some(answer) = common_message(dialog, msg, wp, lp, &[IDC_INPUT], IDC_START, theme().secondary) {
-        return answer;
-    }
-    match msg {
-        WM_INITDIALOG => {
-            dialog_theme(dialog);
-            dialog_prepare_edit(dialog, IDC_INPUT);
-            set_window_title(dialog, "Mail reply draft");
-            set_control_text(dialog, IDC_HINT, "Plain-text reply; review recipient and thread before sending.");
-            set_control_text(dialog, IDC_NOTE, &s.context);
-            set_control_text(dialog, IDC_START, "Save draft");
-            send(item(dialog, IDC_INPUT), win::EM_SETLIMITTEXT, 200000, 0);
-            let text = s.text.borrow().clone();
-            set_control_text(dialog, IDC_INPUT, &text);
-            mail_draft_update(dialog);
-            send(dialog, win::DM_SETDEFID, IDC_START as usize, 0);
-            focus(dialog, IDC_INPUT);
-            0
-        }
-        WM_COMMAND => match loword(wp) {
-            IDC_INPUT => {
-                if hiword(wp) == win::EN_CHANGE {
-                    mail_draft_update(dialog);
-                } else {
-                    frame_focus(dialog, wp);
-                }
-                1
-            }
-            IDC_START => {
-                *s.text.borrow_mut() = control_text(dialog, IDC_INPUT);
-                end(dialog, IDOK);
-                1
-            }
-            IDCANCEL => {
-                end(dialog, IDCANCEL);
-                1
-            }
-            _ => 0,
-        },
-        _ => 0,
-    }
-}
-
-/// A multiline plain-text reply draft, starting from `text` under `context`: the new draft on Save, `None` on Cancel
-/// (which keeps the previous one). Never sends.
-pub fn dialog_mail_reply(owner: HWND, context: &str, text: &str) -> Option<String> {
-    let state = MailDraftState { context: context.to_string(), text: RefCell::new(text.to_string()) };
-    let (result, state) = modal_box(IDD_MAIL_REPLY, owner, Some(mail_draft_proc), Box::new(state));
-    (result == IDOK as isize).then(|| state.text.into_inner())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1266,7 +1187,10 @@ mod tests {
     fn resource_ids_match_resource_h() {
         assert_eq!((IDD_RENAME, IDC_TITLE, IDC_TITLE_LABEL), (300, 301, 302));
         assert_eq!((IDD_ACTION_INPUT, IDC_INPUT, IDC_HINT, IDC_PROMPT_LIBRARY), (500, 501, 502, 503));
-        assert_eq!((IDD_EDIT_ITEM, IDD_USAGE_RANGE, IDD_MAIL_REPLY, IDD_ACTION_RUNTIME), (700, 800, 900, 1000));
+        assert_eq!(
+            (IDD_EDIT_ITEM, IDD_USAGE_RANGE, IDD_ACTION_RUNTIME),
+            (700, 800, 1000)
+        );
         assert_eq!(DWLP_USER.0 as usize, 2 * size_of::<isize>());
     }
 

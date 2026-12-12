@@ -1,4 +1,4 @@
-//! Port of app/screen_projects_toolbar.c: the strip above the list (＋ New session, WhatsApp, Mail, ◉ Status,
+//! Port of app/screen_projects_toolbar.c: the strip above the list (＋ New session, WhatsApp, ◉ Status,
 //! 📊 Dashboard and ⚑ Findings with their badges), the media player and volume above the foot, the foot itself, and
 //! the actions both sidebar screens share.
 
@@ -22,7 +22,6 @@ use windows::Win32::UI::WindowsAndMessaging::WHEEL_DELTA;
 enum StripMark {
     None,
     WhatsApp,
-    Mail,
 }
 
 struct StripData {
@@ -51,17 +50,6 @@ fn paint_whatsapp_mark(cv: &mut Canvas, rc: &RECT) {
     cv.draw_glyph('\u{E717}', &bubble, FontId::IconSmall, rgb(0xFF, 0xFF, 0xFF));
 }
 
-/// An envelope, which the icon font draws too thinly at this size: a blue body and a white flap.
-fn paint_mail_mark(cv: &mut Canvas, rc: &RECT) {
-    let (blue, paper) = (rgb(0x3D, 0x8B, 0xF2), rgb(0xFF, 0xFF, 0xFF));
-    let (w, h, cx, cy) = (px(16), px(12), (rc.left + rc.right) / 2, (rc.top + rc.bottom) / 2);
-    let body = RECT { left: cx - w / 2, top: cy - h / 2, right: cx - w / 2 + w, bottom: cy - h / 2 + h };
-    cv.fill_round_rect(&body, px(2), blue, blue);
-    let (flap, stroke) = (body.top + h * 58 / 100, px(1) + 1);
-    cv.draw_thick_line(body.left + px(2), body.top + px(2), cx, flap, paper, stroke);
-    cv.draw_thick_line(body.right - px(3), body.top + px(2), cx, flap, paper, stroke);
-}
-
 fn paint_strip(d: &StripData, doc: &Doc, item: &Item, cv: &mut Canvas, rc: &RECT) {
     let t = theme();
     let hovered = doc.item_hovered(item);
@@ -73,7 +61,6 @@ fn paint_strip(d: &StripData, doc: &Doc, item: &Item, cv: &mut Canvas, rc: &RECT
     paint_icon_button_plate(cv, rc, d.active, hovered);
     match d.mark {
         StripMark::WhatsApp => paint_whatsapp_mark(cv, rc),
-        StripMark::Mail => paint_mail_mark(cv, rc),
         StripMark::None => {
             let mut r = *rc;
             cv.draw_text(&d.text, &mut r, FontId::EmojiLarge, if d.active { t.accent } else { t.ink }, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
@@ -102,15 +89,14 @@ fn strip_button(doc: &mut Doc, rc: &RECT, data: StripData, action: i32, tip: Opt
     it.tip = tip.map(str::to_string);
 }
 
-/// The strip; `selected` is the detail pane's root id, for the WhatsApp, Mail, 📊 and ⚑ switches' accent
+/// The strip; `selected` is the detail pane's root id, for the WhatsApp, 📊 and ⚑ switches' accent
 /// (C `screen_projects_sidebar_top`).
 pub fn sidebar_top(doc: &mut Doc, selected: Option<&str>) {
     let w = doc.full_width;
     doc.space(px(10));
     let (y, h, gap) = (doc.y, px(STRIP_H), px(STRIP_GAP));
-    let mail = mail_inbox_offered() || mail_settings_offered();
     let findings = screens::findings::offered();
-    let icons = STRIP_ICONS + i32::from(mail) + i32::from(findings);
+    let icons = STRIP_ICONS + i32::from(findings);
     // Squares as tall as the strip, narrowing (down to ICON_MIN_W) before ＋ New session gets too narrow for its label.
     let iw = ((w - px(NEW_MIN_W) - gap * icons) / icons).clamp(px(ICON_MIN_W), h);
     let icons_w = iw * icons + gap * (icons - 1);
@@ -133,11 +119,6 @@ pub fn sidebar_top(doc: &mut Doc, selected: Option<&str>) {
     let whatsapp = is("whatsapp");
     strip_button(doc, &at(x), button("", false, 0, whatsapp, StripMark::WhatsApp), ACT_WHATSAPP, None);
     x += iw + gap;
-    if mail {
-        let on = is("mail") || is("mail-settings") || selected.is_some_and(|s| s.starts_with("mail-settings:"));
-        strip_button(doc, &at(x), button("", false, 0, on, StripMark::Mail), ACT_MAIL, Some("Mail"));
-        x += iw + gap;
-    }
     strip_button(doc, &at(x), button("\u{25C9}", false, status_count(), is("status"), StripMark::None), ACT_STATUS, Some("Status"));
     x += iw + gap;
     strip_button(doc, &at(x), button("\u{1F4CA}", false, 0, is("dashboard"), StripMark::None), ACT_DASHBOARD, None);
@@ -398,13 +379,6 @@ pub fn sidebar_common_action(pane: Option<&Pane>, action: i32) -> bool {
         ACT_SSH => {
             if screens::ssh_servers::offered() {
                 app::show_detail(screens::ssh_servers::new());
-            }
-        }
-        ACT_MAIL => {
-            if mail_inbox_offered() {
-                app::show_detail(screens::mail_inbox::new());
-            } else if mail_settings_offered() {
-                app::show_detail(screens::mail::mail_settings_screen_new());
             }
         }
         ACT_STATUS => app::show_detail(screens::status::new()),

@@ -19,8 +19,6 @@ pub mod highlight;
 pub mod issue_pages;
 pub mod json;
 pub mod mail;
-pub mod mail_group;
-pub mod mail_reply;
 pub mod mail_wake;
 pub mod markdown;
 pub mod mcp;

@@ -1264,9 +1264,6 @@ fn final_catalog_permissions_and_absent_routes() {
         let without: Vec<Route> = routes.iter().enumerate().filter(|(k, _)| *k != i).map(|(_, r)| r.clone()).collect();
         assert!(!routes_allow(&without, &r.method, &r.path, Some("admin")), "{} {}", r.method, r.path);
     }
-    assert!(routes_allow(&routes, "GET", "mail/accounts/4/messages/msg%2F1", Some("admin")));
-    assert!(!routes_allow(&routes, "POST", "mail/messages", Some("admin")));
-    assert!(!routes_allow(&routes, "POST", "mail/accounts/4/messages/msg/read", Some("admin")));
     assert!(routes_allow(&routes, "GET", "slack/workspaces/1/conversations/C1/threads/123.456", Some("admin")));
     assert!(!routes_allow(&routes, "GET", "slack/workspaces/1/events", Some("manage")));
     assert!(routes_allow(&routes, "GET", "repo/archive", Some("read")));
