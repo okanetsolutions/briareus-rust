@@ -3,14 +3,16 @@
 
 use super::{ProjectSsh, offered};
 use super::internal::*;
+use crate::canvas::text_width;
 use crate::doc::{ButtonStyle, Doc};
 use crate::store;
 use crate::terminal::{self as term, TermId};
-use crate::theme::{DT_WORDBREAK, FontId, px, theme};
+use crate::theme::{DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, FontId, px, theme};
 use briareus_core::json::Json;
 use briareus_core::server_stats_view::stats_age;
 use briareus_core::ssh_servers::{ssh_resource_reading, ssh_server_folder_open, ssh_server_folders, ssh_server_name};
 use briareus_core::stats::{StatsUnit, stats_axis, stats_percent};
+use windows::Win32::Foundation::RECT;
 
 impl ProjectSsh {
     pub(crate) fn global_rows(&self) -> &Json {
@@ -30,26 +32,44 @@ impl ProjectSsh {
         self.resources.as_ref()?.items().iter().find(|r| r.get("id").num() == Some(id))
     }
 
-    fn layout_resources(&self, doc: &mut Doc, x: i32, w: i32, row: &Json) {
+    fn layout_resources(&self, doc: &mut Doc, x: i32, w: i32, row: &Json, history_arg: Option<isize>) {
+        const HISTORY: &str = "24-hour history";
         let t = theme();
         let reading = ssh_resource_reading(row);
-        if !reading.enabled {
-            doc.text(x, w, "Monitoring off", FontId::Caption, t.muted, DT_WORDBREAK);
-        }
-        let Some(sample) = reading.latest else {
-            if reading.enabled {
-                doc.text(x, w, "Waiting for a resource sample", FontId::Caption, t.muted, DT_WORDBREAK);
+        let sample_status = reading.latest.as_ref().map(|sample| {
+            if let Some(error) = &sample.error {
+                return (error.clone(), FontId::Footnote, t.warning);
             }
-            return;
+            let stale = reading.stale || self.resource_error.is_some();
+            let age = stats_age(sample.at_ms, crate::common::now_seconds() as f64);
+            let freshness = if stale { format!("Stale · {age}") } else { format!("Fresh · {age}") };
+            (freshness, FontId::Caption, if stale { t.warning } else { t.muted })
+        });
+        let (status, font, color) = match (reading.enabled, sample_status.as_ref()) {
+            (false, _) => ("Monitoring off", FontId::Caption, t.secondary),
+            (true, None) => ("Waiting for a resource sample", FontId::Caption, t.muted),
+            (true, Some((status, font, color))) => (status.as_str(), *font, *color),
         };
-        if let Some(error) = &sample.error {
-            doc.text(x, w, error, FontId::Footnote, t.warning, DT_WORDBREAK);
-            return;
+        let history_w = (text_width(HISTORY, FontId::Caption) + px(2)).min(w);
+        let history_x = x + w - history_w;
+        let status_w = history_x - x - px(8);
+        if let Some(arg) = history_arg
+            && !status.contains('\n') && text_width(status, font) <= status_w
+        {
+            let top = doc.y;
+            doc.button(history_x, history_w, HISTORY, ButtonStyle::Plain, self.base + A_HISTORY, arg, true);
+            let rect = RECT { left: x, top, right: x + status_w, bottom: doc.y };
+            doc.text_at(&rect, status, font, color, DT_SINGLELINE | DT_VCENTER);
+        } else {
+            doc.text(x, w, status, font, color, DT_WORDBREAK);
+            if let Some(arg) = history_arg {
+                doc.button(x, history_w, HISTORY, ButtonStyle::Plain, self.base + A_HISTORY, arg, true);
+            }
         }
-        let stale = reading.stale || self.resource_error.is_some();
-        let age = stats_age(sample.at_ms, crate::common::now_seconds() as f64);
-        let freshness = if stale { format!("Stale · {age}") } else { format!("Fresh · {age}") };
-        doc.text(x, w, &freshness, FontId::Caption, if stale { t.warning } else { t.muted }, DT_WORDBREAK);
+        if !reading.enabled && let Some((text, font, color)) = sample_status {
+            doc.text(x, w, &text, font, color, DT_WORDBREAK);
+        }
+        let Some(sample) = reading.latest.filter(|sample| sample.error.is_none()) else { return };
         let load = sample.load.map(|n| stats_axis(StatsUnit::Number, n));
         let text = format!("CPU {} · Memory {}", stats_percent(sample.cpu), stats_percent(sample.memory));
         doc.text(x, w, &text, FontId::Footnote, t.secondary, DT_WORDBREAK);
@@ -99,16 +119,21 @@ impl ProjectSsh {
             if f > 0 {
                 doc.space(px(10));
             }
-            let item = doc.box_begin(0, w, px(8), t.raise, t.line, px(7));
+            let item = doc.box_begin(0, w, px(6), t.raise, t.line, px(7));
             doc.text(px(8), w - px(16), &label, FontId::SubheadlineSemibold, t.secondary, DT_WORDBREAK);
-            doc.box_end(item, px(8));
+            doc.box_end(item, px(6));
             doc.box_action(item, self.base + A_FOLDER, f as isize);
             if let Some(it) = doc.item_mut(item) {
                 it.tip = Some(format!("{title}, {}", if open { "Expanded" } else { "Collapsed" }));
             }
             doc.space(px(4));
             if open {
-                for i in indices.items() {
+                for (position, i) in indices.items().iter().enumerate() {
+                    if position > 0 {
+                        doc.space(px(3));
+                        doc.rule(px(10), w - px(10));
+                        doc.space(px(3));
+                    }
                     let i = i.int_or(0).max(0) as usize;
                     let row = rows.at(i);
                     if registry {
@@ -119,12 +144,13 @@ impl ProjectSsh {
                     if let Some(id) = row.get("id").num()
                         && let Some(reading) = self.resource_row(id)
                     {
-                        self.layout_resources(doc, px(16), w - px(16), reading);
-                        if history_supported {
-                            doc.button(px(16), 0, "24-hour history", ButtonStyle::Plain, self.base + A_HISTORY, history_ids.len() as isize, true);
+                        let history_arg = history_supported.then(|| {
+                            let arg = history_ids.len() as isize;
                             history_ids.push(id);
-                        }
-                        doc.space(px(8));
+                            arg
+                        });
+                        let x = if registry { px(10) + px(SERVER_TEXT_INSET) } else { px(10) };
+                        self.layout_resources(doc, x, w - x - px(8), reading, history_arg);
                     }
                 }
             }

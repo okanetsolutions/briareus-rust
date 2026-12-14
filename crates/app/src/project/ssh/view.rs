@@ -37,7 +37,7 @@ fn paint_server(d: &ServerRowData, doc: &Doc, it: &Item, cv: &mut Canvas, rc: &R
         cv.fill_round_rect(rc, px(7), t.raise, if d.selected { t.accent_dim } else { t.raise });
     }
     let x = rc.left + px(6);
-    let top = rc.top + px(9);
+    let top = rc.top + (rc.bottom - rc.top - px(40)) / 2;
     let icon = RECT { left: x, top: rc.top, right: x + px(20), bottom: rc.bottom };
     cv.draw_glyph('\u{E7F4}', &icon, FontId::IconSmall, if d.live { t.accent } else { t.secondary });
     let mut right = rc.right - px(8);
@@ -51,7 +51,7 @@ fn paint_server(d: &ServerRowData, doc: &Doc, it: &Item, cv: &mut Canvas, rc: &R
         cv.draw_status_dot(left - px(8), (rc.top + rc.bottom) / 2, if d.live { "idle" } else { "closed" });
         right = left - px(16);
     }
-    let tx = icon.right + px(6);
+    let tx = rc.left + px(SERVER_TEXT_INSET);
     let flags = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
     let mut tr = RECT { left: tx, top, right, bottom: top + px(20) };
     cv.draw_text(&d.name, &mut tr, FontId::Subheadline, if d.enabled { t.ink } else { t.secondary }, flags);
@@ -106,7 +106,8 @@ impl ProjectSsh {
             selected: shown.is_some_and(|t| term::key(t) == key),
         };
         let name = d.name.clone();
-        let index = doc.custom(x, w, px(58), Box::new(move |doc, it, cv, rc| paint_server(&d, doc, it, cv, rc)), self.base + A_SERVER, i as isize);
+        let height = if self.global { px(44) } else { px(58) };
+        let index = doc.custom(x, w, height, Box::new(move |doc, it, cv, rc| paint_server(&d, doc, it, cv, rc)), self.base + A_SERVER, i as isize);
         if let Some(it) = doc.item_mut(index) {
             // What find, copy and tests see.
             it.text = Some(name);
