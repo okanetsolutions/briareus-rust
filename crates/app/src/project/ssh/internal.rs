@@ -10,5 +10,6 @@ pub(crate) const A_FOLDER: i32 = 5;
 pub(crate) const A_HISTORY: i32 = 6;
 
 pub(crate) const LIST_W: i32 = 260;
+pub(super) const SERVER_TEXT_INSET: i32 = 32;
 pub(crate) const TAB_H: i32 = 30;
 pub(crate) const TAB_CLOSE_W: i32 = 22;

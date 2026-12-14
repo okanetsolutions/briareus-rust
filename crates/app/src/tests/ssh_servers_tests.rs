@@ -4,7 +4,7 @@
 use crate::app;
 use crate::canvas::Canvas;
 use crate::doc::{Doc, Paint};
-use crate::project::ssh::{internal::A_TAB, servers_ssh_sessions_reset};
+use crate::project::ssh::{internal::{A_HISTORY, A_TAB}, servers_ssh_sessions_reset};
 use crate::screens::projects::ACT_SSH;
 use crate::screens::projects::{sidebar_footer_paint, sidebar_top};
 use crate::screens::ssh_servers::{SSH_ACTION, SshServersScreen, TIMER_RESOURCES};
@@ -135,6 +135,44 @@ const SUMMARY: &str = r#"{"servers":[{"id":1729000000001,"repo":"o/r","label":"M
     "enabled":true,"monitoringEnabled":true,"stale":false,"latest":{"at":1729000020000,"error":null,
     "metrics":{"cpu":{"usagePercent":27,"loadAverage":[1.25,0.8,0.5]},"memory":{"usedPercent":63},
     "disks":[{"mount":"/data","usedPercent":82}]}}}],"intervalSeconds":60,"retentionHours":24}"#;
+
+#[test]
+fn ssh_server_history_shares_the_status_line_when_it_fits() {
+    use crate::theme::px;
+
+    let mut catalog = routes();
+    catalog.extend([monitoring_route("/ssh/servers"), monitoring_route("/ssh/servers/{id}/resources")]);
+    let mut f = ScreenFixture::new(catalog);
+    f.state().read_response = Some(r#"{"servers":[{"id":1,"label":"First host","host":"first.example"},
+        {"id":2,"label":"Second host","host":"second.example"}]}"#.into());
+    let s = screens::ssh_servers::new();
+    f.mount(&s);
+    s.with(|s, cx| s.visible(cx, true));
+    f.pump(2);
+
+    for (width, inline) in [(px(800), true), (px(390), false)] {
+        let mut doc = Doc::new();
+        doc.begin(width);
+        s.with(|s, cx| s.layout(cx, &mut doc));
+        doc.end();
+        let rows: Vec<_> = doc.items.iter().filter(|i| i.action == SSH_ACTION).collect();
+        let statuses: Vec<_> = doc.items.iter().filter(|i| i.text.as_deref() == Some("Monitoring off")).collect();
+        let history: Vec<_> = doc.items.iter().filter(|i| i.action == SSH_ACTION + A_HISTORY).collect();
+        assert_eq!((rows.len(), statuses.len(), history.len()), (2, 2, 2));
+        for ((row, status), button) in rows.iter().zip(statuses).zip(history) {
+            assert!(row.rc.bottom <= status.rc.top);
+            assert!(button.rc.right <= row.rc.right);
+            if inline {
+                assert_eq!(status.rc.top, button.rc.top);
+                assert!(status.rc.right < button.rc.left);
+            } else {
+                assert!(status.rc.bottom <= button.rc.top);
+                assert_eq!(status.rc.left, button.rc.left);
+            }
+        }
+    }
+    s.destroy();
+}
 
 #[test]
 fn ssh_monitoring_read_token_sees_values_and_the_reported_sample_freshness() {
