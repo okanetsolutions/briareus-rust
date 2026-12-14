@@ -673,7 +673,7 @@ fn doc_row_title(doc: &mut Doc, x: i32, w: i32, number: Option<&str>, title: &st
 /// What a pull request's row offers besides opening it.
 #[derive(Clone, Debug, Default)]
 pub struct PullRowControls {
-    /// The accent pill ("Code review") shown while the row is hot, before the "…"; greyed when not `enabled`.
+    /// The accent pill ("Code review"), always shown before the "…"; greyed when not `enabled`.
     pub review: Option<ButtonSpec>,
     /// The "…" button's action and arg: the row's other actions, in a menu.
     pub more: Option<(i32, isize)>,
@@ -708,7 +708,7 @@ fn status_column() -> i32 {
 /// A board pull request as a card row: the PR glyph; "#482 Title" in semibold with its labels as pills; a muted line
 /// of facts (busy note, branch, author, age, conflicts, the checks of a draft, review, stack, assignees, reviewers)
 /// and its runs; the issues it closes (each with its project Status from `issue_status`, parallel to `pull.issues`).
-/// On the right, the check status ([`pull_status`]), the "Code review" pill while hot, and "…". `running` keeps the
+/// On the right, the check status ([`pull_status`]), the "Code review" pill, and "…". `running` keeps the
 /// accent outline of a pull request being worked on. Clicking the row elsewhere fires `action` with `arg`.
 pub fn doc_pull_row(
     doc: &mut Doc,
@@ -803,7 +803,6 @@ pub fn doc_pull_row(
     }
     doc.space(pad);
     let bottom = doc.y;
-    let row_rc = RECT { left: x, top, right: x + w, bottom };
     let cy = (block_top + block_bottom) / 2;
     let glyph = RECT { left: x + px(12), top: cy - px(12), right: x + px(36), bottom: cy + px(12) };
     doc.add(&glyph, Paint::Custom(Box::new(|_doc, _item, cv, rc| cv.pull_request_glyph(rc, theme().muted))));
@@ -822,10 +821,8 @@ pub fn doc_pull_row(
         let r = RECT { left: right - review_w, top: cy - px(16), right, bottom: cy + px(16) };
         let (text, enabled) = (review.text.clone(), review.enabled);
         let paint = move |doc: &Doc, item: &Item, cv: &mut crate::canvas::Canvas, rc: &RECT| {
-            if row_hot(doc, &row_rc) {
-                let style = if enabled { PillStyle::Accent } else { PillStyle::Bordered };
-                cv.pill_button(rc, &text, style, enabled && doc.item_hovered(item));
-            }
+            let style = if enabled { PillStyle::Accent } else { PillStyle::Bordered };
+            cv.pill_button(rc, &text, style, enabled && doc.item_hovered(item));
         };
         let i = doc.add(&r, Paint::Custom(Box::new(paint)));
         if let Some(it) = doc.item_mut(i)
