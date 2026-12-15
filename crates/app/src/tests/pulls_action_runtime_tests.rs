@@ -9,14 +9,14 @@ use crate::dialogs::{item, send, win};
 use crate::doc::Doc;
 use crate::pane::Pane;
 use crate::screens::pulls::actions::{action_prompt, row_actions};
-use crate::screens::pulls::internal::{ACT_PULL_ACTION, ACT_START_ACTION, PullScreen, PullsScreen};
+use crate::screens::pulls::internal::{ACT_PULL_ACTION, ACT_RUNS, ACT_START_ACTION, PullScreen, PullsScreen};
 use crate::screens::pulls::list_loading::board_start;
 use crate::screens::pulls::pull_loading::pull_load;
 use crate::screens::pulls::pull_writes::start_action;
 use crate::screens::pulls::{new as pulls_screen_new, pull_detail_new};
 use crate::screens::{Cx, Screen, ScreenRef};
 use crate::store::{self, with_store};
-use crate::testing::{FixtureTransport, ScreenFixture, action, modal_answer};
+use crate::testing::{FixtureTransport, ScreenFixture, action, draw, modal_answer};
 use briareus_core::board::{BoardAction, pull_summaries_parse};
 use briareus_core::cache::DiskCache;
 use briareus_core::json::Json;
@@ -595,6 +595,41 @@ fn review_buttons_recover_after_popup_owner_is_covered_and_survive_owner_replace
             pane.set_root(None);
         }
     }
+}
+
+#[test]
+fn the_review_pill_follows_its_review_from_the_click_to_the_end() {
+    let mut t = setup("pill");
+    let (screen, pane) = entry_screen(&mut t, false);
+    with_store(|s| s.routes.push(Route { method: "GET".into(), path: "/sessions".into(), access: "read".into() }));
+    // The real catalog names no binary for a review, so the click starts it without asking for a runtime.
+    board(&screen, |b, _| b.catalog = Json::parse_str("[{\"id\":\"review\",\"label\":\"Code review\"}]").unwrap());
+    {
+        let mut s = t.f.state();
+        s.block_write = true;
+        s.write_response = Some(
+            "{\"session\":{\"id\":\"review-12\",\"status\":\"preparing\",\"activity\":\"review\",\"startedOnPr\":12}}".into(),
+        );
+        // By the time the sessions are read again the review is over and its session gone.
+        s.read_response = Some("{\"sessions\":[]}".into());
+    }
+    // How many controls start an errand, and how many open the pull request on its runs.
+    let controls = |screen: &ScreenRef| {
+        let doc = draw(screen);
+        let fires = |action: i32| doc.items.iter().filter(|i| i.action == action).count();
+        (fires(ACT_PULL_ACTION), fires(ACT_RUNS))
+    };
+    assert_eq!(controls(&screen), (1, 0));
+    action(&screen, ACT_PULL_ACTION, 0);
+    assert!(t.f.entered().wait(5000));
+    assert_eq!(controls(&screen), (0, 0), "nothing to click while the start is sent");
+    t.f.resume().set();
+    t.f.pump(1);
+    assert_eq!(t.f.writes(), 1);
+    assert_eq!(controls(&screen), (0, 2), "the pill and the runs link both open the review under way");
+    t.f.pump(1);
+    assert_eq!(controls(&screen), (1, 0), "offered again once the review is over");
+    pane.set_root(None);
 }
 
 /// A screen whose action runs one completion (C `round_pump`), so the round question opens inside the driver.

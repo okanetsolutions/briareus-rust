@@ -670,10 +670,14 @@ fn doc_row_title(doc: &mut Doc, x: i32, w: i32, number: Option<&str>, title: &st
     doc.y = top + h;
 }
 
+/// The review pill's labels: to start one, while the start is sent, and while one runs.
+pub const REVIEW_PILL_LABELS: [&str; 3] = ["Code review", "Starting\u{2026}", "Reviewing\u{2026}"];
+
 /// What a pull request's row offers besides opening it.
 #[derive(Clone, Debug, Default)]
 pub struct PullRowControls {
-    /// The accent pill ("Code review"), always shown before the "…"; greyed when not `enabled`.
+    /// The review pill, always shown before the "…": one of [`REVIEW_PILL_LABELS`], in the accent when its style is
+    /// `Prominent`, bordered otherwise or when not `enabled`.
     pub review: Option<ButtonSpec>,
     /// The "…" button's action and arg: the row's other actions, in a menu.
     pub more: Option<(i32, isize)>,
@@ -708,7 +712,7 @@ fn status_column() -> i32 {
 /// A board pull request as a card row: the PR glyph; "#482 Title" in semibold with its labels as pills; a muted line
 /// of facts (busy note, branch, author, age, conflicts, the checks of a draft, review, stack, assignees, reviewers)
 /// and its runs; the issues it closes (each with its project Status from `issue_status`, parallel to `pull.issues`).
-/// On the right, the check status ([`pull_status`]), the "Code review" pill, and "…". `running` keeps the
+/// On the right, the check status ([`pull_status`]), the review pill, and "…". `running` keeps the
 /// accent outline of a pull request being worked on. Clicking the row elsewhere fires `action` with `arg`.
 pub fn doc_pull_row(
     doc: &mut Doc,
@@ -731,7 +735,8 @@ pub fn doc_pull_row(
     // The right side, from the edge in: "…", the pill, the status column. A narrow pane keeps the status's icon.
     let compact = w < px(720);
     let more_w = if controls.more.is_some() { px(32) } else { 0 };
-    let review_w = controls.review.as_ref().map_or(0, |b| pill_button_width(&b.text));
+    // As wide as its widest label, so the pills and statuses of a card's rows line up whatever each one says.
+    let review_w = if controls.review.is_some() { REVIEW_PILL_LABELS.into_iter().map(pill_button_width).max().unwrap_or(0) } else { 0 };
     let status_w = if compact { px(16) } else { status_column() };
     let gap = px(12);
     let right_w = px(10) + more_w + if review_w > 0 { review_w + gap } else { 0 } + status_w + px(24);
@@ -820,8 +825,8 @@ pub fn doc_pull_row(
     if let Some(review) = &controls.review {
         let r = RECT { left: right - review_w, top: cy - px(16), right, bottom: cy + px(16) };
         let (text, enabled) = (review.text.clone(), review.enabled);
+        let style = if enabled && review.style == ButtonStyle::Prominent { PillStyle::Accent } else { PillStyle::Bordered };
         let paint = move |doc: &Doc, item: &Item, cv: &mut crate::canvas::Canvas, rc: &RECT| {
-            let style = if enabled { PillStyle::Accent } else { PillStyle::Bordered };
             cv.pill_button(rc, &text, style, enabled && doc.item_hovered(item));
         };
         let i = doc.add(&r, Paint::Custom(Box::new(paint)));
