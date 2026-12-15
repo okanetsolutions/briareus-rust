@@ -18,7 +18,7 @@ use briareus_core::board::{
     pull_summaries_parse,
 };
 use briareus_core::json::Json;
-use briareus_core::models::{RuntimeChoice, sessions_parse};
+use briareus_core::models::{RuntimeChoice, Session, sessions_parse};
 use std::sync::Arc;
 use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer, USER_TIMER_MAXIMUM};
 
@@ -325,6 +325,11 @@ pub(crate) fn run_active_on(s: &PullsScreen, number: i32) -> bool {
     s.runs.iter().any(|r| r.pull_number() == number && r.is_active())
 }
 
+/// Whether a code review of it is under way.
+pub(crate) fn review_active_on(s: &PullsScreen, number: i32) -> bool {
+    s.runs.iter().any(|r| r.pull_number() == number && r.is_active() && r.raw.get("activity").str() == Some("review"))
+}
+
 /// Reads the board (the saved one first), the errands' catalog and the project's conversations
 /// (C `screen_pulls_pulls_load`).
 pub(crate) fn pulls_load(s: &mut PullsScreen, cx: &Cx, fresh: bool) {
@@ -387,8 +392,13 @@ fn board_start_done(s: &mut PullsScreen, cx: &Cx, req: Request, client: &Option<
     }
     if req.ok {
         s.write_error = None;
-        // The list stays shown; the new session joins the runs counted on its pull request.
+        // The list stays shown; the new session joins the runs counted on its pull request, at once from the answer,
+        // so the row says what the click did before the sessions are read again.
         if store::supports("sessions") {
+            if let Some(started) = req.result.as_ref().and_then(|r| Session::parse(r.get("session"))) {
+                s.runs.retain(|r| r.id() != started.id());
+                s.runs.push(started);
+            }
             s.req_runs = None;
             runs_load(s, cx);
         }

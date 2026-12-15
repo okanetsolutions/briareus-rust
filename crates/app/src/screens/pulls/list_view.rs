@@ -5,10 +5,10 @@ use super::actions::{action_icon, github_login, row_actions};
 use super::internal::*;
 use super::list_header::{current_filter_ref, number_key, row_filter_passes, rows_of};
 use super::list_issues::{issues_layout, listed_issues};
-use super::list_loading::{run_active_on, runs_on};
+use super::list_loading::{review_active_on, run_active_on, runs_on};
 use super::list_review_quality::review_quality_layout;
 use crate::canvas::text_width;
-use crate::common::{PullRowControls, card_rows, doc_card_begin, doc_card_end, doc_pull_row, doc_row_separator};
+use crate::common::{PullRowControls, REVIEW_PILL_LABELS, card_rows, doc_card_begin, doc_card_end, doc_pull_row, doc_row_separator};
 use crate::doc::{ButtonSpec, ButtonStyle, Doc, Paint};
 use crate::project::{ProjectTab, board, db, deployments, envoyer, files, forge, memories, run, sftp, ssh};
 use crate::screens::Cx;
@@ -63,7 +63,8 @@ fn doc_tabs(doc: &mut Doc, w: i32, tabs: Vec<TabSpec>, active: i32) {
 /// The errand the row's accent pill starts: the code review, when the pull request is offered one.
 const PILL_ACTION: &str = "review";
 
-/// Pull request `i`'s row in the card: the "Code review" pill starts the review errand where one is offered, "…"
+/// Pull request `i`'s row in the card: the "Code review" pill starts the review errand where one is offered, and says
+/// "Starting…" while that is sent and "Reviewing…" (opening the pull request) while a review of it runs; "…"
 /// opens the rest (the errands, Merge, the runs; [`ACT_PULL_MORE`]), "N runs ›" opens the pull request on its runs,
 /// and a start or merge under way is told before the facts. Clicking the row opens the PR.
 fn layout_pull(s: &PullsScreen, doc: &mut Doc, x: i32, w: i32, i: usize) {
@@ -77,14 +78,16 @@ fn layout_pull(s: &PullsScreen, doc: &mut Doc, x: i32, w: i32, i: usize) {
             controls.note = Some(format!("Starting {}\u{2026}", a.label));
         }
         if a.id == PILL_ACTION {
-            controls.review = Some(ButtonSpec {
-                glyph: '\0',
-                text: "Code review".to_string(),
-                style: ButtonStyle::Prominent,
-                action: ACT_PULL_ACTION,
-                arg: i as isize * ACTION_STRIDE + k as isize,
-                enabled: !s.busy && !s.uncertain,
-            });
+            let [offer, sending, reviewing] = REVIEW_PILL_LABELS;
+            let start = (ButtonStyle::Prominent, ACT_PULL_ACTION, i as isize * ACTION_STRIDE + k as isize, !s.busy && !s.uncertain);
+            let (text, (style, action, arg, enabled)) = if starting {
+                (sending, start)
+            } else if review_active_on(s, pull.number) {
+                (reviewing, (ButtonStyle::Plain, ACT_RUNS, i as isize, true))
+            } else {
+                (offer, start)
+            };
+            controls.review = Some(ButtonSpec { glyph: '\0', text: text.to_string(), style, action, arg, enabled });
         }
     }
     if s.merging_number == pull.number {
