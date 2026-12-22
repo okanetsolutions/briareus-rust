@@ -8,13 +8,16 @@ use crate::project::{ProjectTab, TabScreen};
 use crate::screens::{Cx, HeaderInfo, ScreenRef};
 use crate::store;
 use crate::testing::{ScreenFixture, action, draw};
+use crate::theme::{FontId, font, theme_dpi, theme_set_dpi};
 use briareus_core::api::TransportResponse;
 use briareus_core::models::Route;
 use briareus_core::strutil::utf8_to_wide;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use windows::Win32::UI::WindowsAndMessaging::SetWindowTextW;
+use windows::Win32::Foundation::{LPARAM, WPARAM};
+use windows::Win32::UI::Input::KeyboardAndMouse::VK_F5;
+use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, SetWindowTextW, WM_GETFONT, WM_KEYDOWN};
 use windows::core::PCWSTR;
 
 const BASE: i32 = 1000;
@@ -265,6 +268,36 @@ fn go_to_file_finds_and_opens_a_file() {
 }
 
 // MARK: - Finder keys
+
+#[test]
+fn finder_f5_refreshes_the_tree_and_placement_updates_its_font() {
+    let mut f = ScreenFixture::new(routes());
+    let repo = Arc::new(Mutex::new(Repo { tree: tree_json(None, &[("a.rs", false)]), ..Default::default() }));
+    serve(&f, repo);
+    let files = host();
+    let pane = f.mount(&files);
+    pane.set_root(Some(files.clone()));
+    f.pump(1);
+    draw(&files);
+    let find = tab(&files, |p, _| p.find).expect("the finder edit");
+
+    let dpi = theme_dpi();
+    theme_set_dpi(dpi * 2);
+    let content = pane.content_rect();
+    tab(&files, |p, cx| p.place(cx, &content, 0, true));
+    // SAFETY: a font query to the tab's own edit.
+    let placed_font = unsafe { SendMessageW(find, WM_GETFONT, None, None).0 };
+    let body_font = font(FontId::Body).0 as isize;
+    theme_set_dpi(dpi);
+    tab(&files, |p, cx| p.place(cx, &content, 0, true));
+    assert_eq!(placed_font, body_font);
+
+    // SAFETY: a key to the tab's own edit.
+    unsafe { SendMessageW(find, WM_KEYDOWN, Some(WPARAM(VK_F5.0 as usize)), Some(LPARAM(0))) };
+    assert!(tab(&files, |p, _| store::is_pending(&p.req)));
+    f.pump(1);
+    pane.set_root(None);
+}
 
 #[test]
 fn finder_keys_pick_their_modes() {

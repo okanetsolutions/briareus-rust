@@ -13,7 +13,7 @@ use briareus_core::repo::repo_find_files;
 use briareus_core::repo_index::{RepoIndexFile, RepoTextHit, SymbolKind, repo_index_find_symbols, repo_index_find_text};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, GetKeyState, SetFocus, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_MENU, VK_RETURN, VK_SHIFT, VK_UP};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, GetKeyState, SetFocus, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_F5, VK_MENU, VK_RETURN, VK_SHIFT, VK_UP};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, GetParent, HMENU, SendMessageW, SetWindowTextW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CHAR, WM_KEYDOWN, WM_MOUSEWHEEL,
@@ -209,6 +209,12 @@ unsafe extern "system" fn find_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         let ctrl = key_down(VK_CONTROL);
         let shift = key_down(VK_SHIFT);
         match msg {
+            WM_KEYDOWN if wp.0 == VK_F5.0 as usize => {
+                if let Ok(parent) = GetParent(hwnd) {
+                    SendMessageW(parent, msg, Some(wp), Some(lp));
+                }
+                return LRESULT(0);
+            }
             WM_KEYDOWN => {
                 let vk = wp.0 as u32;
                 if let Some(mode) = mode_for_key(vk, ctrl, shift) {

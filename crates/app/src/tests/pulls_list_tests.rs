@@ -6,6 +6,7 @@ use crate::common::{pulls_note_failure, pulls_note_success, pulls_retry_deadline
 use crate::detached;
 use crate::doc::{ACTION_TIP, ButtonStyle, Doc};
 use crate::pane::Pane;
+use crate::screens::conversation::control_text;
 use crate::screens::pulls::internal::*;
 use crate::screens::pulls::list_issues::{board_issue_closed, listed_issues};
 use crate::screens::pulls::list_search::ID_PULL_SEARCH;
@@ -26,7 +27,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
-use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
+use windows::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_F5};
 use windows::Win32::UI::WindowsAndMessaging::{
     DestroyWindow, GA_ROOT, GetAncestor, GetDlgItem, GetWindowTextLengthW, IsWindow, KillTimer, MSG, PM_REMOVE, PeekMessageW, SendMessageW,
     SetDlgItemTextW, WM_KEYDOWN, WM_TIMER,
@@ -747,6 +748,24 @@ fn pulls_search_narrows_the_rows_beside_the_filters() {
     assert!(!layout_contains(&s, "Showing"));
     // SAFETY: a plain query of the pane's own child.
     assert_eq!(unsafe { GetWindowTextLengthW(search_edit(&t)) }, 0);
+}
+
+#[test]
+fn pulls_search_f5_refreshes_the_board_and_keeps_the_text() {
+    let t = Suite::new();
+    t.set_body(r#"{"pulls":[{"number":1,"title":"Cart totals"}],"issues":[]}"#);
+    let s = t.board();
+    refresh(&s);
+    t.drain(2);
+    draw(&s);
+    search(&t, " cart ");
+    let edit = search_edit(&t);
+    let reads = t.list_calls();
+    // SAFETY: a key to the board's own edit.
+    unsafe { SendMessageW(edit, WM_KEYDOWN, Some(WPARAM(VK_F5.0 as usize)), Some(LPARAM(0))) };
+    t.drain(2);
+    assert_eq!(t.list_calls(), reads + 1);
+    assert_eq!(control_text(Some(edit)), " cart ");
 }
 
 #[test]
