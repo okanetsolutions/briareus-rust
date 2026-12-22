@@ -520,6 +520,18 @@ pub fn board_filter_passes(f: &BoardFilter, row: &BoardRow<'_>, skipping: Option
     true
 }
 
+/// A search keeps a pull request whose title, `#number`, branch, author or labels hold every word of `query` between
+/// them, folding case. A blank query keeps them all.
+pub fn pull_search_matches(pull: &PullSummary, query: &str) -> bool {
+    let mut text = format!("#{}\n{}\n{}\n{}", pull.number, pull.title, pull.branch, pull.author.as_deref().unwrap_or(""));
+    for label in &pull.labels {
+        text.push('\n');
+        text.push_str(&label.name);
+    }
+    let text = text.to_lowercase();
+    query.to_lowercase().split_whitespace().all(|word| text.contains(word))
+}
+
 /// `_stricmp`, then `strcmp` for names that differ only in case.
 fn compare_options(x: &FilterOption, y: &FilterOption) -> std::cmp::Ordering {
     let a = x.text.bytes().map(|c| c.to_ascii_lowercase());

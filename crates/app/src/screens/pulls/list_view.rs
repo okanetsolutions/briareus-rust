@@ -323,9 +323,12 @@ pub(crate) fn pulls_layout(s: &mut PullsScreen, cx: &Cx, doc: &mut Doc) {
         doc.space(px(16));
         return;
     }
+    s.search.layout(cx, doc, w);
+    doc.space(px(12));
     // One card: "Pull requests (n)", with the filters' "Showing n of m · Clear filters" in its header.
     let (card, header) = doc_card_begin(doc, 0, w, &format!("Pull requests ({shown})"));
-    doc_filter_note(doc, &header, filter_note(s, shown, total));
+    let filtered = filters_on(s);
+    doc_filter_note(doc, &header, filter_note(s, shown, total), filtered);
     let (rx, rw) = card_rows(0, w);
     for (n, (i, _)) in passes.iter().enumerate().filter(|(_, p)| **p).enumerate() {
         if n > 0 {
@@ -334,7 +337,12 @@ pub(crate) fn pulls_layout(s: &mut PullsScreen, cx: &Cx, doc: &mut Doc) {
         layout_pull(s, doc, rx, rw, i);
     }
     if s.loaded && shown == 0 && s.error.is_none() {
-        let text = if s.pulls.is_empty() { "No open pull requests." } else { "No pull requests match the filters." };
+        let text = match (s.pulls.is_empty(), s.search.query.is_empty(), filtered) {
+            (true, ..) => "No open pull requests.",
+            (_, true, _) => "No pull requests match the filters.",
+            (_, false, true) => "No pull requests match your search and the filters.",
+            (_, false, false) => "No pull requests match your search.",
+        };
         card_note(doc, rx, rw, text);
     }
     if !s.loaded {
@@ -344,25 +352,35 @@ pub(crate) fn pulls_layout(s: &mut PullsScreen, cx: &Cx, doc: &mut Doc) {
     doc.space(px(16));
 }
 
-/// "Showing n of m" while a filter (or, on Pull requests, "Hide later stacked PRs") hides rows; `None` otherwise.
-fn filter_note(s: &PullsScreen, shown: usize, total: usize) -> Option<String> {
-    (board_filter_is_on(current_filter_ref(s)) || (s.tab == TAB_PULLS && s.hide_later_stacked)).then(|| format!("Showing {shown} of {total}"))
+/// Whether the tab's filters hold rows back: a picker's or, on Pull requests, "Hide later stacked PRs".
+fn filters_on(s: &PullsScreen) -> bool {
+    board_filter_is_on(current_filter_ref(s)) || (s.tab == TAB_PULLS && s.hide_later_stacked)
 }
 
-/// A card header's right side while filters are on: "Showing n of m" and the accent "Clear filters" link.
-pub(crate) fn doc_filter_note(doc: &mut Doc, header: &RECT, note: Option<String>) {
+/// "Showing n of m" while a filter or, on Pull requests, the search box hides rows; `None` otherwise.
+fn filter_note(s: &PullsScreen, shown: usize, total: usize) -> Option<String> {
+    (filters_on(s) || (s.tab == TAB_PULLS && !s.search.query.is_empty())).then(|| format!("Showing {shown} of {total}"))
+}
+
+/// A card header's right side while rows are held back: "Showing n of m" and, while `filtered`, the accent "Clear
+/// filters" link, which leaves the search box as it is (its own ✕ clears it).
+pub(crate) fn doc_filter_note(doc: &mut Doc, header: &RECT, note: Option<String>, filtered: bool) {
     let Some(text) = note else { return };
     let t = theme();
     let y = doc.y;
     let flags = DT_RIGHT | DT_VCENTER | DT_SINGLELINE;
-    let cw = text_width("Clear filters", FontId::Footnote) + px(4);
-    let cr = RECT { left: header.right - cw, ..*header };
-    let ci = doc.text_at(&cr, "Clear filters", FontId::Footnote, t.accent, flags);
-    if let Some(item) = doc.item_mut(ci) {
-        item.action = ACT_CLEAR;
-        item.hand = true;
+    let mut right = header.right;
+    if filtered {
+        let cw = text_width("Clear filters", FontId::Footnote) + px(4);
+        let cr = RECT { left: header.right - cw, ..*header };
+        let ci = doc.text_at(&cr, "Clear filters", FontId::Footnote, t.accent, flags);
+        if let Some(item) = doc.item_mut(ci) {
+            item.action = ACT_CLEAR;
+            item.hand = true;
+        }
+        right = cr.left - px(12);
     }
-    let tr = RECT { left: header.left, right: cr.left - px(12), ..*header };
+    let tr = RECT { right, ..*header };
     doc.text_at(&tr, &text, FontId::Footnote, t.muted, flags | DT_END_ELLIPSIS);
     doc.y = y;
 }

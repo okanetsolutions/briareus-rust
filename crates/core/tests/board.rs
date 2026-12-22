@@ -655,6 +655,34 @@ fn board_filters_pass_rows_folding_case() {
 }
 
 #[test]
+fn a_search_keeps_the_pulls_holding_every_word() {
+    let r = pulls(concat!(
+        "[{\"number\":12,\"title\":\"Guest checkout\",\"branch\":\"feat/guest\",\"author\":\"Ana\",\"labels\":[\"needs review\"]},",
+        "{\"number\":123,\"title\":\"Facturaci\u{d3}n\",\"branch\":\"fix/totals\",\"author\":\"luis\"},",
+        "{\"number\":7,\"title\":\"Checkout totals\"}]"
+    ));
+    let found = |query: &str| {
+        let numbers: Vec<String> = r.iter().filter(|p| pull_search_matches(p, query)).map(|p| p.number.to_string()).collect();
+        numbers.join(",")
+    };
+    assert_eq!(found(""), "12,123,7");
+    assert_eq!(found("  "), "12,123,7");
+    assert_eq!(found("CHECKOUT"), "12,7");
+    assert_eq!(found("facturaci\u{f3}n"), "123");
+    // By number, with or without its #.
+    assert_eq!(found("#12"), "12,123");
+    assert_eq!(found("123"), "123");
+    assert_eq!(found("#7"), "7");
+    // Branch, author and label; the words need not be in one field, nor in order.
+    assert_eq!(found("feat/"), "12");
+    assert_eq!(found("LUIS"), "123");
+    assert_eq!(found("needs review"), "12");
+    assert_eq!(found("totals"), "123,7");
+    assert_eq!(found("ana  checkout"), "12");
+    assert_eq!(found("ana totals"), "");
+}
+
+#[test]
 fn board_filter_options_are_counted_against_the_other_pickers() {
     let r = pulls(FILTER_PULLS);
     let rows = pull_rows(&r);

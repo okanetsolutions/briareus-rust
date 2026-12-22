@@ -305,8 +305,8 @@ impl ProjectFiles {
 
 // MARK: - Painting
 
-/// The Go to File box; the edit sits over it.
-fn paint_find(find: Option<HWND>, cv: &mut Canvas, rc: &RECT) {
+/// The Go to File box, and the pull requests' search box; the edit sits over it.
+pub(crate) fn paint_find(find: Option<HWND>, cv: &mut Canvas, rc: &RECT) {
     let t = theme();
     // SAFETY: a plain focus query.
     let focused = find.is_some_and(|f| unsafe { GetFocus() } == f);

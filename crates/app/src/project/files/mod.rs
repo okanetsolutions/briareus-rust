@@ -10,6 +10,7 @@ mod tree;
 
 pub use internal::{FileTab, ProjectFiles};
 pub use search::{mode_for_key, mode_for_keys};
+pub(crate) use search::{paint_clear, paint_find};
 
 use crate::doc::{ButtonStyle, Doc};
 use crate::project::{ProjectTab, TabHost, cache_value, relayout};

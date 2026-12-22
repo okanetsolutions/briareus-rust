@@ -125,6 +125,7 @@ impl Screen for PullsScreen {
         if let Some(x) = self.memories.as_mut() {
             ProjectTab::destroy(x, cx);
         }
+        self.search.destroy();
         self.req = None;
         self.req_actions = None;
         self.req_start = None;
@@ -172,6 +173,8 @@ impl Screen for PullsScreen {
             ACT_FILTER_REVIEWER => filter_pick(self, cx, FilterKind::Reviewer, pt),
             ACT_FILTER_ASSIGNEE => filter_pick(self, cx, FilterKind::Assignee, pt),
             ACT_FILTER_LABEL => filter_pick(self, cx, FilterKind::Label, pt),
+            ACT_FOCUS_SEARCH => self.search.focus(),
+            ACT_CLEAR_SEARCH => self.search.clear(cx),
             ACT_REFRESH => self.refresh(cx),
             ACT_REVIEW_LOGIN => review_login(cx),
             ACT_MERGE_PULL => {
@@ -311,10 +314,12 @@ impl Screen for PullsScreen {
         if let Some(x) = self.files.as_mut() {
             ProjectTab::place(x, cx, content, scroll_y, shown && tab == TAB_FILES);
         }
+        self.search.place(cx, content, scroll_y, shown && tab == TAB_PULLS);
     }
 
     fn command(&mut self, cx: &Cx, id: i32, code: i32, _control: HWND) {
-        if !self.files.as_mut().is_some_and(|f| ProjectTab::command(f, cx, id, code))
+        if !self.search.command(cx, id, code)
+            && !self.files.as_mut().is_some_and(|f| ProjectTab::command(f, cx, id, code))
             && let Some(forge) = self.forge.as_mut()
         {
             ProjectTab::command(forge, cx, id, code);
@@ -363,6 +368,7 @@ impl Screen for PullsScreen {
             if let Some(x) = self.files.as_mut() {
                 ProjectTab::place(x, cx, &content, 0, false);
             }
+            self.search.place(cx, &content, 0, false);
         }
         if shown {
             review_quality_load(self, cx);

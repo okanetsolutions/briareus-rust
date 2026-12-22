@@ -5,7 +5,7 @@ use super::actions::another_round;
 use super::internal::*;
 use super::list::saved_issue_key;
 use super::list::issue_project_status;
-use super::list_header::{number_key, stack_filter_passes};
+use super::list_header::{number_key, pull_row_passes};
 use super::list_issues::issue_pages_reset;
 use crate::app;
 use crate::common::{Poller, now_seconds, pulls_note_failure, pulls_note_success, pulls_retry_deadline, pulls_sync_time};
@@ -151,7 +151,7 @@ fn status_next(s: &mut PullsScreen, cx: &Cx) {
     let mut next = 0;
     for pass in 0..2 {
         for (i, pull) in s.pulls.iter().enumerate() {
-            if pass == 0 && (!board_filter_passes(&s.pull_filter, &pull_board_row(pull), None) || !stack_filter_passes(s, i)) {
+            if pass == 0 && (!board_filter_passes(&s.pull_filter, &pull_board_row(pull), None) || !pull_row_passes(s, i)) {
                 continue;
             }
             if let Some(l) = pull

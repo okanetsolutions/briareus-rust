@@ -11,6 +11,7 @@ pub(crate) mod list_header;
 pub(crate) mod list_issues;
 pub(crate) mod list_loading;
 mod list_review_quality;
+pub(crate) mod list_search;
 pub(crate) mod list_view;
 
 // The issue (screen_pulls_issue*.c).
