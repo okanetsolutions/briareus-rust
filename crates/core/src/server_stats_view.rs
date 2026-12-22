@@ -1,7 +1,7 @@
 //! Port of core/server_stats_view.c: the server resources tiles and the uptime and sample-age words.
 
 use crate::server_stats::{ServerStats, StatsDisk};
-use crate::stats::{StatNumber, StatTile, stats_bytes, stats_cpu_share, stats_percent, stats_processes, stats_share};
+use crate::stats::{StatNumber, StatTile, stats_bytes, stats_count, stats_cpu_share, stats_percent, stats_share};
 use crate::stats_internal::stats_used;
 
 /// "1d 1h", "1h 2m", "1m" or "40s".
@@ -40,10 +40,10 @@ fn tile(label: &str, value: String, detail: String, fraction: StatNumber) -> Sta
     StatTile { label: label.into(), value, detail, fraction }
 }
 
-/// Machine CPU, memory, load and uptime, the Briareus server, and the open sessions.
-pub fn server_stats_tiles(s: &ServerStats) -> [StatTile; 6] {
+/// Machine CPU, memory, load and uptime, and the Briareus server.
+pub fn server_stats_tiles(s: &ServerStats) -> [StatTile; 5] {
     let used = stats_used(s.host.memory, s.free_memory);
-    let cores = stats_processes(s.host.cpus, false);
+    let cores = stats_count(s.host.cpus);
     let load = s.load.map(decimal);
     let node = s.node.as_deref().map_or_else(String::new, |n| format!(" \u{b7} Node {n}"));
     [
@@ -75,17 +75,6 @@ pub fn server_stats_tiles(s: &ServerStats) -> [StatTile; 6] {
                 stats_uptime(s.process_uptime)
             ),
             stats_cpu_share(&s.process, &s.host),
-        ),
-        tile(
-            "Open sessions",
-            stats_processes(s.open_sessions, false),
-            format!(
-                "{} of one core \u{b7} {} \u{b7} {} on disk",
-                stats_percent(s.sessions.cpu),
-                stats_bytes(s.sessions.memory),
-                stats_bytes(s.disk_bytes)
-            ),
-            stats_cpu_share(&s.sessions, &s.host),
         ),
     ]
 }

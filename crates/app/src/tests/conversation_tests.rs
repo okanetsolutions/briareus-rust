@@ -250,7 +250,6 @@ fn link_pr_posts_references_and_shows_server_validation_errors() {
 fn conversation_link_pr_control_requires_its_route_and_manage_permission() {
     let link_path = "/sessions/{sessionId}/link-pr";
     let mut f = ScreenFixture::new(vec![
-        route("GET", "/sessions/{sessionId}/stats", "read"),
         route("GET", "/sessions/{sessionId}/browser", "read"),
         route("GET", "/sessions/{sessionId}/webhook", "admin"),
         route("GET", "/sessions/{sessionId}/mail-wake", "manage"),
@@ -270,7 +269,7 @@ fn conversation_link_pr_control_requires_its_route_and_manage_permission() {
     assert!(shown(MENU_LINK_PR));
     assert!(shown(MENU_SESSION_TOOLS));
     assert_eq!(header(&screen).buttons.len(), HEADER_BUTTONS - 1, "there is still room to detach");
-    assert!(!header(&screen).buttons.iter().any(|b| b.action == ACT_PREVIEW));
+    assert!(header(&screen).buttons.iter().any(|b| b.action == ACT_PREVIEW));
     assert!(offered(&screen, ACT_TASK_HISTORY));
 
     with_store(|s| s.routes.retain(|r| r.path != link_path));

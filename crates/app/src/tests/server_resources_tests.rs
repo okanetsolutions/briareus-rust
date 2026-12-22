@@ -1,90 +1,225 @@
-//! Port of tests/app_server_resources_tests.c: the server dashboard's two independently gated channels
-//! (`/stats/server` and `/stats/sessions`), and the sessions' own Resources answered at once.
+//! Port of tests/app_resources_tests.c and tests/app_server_resources_tests.c: the server dashboard over a transport
+//! whose every read has its own gate (`Steps`), so each completion is released, and pumped, one at a time.
 
-use super::resources_tests::{
-    Answer, Steps, ch, destroy_window, expire, has_read, header, is_current, lock_credentials, other_client, read_id,
-    refresh, root_window, route, show_window, swap_client, temp_cache, timer, until, visible,
-};
 use crate::detached;
-use crate::screens::resources::internal::{RESOURCES_OPEN, RESOURCES_POLL, ResourceKind, ResourcesScreen};
-use crate::screens::resources::{self, internal::Channel};
-use crate::screens::{ScreenKind, ScreenRef, open, server_resources};
+use crate::screens::server_resources::internal::{Channel, RESOURCES_POLL, ServerResourcesScreen};
+use crate::screens::server_resources::{self, current, retry_until};
+use crate::screens::{HeaderInfo, ScreenKind, ScreenRef, open};
 use crate::store::with_store;
-use crate::testing::{ScreenFixture, action, draw, find};
-use briareus_core::api::TransportResponse;
+use crate::testing::{Event, ScreenFixture, draw, find};
+use briareus_core::api::{ApiClient, ServerAddress, TransportRequest, TransportResponse};
 use briareus_core::cache::DiskCache;
 use briareus_core::credentials::{credentials_read, credentials_remove, credentials_save};
 use briareus_core::json::Json;
-use briareus_core::models::{Device, Session};
-use std::sync::{Arc, MutexGuard};
+use briareus_core::models::{Device, Route};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use windows::Win32::UI::WindowsAndMessaging::{SW_MINIMIZE, SW_RESTORE};
+use std::sync::{Arc, Mutex, MutexGuard};
+use windows::Win32::Foundation::HWND;
+use windows::Win32::UI::WindowsAndMessaging::{
+    DestroyWindow, GA_ROOT, GetAncestor, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOWNOACTIVATE, ShowWindow,
+};
+
+const STEPS: usize = 12;
 
 // Swift d86db7d StatsLogicTests.testServerStatsTilesDisksAndCharts; endpoint shape checked against
-// nadinyamaui/briareus #160 and current sampler.
+// nadinyamaui/briareus #399 and current sampler.
 const SERVER_STATS_FIXTURE: &str = concat!(
     r#"{"host":{"cpus":4,"loadAverage":[3.8,2,1],"memoryBytes":1000,"freeMemoryBytes":50,"intervalMs":10000,"cpuPercent":80,"uptimeSeconds":90000},"#,
     r#""process":{"cpuPercent":40,"memoryBytes":300,"heapUsedBytes":10,"heapTotalBytes":20,"uptimeSeconds":3700,"nodeVersion":"22.1.0"},"#,
     r#""disks":[{"label":"workspaces","totalBytes":100,"freeBytes":20,"usedBytes":80},{"label":"files","totalBytes":100,"freeBytes":90}],"#,
-    r#""sessions":{"open":2,"cpuPercent":120,"memoryBytes":500,"processes":7,"diskBytes":4096},"#,
     r#""history":[{"at":1000,"cpuPercent":40,"memoryBytes":300,"hostCpuPercent":null,"freeMemoryBytes":100,"loadAverage":1},"#,
     r#"{"at":2000,"cpuPercent":80,"memoryBytes":310,"hostCpuPercent":60,"freeMemoryBytes":50,"loadAverage":2}]}"#
 );
-const OPEN_STATS_FIXTURE: &str = concat!(
-    r#"{"host":{"cpus":4,"memoryBytes":1000,"intervalMs":10000},"sessions":["#,
-    r#"{"sessionId":"a","at":1000,"cpuPercent":10,"memoryBytes":100,"processes":1},"#,
-    r#"{"sessionId":"b","at":2000,"cpuPercent":null,"memoryBytes":900,"processes":1},"#,
-    r#"{"sessionId":"c","cpuPercent":10,"memoryBytes":300,"processes":2,"disk":{"bytes":1,"measuredAt":1}},{"cpuPercent":99}]}"#
-);
-const SERVER_URL: &str = "https://example.com/api/v1/stats/server";
-const SESSIONS_URL: &str = "https://example.com/api/v1/stats/sessions";
 
-/// C `Fixture`: two gated routes and a counter of the sessions' own reads.
+const SERVER_URL: &str = "https://example.com/api/v1/stats/server";
+
+// MARK: - Gated transport
+
+/// One read's answer (C `Step` without its events).
+struct Answer {
+    answer: String,
+    retry: Option<String>,
+    status: i32,
+}
+
+/// One read's gate: the transport sets `entered` and waits for `release`.
+struct Step {
+    entered: Event,
+    release: Event,
+    answer: Mutex<Answer>,
+}
+
+/// A sequence of gated reads (C `Fixture.steps` and `calls`).
+struct Steps {
+    steps: Vec<Step>,
+    calls: AtomicUsize,
+    errors: Mutex<Vec<String>>,
+}
+
+impl Steps {
+    fn new(answer: &str) -> Arc<Steps> {
+        let steps = (0..STEPS)
+            .map(|_| Step {
+                entered: Event::new(),
+                release: Event::new(),
+                answer: Mutex::new(Answer { answer: answer.to_string(), retry: None, status: 200 }),
+            })
+            .collect();
+        Arc::new(Steps { steps, calls: AtomicUsize::new(0), errors: Mutex::new(Vec::new()) })
+    }
+    fn set(&self, i: usize, f: impl FnOnce(&mut Answer)) {
+        f(&mut self.steps[i].answer.lock().unwrap());
+    }
+    fn error(&self, text: String) {
+        self.errors.lock().unwrap().push(text);
+    }
+    /// C `transport`: the next step's answer once it is released.
+    fn serve(&self, r: &TransportRequest<'_>) -> Result<TransportResponse, Option<String>> {
+        let index = self.calls.fetch_add(1, Ordering::SeqCst);
+        if r.method != "GET" {
+            self.error(format!("method {}", r.method));
+        }
+        let Some(step) = self.steps.get(index) else {
+            self.error(format!("read {index} beyond the steps"));
+            return Err(None);
+        };
+        if r.url != SERVER_URL {
+            self.error(format!("read {index} went to {} instead of {SERVER_URL}", r.url));
+        }
+        // Each read has its own completion gate: later reads never consume an old completion.
+        step.entered.set();
+        if !step.release.wait(10000) {
+            self.error(format!("read {index} was never released"));
+        }
+        let a = step.answer.lock().unwrap();
+        Ok(TransportResponse {
+            status: a.status,
+            content_type: Some("application/json".to_string()),
+            retry_after: a.retry.clone(),
+            body: a.answer.as_bytes().to_vec(),
+        })
+    }
+    fn release_all(&self) {
+        for step in &self.steps {
+            step.release.set();
+        }
+    }
+    fn check(&self) {
+        let errors = self.errors.lock().unwrap();
+        assert!(errors.is_empty(), "transport: {errors:?}");
+    }
+}
+
+fn route(path: &str) -> Route {
+    Route { method: "GET".into(), path: path.into(), access: "read".into() }
+}
+
+// MARK: - Screen helpers
+
+fn ch(s: &ScreenRef) -> Channel {
+    s.with_as::<ServerResourcesScreen, _>(|s, _| s.ch.clone()).expect("a Server screen")
+}
+fn visible(s: &ScreenRef, shown: bool) {
+    s.with(|s, cx| s.visible(cx, shown)).expect("the screen is not busy");
+}
+fn refresh(s: &ScreenRef) {
+    s.with(|s, cx| s.refresh(cx)).expect("the screen is not busy");
+}
+fn timer(s: &ScreenRef, id: usize) {
+    s.with(|s, cx| s.timer(cx, id)).expect("the screen is not busy");
+}
+fn header(s: &ScreenRef) -> HeaderInfo {
+    let mut info = HeaderInfo::default();
+    s.with(|s, cx| s.header(cx, &mut info)).expect("the screen is not busy");
+    info
+}
+/// The pending read's identity, to tell one read from another.
+fn read_id(c: &Channel) -> Option<*const std::cell::Cell<bool>> {
+    c.borrow().read.as_ref().map(|t| Rc::as_ptr(&t.cancelled))
+}
+fn has_read(c: &Channel) -> bool {
+    c.borrow().read.is_some()
+}
+fn expire(c: &Channel) {
+    let key = c.borrow().retry_key.clone();
+    let now = server_resources::now();
+    with_store(|s| {
+        if let Some(entry) = s.resources_retries.get_mut(&key) {
+            entry.set_num("until", now - 1.0);
+        }
+    });
+}
+fn until(c: &Channel) -> f64 {
+    retry_until(&c.borrow())
+}
+fn is_current(c: &Channel) -> bool {
+    current(&c.borrow())
+}
+pub(super) fn root_window(pane: &crate::pane::Pane) -> HWND {
+    // SAFETY: a plain query of a pane window.
+    unsafe { GetAncestor(pane.hwnd(), GA_ROOT) }
+}
+fn show_window(hwnd: HWND, cmd: windows::Win32::UI::WindowsAndMessaging::SHOW_WINDOW_CMD) {
+    // SAFETY: a window this test opened.
+    unsafe {
+        let _ = ShowWindow(hwnd, cmd);
+    }
+}
+pub(super) fn destroy_window(hwnd: HWND) {
+    // SAFETY: a window this test opened.
+    unsafe {
+        let _ = DestroyWindow(hwnd);
+    }
+}
+/// A temporary response cache for the store.
+fn temp_cache(name: &str) -> Arc<DiskCache> {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, Ordering::SeqCst);
+    let dir = std::env::temp_dir().join(format!("briareus-{name}-{}-{n}", std::process::id()));
+    let cache = Arc::new(DiskCache::new(dir));
+    with_store(|s| s.cache = Some(cache.clone()));
+    cache
+}
+fn swap_client(client: Option<Arc<ApiClient>>) -> Option<Arc<ApiClient>> {
+    with_store(|s| std::mem::replace(&mut s.client, client))
+}
+fn other_client(origin: &str, token: &str) -> Arc<ApiClient> {
+    Arc::new(ApiClient::new(&ServerAddress::parse(origin).unwrap(), token).unwrap())
+}
+
+// MARK: - Fixture
+
+/// C `Fixture`: a read device on the server stats route, with gated reads.
 struct Fx {
     f: ScreenFixture,
-    steps: [Arc<Steps>; 2],
-    session_calls: Arc<AtomicUsize>,
-    _cache: Arc<DiskCache>,
+    steps: Arc<Steps>,
 }
 
 impl Fx {
     /// C `init`.
     fn new() -> Fx {
-        let f = ScreenFixture::new(vec![route("/stats/server"), route("/stats/sessions"), route("/sessions/{sessionId}/stats")]);
+        let f = ScreenFixture::new(vec![route("/stats/server")]);
         f.set_permission("read");
-        let steps = [Steps::new(SERVER_STATS_FIXTURE), Steps::new(OPEN_STATS_FIXTURE)];
-        let session_calls = Arc::new(AtomicUsize::new(0));
-        let (served, counted) = (steps.clone(), session_calls.clone());
-        f.wrap_transport(move |_, r| {
-            if r.url.contains("/sessions/c/stats") {
-                counted.fetch_add(1, Ordering::SeqCst);
-                let url_ok = r.url == "https://example.com/api/v1/sessions/c/stats";
-                return Ok(TransportResponse {
-                    status: if url_ok { 200 } else { 500 },
-                    content_type: Some("application/json".into()),
-                    retry_after: None,
-                    body: br#"{"host":{},"stats":null,"history":[]}"#.to_vec(),
-                });
-            }
-            if r.url == SERVER_URL { served[0].serve(r, SERVER_URL) } else { served[1].serve(r, SESSIONS_URL) }
-        });
-        let cache = temp_cache("server-resources");
-        Fx { f, steps, session_calls, _cache: cache }
+        let steps = Steps::new(SERVER_STATS_FIXTURE);
+        let served = steps.clone();
+        f.wrap_transport(move |_, r| served.serve(r));
+        Fx { f, steps }
     }
-    fn set(&self, route: usize, i: usize, f: impl FnOnce(&mut Answer)) {
-        self.steps[route].set(i, f);
+    fn set(&self, i: usize, f: impl FnOnce(&mut Answer)) {
+        self.steps.set(i, f);
     }
-    fn entered(&self, route: usize, i: usize) {
-        assert!(self.steps[route].steps[i].entered.wait(10000), "read {route}/{i} never entered");
+    fn entered(&self, i: usize) {
+        assert!(self.steps.steps[i].entered.wait(10000), "read {i} never entered");
     }
     #[track_caller]
-    fn complete(&self, route: usize, i: usize) {
-        self.entered(route, i);
-        self.steps[route].steps[i].release.set();
+    fn complete(&self, i: usize) {
+        self.entered(i);
+        self.steps.steps[i].release.set();
         self.f.pump(1);
     }
-    fn calls(&self, route: usize) -> usize {
-        self.steps[route].calls.load(Ordering::SeqCst)
+    fn calls(&self) -> usize {
+        self.steps.calls.load(Ordering::SeqCst)
     }
     /// C `create`.
     fn create(&mut self) -> ScreenRef {
@@ -105,29 +240,21 @@ impl Fx {
 impl Drop for Fx {
     /// C `clear`.
     fn drop(&mut self) {
-        for steps in &self.steps {
-            steps.release_all();
-        }
+        self.steps.release_all();
         with_store(|s| s.resources_retries = Json::Null);
-        self._cache.remove_all();
         if !std::thread::panicking() {
-            self.steps[0].check();
-            self.steps[1].check();
+            self.steps.check();
         }
     }
 }
 
-fn list(s: &ScreenRef) -> Channel {
-    s.with_as::<ResourcesScreen, _>(|s, _| s.list.clone()).flatten().expect("the dashboard's sessions list")
-}
-fn actions(s: &ScreenRef) -> (isize, usize) {
-    s.with_as::<ResourcesScreen, _>(|s, _| (s.action_first, s.action_count.get())).unwrap()
-}
+// MARK: - Tests
 
 #[test]
-fn entry_and_routes_honor_read_token_and_catalog_gating() {
+fn status_entry_is_gated_and_opens_the_dashboard() {
     // The Status header's Server entry, gated again when the catalog or token changes, opens the dashboard.
     let f = Fx::new();
+    let cache = temp_cache("server-resources");
     let status = crate::screens::status::new();
     let window = detached::open(status.clone(), None, false).expect("a detached window");
     // Status's projects route is not in this catalog: that read is refused without a network call.
@@ -149,318 +276,467 @@ fn entry_and_routes_honor_read_token_and_catalog_gating() {
     act(&status);
     let s = window.top().expect("a top screen");
     assert_ne!(s, status);
-    f.complete(0, 0);
-    f.complete(1, 0);
+    f.complete(0);
     assert!(ch(&s).borrow().loaded);
-    assert!(list(&s).borrow().loaded);
+    assert_eq!(f.calls(), 1);
     destroy_window(root_window(&window));
-    drop(f);
-    // And on its own: its gating, that `screens::open` opens it, and that it reads both routes in a detached window.
+    cache.remove_all();
+}
+
+#[test]
+fn header_action_honors_capability_and_read_token() {
+    // The gating the dashboard applies itself, that `screens::open` opens it, and that it reads in a detached window.
     let f = Fx::new();
     let s = open(ScreenKind::ServerResources);
     let routes = with_store(|st| std::mem::take(&mut st.routes));
     assert_eq!(header(&s).title, "Server");
     assert!(header(&s).buttons.is_empty());
+    assert!(find(&draw(&s), "Reopen Server on a connection with resource access.").is_some());
     with_store(|st| st.routes = routes);
     f.f.set_permission("unknown");
     assert!(header(&s).buttons.is_empty());
     f.f.set_permission("read");
     assert_eq!(header(&s).buttons.len(), 1);
     let window = detached::open(s.clone(), None, false).expect("a detached window");
-    f.complete(0, 0);
-    f.complete(1, 0);
+    f.complete(0);
     assert!(ch(&s).borrow().loaded);
-    assert!(list(&s).borrow().loaded);
+    assert_eq!(f.calls(), 1);
     destroy_window(root_window(&window));
-    drop(f);
-    let mut f = Fx::new();
-    with_store(|st| st.routes.truncate(1));
-    let s = f.create();
-    visible(&s, true);
-    f.complete(0, 0);
-    assert_eq!(f.calls(1), 0);
-    assert!(!list(&s).borrow().loaded);
-    assert!(find(&draw(&s), "This connection or token does not support these figures.").is_some());
-    s.destroy();
 }
 
 #[test]
-fn routes_load_fail_recover_and_poll_independently_with_partial_empty_figures() {
+fn polling_coalesces_retains_stale_data_and_recovers_from_partial_and_malformed_figures() {
     let mut f = Fx::new();
     let s = f.create();
-    let (r, l) = (ch(&s), list(&s));
+    let r = ch(&s);
+    assert_eq!(f.calls(), 0);
     refresh(&s);
-    assert_eq!((f.calls(0), f.calls(1)), (0, 0));
+    assert!(!has_read(&r));
     visible(&s, true);
-    f.entered(0, 0);
-    f.entered(1, 0);
-    let (one, two) = (read_id(&r), read_id(&l));
+    f.entered(0);
+    let first = read_id(&r);
     refresh(&s);
     timer(&s, RESOURCES_POLL);
-    timer(&s, RESOURCES_POLL + 1);
-    assert_eq!(read_id(&r), one);
-    assert_eq!(read_id(&l), two);
-    f.complete(0, 0);
+    assert_eq!(read_id(&r), first);
+    assert_eq!(f.calls(), 1);
+    f.complete(0);
     assert!(r.borrow().loaded && r.borrow().fresh);
-    assert!(!l.borrow().loaded);
-    f.complete(1, 0);
-    assert!(l.borrow().fresh);
     assert_eq!(r.borrow().poller.base_ms, 10000);
-    assert_eq!(l.borrow().poller.base_ms, 10000);
-    f.set(1, 1, |a| a.status = 503);
-    refresh(&s);
-    f.complete(1, 1);
-    f.complete(0, 1);
-    assert!(r.borrow().fresh);
-    assert!(l.borrow().loaded && !l.borrow().fresh);
-    assert!(l.borrow().error.is_some());
-    assert_eq!(l.borrow().sessions.items.len(), 3);
-    let retry = until(&l);
-    assert!(retry > resources::now());
-    refresh(&s);
-    assert!(!has_read(&l));
-    f.complete(0, 2);
-    assert_eq!(until(&l), retry);
-    expire(&l);
-    f.set(0, 3, |a| a.status = 503);
-    refresh(&s);
-    f.complete(0, 3);
-    f.complete(1, 2);
-    assert!(!r.borrow().fresh && r.borrow().loaded);
-    assert!(l.borrow().fresh && l.borrow().error.is_none());
-    expire(&r);
-    f.set(0, 4, |a| a.answer = r#"{"host":{"intervalMs":1000},"process":{},"sessions":{},"disks":[],"history":[]}"#.into());
-    f.set(1, 3, |a| a.answer = r#"{"host":{"intervalMs":500},"sessions":[]}"#.into());
-    refresh(&s);
-    f.complete(0, 4);
-    f.complete(1, 3);
-    assert!(r.borrow().fresh && l.borrow().fresh);
-    assert_eq!(r.borrow().poller.base_ms, 2000);
-    assert_eq!(l.borrow().poller.base_ms, 2000);
-    assert_eq!(r.borrow().server.lines[0].count(), 0);
-    assert_eq!(l.borrow().sessions.items.len(), 0);
-    assert!(find(&draw(&s), "No session is open.").is_some());
-    with_store(|st| st.active = false);
-    refresh(&s);
+    draw(&s);
+    f.set(1, |a| {
+        a.status = 503;
+        a.answer = r#"{"error":"sample temporarily unavailable"}"#.into();
+    });
     timer(&s, RESOURCES_POLL);
-    assert!(!has_read(&r) && !has_read(&l));
-    with_store(|st| st.active = true);
-    s.with(|s, cx| s.activated(cx, true)).unwrap();
-    f.complete(0, 5);
-    f.complete(1, 4);
-    visible(&s, false);
-    assert!(!r.borrow().poller.running && !l.borrow().poller.running);
+    f.complete(1);
+    assert!(r.borrow().loaded && !r.borrow().fresh);
+    assert!(r.borrow().error.is_some());
+    assert_eq!(r.borrow().server.process.memory.value, 300.0);
     refresh(&s);
-    assert!(!has_read(&r) && !has_read(&l));
+    assert!(!has_read(&r));
+    expire(&r);
+    f.set(2, |a| a.answer = r#"{"host":{"intervalMs":1000},"process":{"cpuPercent":0},"disks":[],"history":[]}"#.into());
+    refresh(&s);
+    f.complete(2);
+    assert!(r.borrow().fresh);
+    assert!(r.borrow().error.is_none());
+    assert!(r.borrow().server.process.cpu.present);
+    assert!(!r.borrow().server.process.memory.present);
+    assert_eq!(r.borrow().poller.base_ms, 2000);
+    draw(&s);
+    f.set(3, |a| a.answer = r#"{"host":{},"process":{},"disks":[],"history":null}"#.into());
+    refresh(&s);
+    f.complete(3);
+    assert!(!r.borrow().fresh);
+    assert!(r.borrow().server.process.cpu.present);
+    expire(&r);
+    refresh(&s);
+    f.complete(4);
+    assert!(r.borrow().fresh);
+    assert!(r.borrow().error.is_none());
+    assert_eq!(r.borrow().server.lines[0].count(), 2);
+    timer(&s, RESOURCES_POLL);
+    f.complete(5);
+    assert!(r.borrow().fresh);
+    f.set(6, |a| a.status = 403);
+    refresh(&s);
+    f.complete(6);
+    assert!(!r.borrow().loaded);
+    assert!(r.borrow().server.lines[0].points.is_empty());
+    expire(&r);
+    refresh(&s);
+    f.complete(7);
+    assert!(r.borrow().loaded);
+    // A 404 is a refusal too.
+    f.set(8, |a| a.status = 404);
+    refresh(&s);
+    f.complete(8);
+    assert!(!r.borrow().loaded);
+    assert!(!r.borrow().server.process.memory.present);
+    assert!(r.borrow().server.lines[0].points.is_empty());
+    visible(&s, false);
+    assert!(!r.borrow().poller.running);
+    refresh(&s);
+    assert!(!has_read(&r));
     s.destroy();
 }
 
 #[test]
-fn rows_use_saved_names_repo_identity_and_invalidate_stale_actions() {
+fn retry_after_survives_refresh_hide_and_recreation() {
     let mut f = Fx::new();
-    let cache = with_store(|st| st.cache.clone()).unwrap();
-    assert!(cache.store(&Json::parse_str(r#"[{"repo":"one/repo","name":"One"}]"#).unwrap(), "projects"));
-    let sessions = Json::parse_str(r#"[{"id":"c","repo":"one/repo","title":"Saved name","status":"idle"}]"#).unwrap();
-    assert!(cache.store(&sessions, "sessions:one/repo"));
+    f.set(0, |a| {
+        a.status = 429;
+        a.retry = Some("3600".into());
+        a.answer = r#"{"error":"slow down"}"#.into();
+    });
+    let s = f.create();
+    visible(&s, true);
+    f.complete(0);
+    let r = ch(&s);
+    assert!(!r.borrow().loaded);
+    assert!(r.borrow().error.is_some());
+    assert!(until(&r) >= server_resources::now() + 3598.0);
+    refresh(&s);
+    timer(&s, RESOURCES_POLL);
+    assert!(!has_read(&r));
+    visible(&s, false);
+    visible(&s, true);
+    assert!(!has_read(&r));
+    s.destroy();
     let s = f.create();
     let r = ch(&s);
     visible(&s, true);
-    f.complete(0, 0);
-    f.complete(1, 0);
-    assert_eq!(list(&s).borrow().sessions.items[0].record.display_title(), "Saved name");
-    assert!(find(&draw(&s), "Saved name").is_some());
-    let old = actions(&s).0;
     refresh(&s);
-    f.complete(0, 1);
-    f.complete(1, 1);
-    assert_eq!(actions(&s).1, 0);
-    action(&s, RESOURCES_OPEN, old);
-    assert_eq!(f.session_calls.load(Ordering::SeqCst), 0);
-    // Transfer to a real detached pane: rows navigate through the production stack.
-    let window = detached::open(s.clone(), None, false).expect("a detached window");
-    f.complete(0, 2);
-    f.complete(1, 2);
-    draw(&s);
-    let routes = with_store(|st| st.routes.clone());
-    with_store(|st| st.routes.truncate(2));
-    action(&s, RESOURCES_OPEN, actions(&s).0);
-    assert_eq!(window.top().as_ref(), Some(&s));
-    with_store(|st| st.routes = routes);
-    draw(&s);
-    action(&s, RESOURCES_OPEN, actions(&s).0);
-    let child = window.top().expect("the top");
-    assert_ne!(child, s);
-    f.f.pump(1);
-    let c = ch(&child);
-    assert_eq!(c.borrow().kind, ResourceKind::Session);
-    assert_eq!(c.borrow().session.id(), "c");
-    assert_eq!(c.borrow().session.repo(), Some("one/repo"));
-    assert_eq!(f.session_calls.load(Ordering::SeqCst), 1);
-    assert!(!r.borrow().poller.running && !list(&s).borrow().poller.running);
-    destroy_window(root_window(&window));
+    assert!(!has_read(&r));
+    assert_eq!(f.calls(), 1);
+    expire(&r);
+    timer(&s, RESOURCES_POLL);
+    f.complete(1);
+    assert!(r.borrow().loaded && r.borrow().fresh);
+    // A huge deadline stays intact while each timer wait remains representable.
+    f.set(2, |a| {
+        a.status = 503;
+        a.retry = Some("3000000".into());
+    });
+    refresh(&s);
+    f.complete(2);
+    assert!(r.borrow().poller.base_ms > 2000000000);
+    refresh(&s);
+    assert!(!has_read(&r));
+    s.destroy();
 }
 
 #[test]
-fn route_retry_after_survives_destroyed_cancelled_owner_and_reopening() {
+fn cancelled_429_survives_navigation_with_client_and_permission_isolation() {
     let mut f = Fx::new();
+    f.set(0, |a| {
+        a.status = 429;
+        a.retry = Some("3600".into());
+    });
     let s = f.create();
     visible(&s, true);
-    f.entered(0, 0);
-    f.entered(1, 0);
-    f.set(0, 0, |a| {
+    f.entered(0);
+    s.destroy(); // HTTP finishes after navigation has freed the UI owner.
+    f.complete(0);
+    let s = f.create();
+    let r = ch(&s);
+    visible(&s, true);
+    refresh(&s);
+    timer(&s, RESOURCES_POLL);
+    assert!(until(&r) >= server_resources::now() + 3598.0);
+    assert!(!has_read(&r));
+    assert!(!r.borrow().loaded);
+    assert_eq!(f.calls(), 1);
+    expire(&r);
+    refresh(&s);
+    f.entered(1);
+    f.set(1, |a| {
         a.status = 429;
         a.retry = Some("3600".into());
     });
     s.destroy();
-    f.complete(0, 0);
-    f.complete(1, 0);
+    f.f.set_permission("manage");
+    f.complete(1);
+    f.f.set_permission("read");
     let s = f.create();
     let r = ch(&s);
+    assert!(until(&r) < server_resources::now());
     visible(&s, true);
-    assert!(!has_read(&r));
-    f.complete(1, 1);
-    assert!(list(&s).borrow().loaded);
-    assert!(!r.borrow().loaded);
-    assert!(until(&r) >= resources::now() + 3598.0);
-    refresh(&s);
-    assert!(!has_read(&r));
-    f.complete(1, 2);
-    visible(&s, false);
+    f.entered(2);
+    f.set(2, |a| {
+        a.status = 429;
+        a.retry = Some("3600".into());
+    });
+    s.destroy();
+    let original = swap_client(None);
+    f.complete(2);
+    swap_client(original);
+    let s = f.create();
+    let r = ch(&s);
+    assert!(until(&r) < server_resources::now());
     visible(&s, true);
-    assert!(!has_read(&r));
-    f.complete(1, 3);
-    expire(&r);
-    refresh(&s);
-    f.complete(0, 1);
-    f.complete(1, 4);
+    f.complete(3);
     assert!(r.borrow().fresh);
     s.destroy();
 }
 
 #[test]
-fn refusal_generations_survive_recovery_and_reject_older_pending_successes() {
-    for route in 0..2 {
+fn pane_hide_and_detached_minimize_stop_polling_and_resume_on_reveal() {
+    let mut f = Fx::new();
+    let s = f.create();
+    let r = ch(&s);
+    let pane = f.pane();
+    pane.show(false);
+    pane.set_root(Some(s.clone()));
+    assert!(!r.borrow().shown);
+    assert!(!r.borrow().poller.running);
+    assert!(!has_read(&r));
+    pane.show(true);
+    f.entered(0);
+    pane.show(false);
+    assert!(!r.borrow().shown);
+    assert!(!r.borrow().poller.running);
+    assert!(!has_read(&r));
+    f.complete(0);
+    assert!(!r.borrow().loaded);
+    refresh(&s);
+    timer(&s, RESOURCES_POLL);
+    assert_eq!(f.calls(), 1);
+    pane.show(true);
+    f.complete(1);
+    assert!(r.borrow().fresh);
+    let window = detached::open(pane.take_root().expect("the root"), None, false).expect("a detached window");
+    f.complete(2);
+    let hwnd = root_window(&window);
+    show_window(hwnd, SW_MINIMIZE);
+    assert!(!r.borrow().shown);
+    assert!(!r.borrow().poller.running);
+    assert!(!r.borrow().fresh);
+    refresh(&s);
+    timer(&s, RESOURCES_POLL);
+    assert!(!has_read(&r));
+    assert_eq!(f.calls(), 3);
+    show_window(hwnd, SW_RESTORE);
+    f.complete(3);
+    assert!(r.borrow().fresh);
+    assert!(r.borrow().poller.running);
+    show_window(hwnd, SW_HIDE);
+    assert!(!r.borrow().shown);
+    assert!(!r.borrow().poller.running);
+    refresh(&s);
+    assert!(!has_read(&r));
+    assert_eq!(f.calls(), 4);
+    show_window(hwnd, SW_SHOWNOACTIVATE);
+    f.complete(4);
+    assert!(r.borrow().fresh);
+    destroy_window(hwnd);
+}
+
+#[test]
+fn cancelled_403_and_404_clear_metrics_and_history_before_reveal_or_layout() {
+    for status in [403, 404] {
         let mut f = Fx::new();
-        let a = f.create();
-        let b = f.create();
-        visible(&a, true);
-        f.complete(0, 0);
-        f.complete(1, 0);
-        visible(&b, true);
-        f.complete(0, 1);
-        f.complete(1, 1);
-        f.set(route, 2, |x| {
-            x.answer = if route == 1 {
-                r#"{"host":{},"sessions":[]}"#.into()
-            } else {
-                r#"{"host":{},"process":{},"sessions":{},"disks":[],"history":[]}"#.into()
-            }
-        });
-        refresh(&b);
-        f.entered(0, 2);
-        f.entered(1, 2); // older successful response stays pending
-        f.set(route, 3, |x| {
-            x.status = if route == 1 { 404 } else { 403 };
-            x.retry = Some("3600".into());
-        });
-        refresh(&a);
-        f.entered(0, 3);
-        f.entered(1, 3);
-        a.destroy();
-        f.complete(route, 3);
-        f.complete(1 - route, 3);
-        let (rb, lb) = (ch(&b), list(&b));
-        let (target, other) = if route == 1 { (lb.clone(), rb.clone()) } else { (rb.clone(), lb.clone()) };
-        assert!(!target.borrow().loaded);
-        assert!(until(&target) >= resources::now() + 3598.0);
-        f.complete(1 - route, 2);
-        assert!(other.borrow().fresh);
-        expire(&target);
-        let recovered = f.create();
-        visible(&recovered, true);
-        f.entered(0, 4);
-        f.entered(1, 4);
-        let fresh = if route == 1 { list(&recovered) } else { ch(&recovered) };
-        f.complete(route, 4);
-        assert!(fresh.borrow().loaded && fresh.borrow().fresh);
-        f.complete(route, 2);
-        assert!(!target.borrow().loaded);
-        assert!(fresh.borrow().loaded && fresh.borrow().fresh);
-        let count = if fresh.borrow().kind == ResourceKind::List {
-            fresh.borrow().sessions.items.len()
-        } else {
-            fresh.borrow().server.disks.len()
-        };
-        assert_eq!(count, if route == 1 { 3 } else { 2 });
-        f.complete(1 - route, 4);
-        recovered.destroy();
-        // A success begun before a refusal is rejected while figures remain cleared.
-        refresh(&b);
-        f.entered(0, 5);
-        f.entered(1, 5);
-        let a = f.create();
-        visible(&a, true);
-        f.entered(0, 6);
-        f.entered(1, 6);
-        f.set(route, 6, |x| x.status = 403);
-        a.destroy();
-        f.complete(route, 6);
-        f.complete(1 - route, 6);
-        assert!(!target.borrow().loaded);
-        f.complete(route, 5);
-        assert!(!target.borrow().loaded);
-        f.complete(1 - route, 5);
-        assert!(other.borrow().fresh);
-        b.destroy();
+        let s = f.create();
+        let r = ch(&s);
+        let pane = f.pane();
+        pane.set_root(Some(s.clone()));
+        f.complete(0);
+        assert!(r.borrow().loaded);
+        assert!(r.borrow().server.process.memory.present);
+        assert!(!r.borrow().server.lines[0].points.is_empty());
+        f.set(1, |a| a.status = status);
+        refresh(&s);
+        f.entered(1);
+        pane.show(false);
+        assert!(!has_read(&r));
+        f.complete(1);
+        assert!(until(&r) > server_resources::now());
+        pane.show(true);
+        assert!(!r.borrow().loaded && !r.borrow().fresh);
+        assert!(!r.borrow().server.process.memory.present);
+        assert!(r.borrow().server.lines[0].points.is_empty());
+        assert!(!has_read(&r));
+        assert_eq!(f.calls(), 2);
+        draw(&s);
+        expire(&r);
+        refresh(&s);
+        f.complete(2);
+        assert!(r.borrow().loaded && r.borrow().fresh);
+        assert!(!r.borrow().server.lines[0].points.is_empty());
+        // A refusal arriving after reveal must also clear retained data.
+        f.set(3, |a| a.status = status);
+        refresh(&s);
+        f.entered(3);
+        pane.show(false);
+        pane.show(true);
+        f.entered(4);
+        f.complete(3);
+        draw(&s);
+        assert!(!r.borrow().loaded);
+        assert!(r.borrow().server.lines[0].points.is_empty());
+        assert!(!r.borrow().server.process.memory.present);
+        f.complete(4);
+        assert!(!r.borrow().loaded && !r.borrow().fresh);
+        draw(&s);
+        assert!(r.borrow().server.lines[0].points.is_empty());
+        assert!(!r.borrow().server.process.memory.present);
+        assert!(until(&r) > server_resources::now());
+        // Subsequent successful reads recover fresh data after the refusal.
+        expire(&r);
+        refresh(&s);
+        f.complete(5);
+        draw(&s);
+        assert!(r.borrow().loaded && r.borrow().fresh);
+        assert!(!r.borrow().server.lines[0].points.is_empty());
+        let s = pane.take_root().expect("the root");
+        s.destroy();
     }
 }
 
 #[test]
-fn polling_stops_on_pane_hide_detach_minimize_and_scope_replacement() {
+fn cancelled_refusals_preserve_scope_and_survive_owner_destruction() {
     let mut f = Fx::new();
     let s = f.create();
-    let (r, l) = (ch(&s), list(&s));
-    let pane = f.pane();
-    pane.set_root(Some(s.clone()));
-    f.entered(0, 0);
-    f.entered(1, 0);
-    pane.show(false);
-    assert!(!r.borrow().shown && !l.borrow().shown);
-    f.complete(0, 0);
-    f.complete(1, 0);
-    assert!(!r.borrow().loaded && !l.borrow().loaded);
-    pane.show(true);
-    f.complete(0, 1);
-    f.complete(1, 1);
-    let window = detached::open(pane.take_root().expect("the root"), None, false).expect("a detached window");
-    f.complete(0, 2);
-    f.complete(1, 2);
-    let hwnd = root_window(&window);
-    show_window(hwnd, SW_MINIMIZE);
-    assert!(!r.borrow().shown && !l.borrow().shown);
-    assert!(!r.borrow().poller.running && !l.borrow().poller.running);
+    let r = ch(&s);
+    visible(&s, true);
+    f.complete(0);
+    f.set(1, |a| a.status = 403);
     refresh(&s);
-    assert!(!has_read(&r) && !has_read(&l));
-    show_window(hwnd, SW_RESTORE);
-    f.entered(0, 3);
-    f.entered(1, 3);
+    f.entered(1);
+    visible(&s, false);
     f.f.set_permission("manage");
-    f.complete(0, 3);
-    f.complete(1, 3);
-    assert!(!r.borrow().fresh && !l.borrow().fresh);
-    assert!(!is_current(&r));
+    f.complete(1);
     f.f.set_permission("read");
-    destroy_window(hwnd);
+    draw(&s);
+    assert!(r.borrow().loaded);
+    assert!(!r.borrow().server.lines[0].points.is_empty());
+    visible(&s, true);
+    f.entered(2);
+    f.set(2, |a| a.status = 404);
+    visible(&s, false);
+    let original = swap_client(None);
+    f.complete(2);
+    swap_client(original);
+    draw(&s);
+    assert!(r.borrow().loaded);
+    assert!(r.borrow().server.process.memory.present);
+    let sibling = f.create();
+    let retained = ch(&sibling);
+    visible(&sibling, true);
+    f.complete(3);
+    assert!(retained.borrow().loaded);
+    visible(&s, true);
+    f.entered(4);
+    f.set(4, |a| a.status = 404);
+    s.destroy();
+    f.complete(4); // Refusal metadata outlives the freed screen.
+    assert!(!retained.borrow().loaded);
+    assert!(retained.borrow().server.lines[0].points.is_empty());
+    let s = f.create();
+    let r = ch(&s);
+    visible(&s, true);
+    draw(&s);
+    assert!(!r.borrow().loaded);
+    assert!(!has_read(&r));
+    assert!(until(&r) > server_resources::now());
+    s.destroy();
+    sibling.destroy();
+}
+
+#[test]
+fn refusal_epochs_reject_overlapping_successes_in_live_detached_and_hidden_views() {
+    for status in [403, 404] {
+        let mut f = Fx::new();
+        let a = f.create();
+        let b = f.create();
+        let hidden = f.create();
+        let (first, second, retained) = (ch(&a), ch(&b), ch(&hidden));
+        visible(&a, true);
+        f.complete(0);
+        visible(&b, true);
+        f.complete(1);
+        visible(&hidden, true);
+        f.complete(2);
+        visible(&hidden, false);
+        // Keep a real detached sibling alive with a success waiting behind the refusal.
+        visible(&b, false);
+        let window = detached::open(b.clone(), None, false).expect("a detached window");
+        f.entered(3);
+        f.set(4, |x| {
+            x.status = status;
+            x.retry = Some("3600".into());
+        });
+        refresh(&a);
+        f.entered(4);
+        visible(&a, false);
+        visible(&a, true);
+        f.entered(5);
+        f.complete(4);
+        assert!(!first.borrow().loaded);
+        assert!(!second.borrow().loaded);
+        assert!(!retained.borrow().loaded);
+        assert!(retained.borrow().server.lines[0].points.is_empty());
+        assert!(!retained.borrow().server.process.memory.present);
+        f.complete(5);
+        f.complete(3);
+        assert!(!first.borrow().loaded && !first.borrow().fresh);
+        assert!(!second.borrow().loaded && !second.borrow().fresh);
+        assert!(first.borrow().server.lines[0].points.is_empty());
+        assert!(second.borrow().server.lines[0].points.is_empty());
+        visible(&hidden, true);
+        assert!(!has_read(&retained));
+        draw(&a);
+        draw(&b);
+        draw(&hidden);
+        assert!(!retained.borrow().loaded);
+        assert_eq!(f.calls(), 6);
+        assert!(until(&first) >= server_resources::now() + 3598.0);
+        expire(&first);
+        // A later authorized response may recover; its epoch must survive that success.
+        refresh(&a);
+        f.entered(6);
+        refresh(&b);
+        f.entered(7);
+        f.set(8, |x| {
+            x.status = status;
+            x.retry = Some("3600".into());
+        });
+        refresh(&hidden);
+        f.entered(8);
+        hidden.destroy();
+        f.complete(8);
+        f.complete(6);
+        assert!(!first.borrow().loaded);
+        expire(&first);
+        refresh(&a);
+        f.complete(9);
+        assert!(first.borrow().loaded && first.borrow().fresh);
+        f.complete(7);
+        assert!(!second.borrow().loaded && !second.borrow().fresh);
+        assert!(first.borrow().loaded && first.borrow().fresh); // A stale sibling cannot erase legitimate recovery.
+        a.destroy();
+        destroy_window(root_window(&window));
+    }
 }
 
 const AUTH_TOKEN: &str = "brm_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
-/// C `auth_init`.
+/// Credential Manager can lose a delete when writes overlap, even for distinct targets.
+/// Hold this guard through each auth fixture's cleanup.
+fn lock_credentials() -> MutexGuard<'static, ()> {
+    static CREDENTIALS: Mutex<()> = Mutex::new(());
+    CREDENTIALS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// C `auth_init`: real auth invalidation drops the store's device, routes and client and removes its scoped
+/// credential and cache.
 struct Auth {
     fx: Fx,
+    cache: Arc<DiskCache>,
     /// Per test and per process (`testing::unique_origin`): Credential Manager is shared by every test thread and
     /// every test process of this user, which the C suite ran one at a time.
     origin: String,
+    other: String,
     _credentials: MutexGuard<'static, ()>,
 }
 
@@ -468,23 +744,27 @@ impl Auth {
     fn new(tag: &str) -> Auth {
         let credentials = lock_credentials();
         let fx = Fx::new();
-        let origin = crate::testing::unique_origin(&format!("server-resources-auth-tests-{tag}"));
+        let origin = crate::testing::unique_origin(&format!("resources-auth-tests-{tag}"));
+        let other = crate::testing::unique_origin(&format!("resources-other-auth-tests-{tag}"));
         with_store(|s| {
-            s.device = Device { id: "server-device".into(), label: "Server tests".into(), permission: "read".into(), ..Default::default() };
+            s.device = Device { id: "device-one".into(), label: "Resources auth test".into(), permission: "read".into(), ..Default::default() };
             s.server = Some(origin.clone());
         });
+        let cache = temp_cache("resources-auth");
         let mut private = Json::object();
-        private.set_num("memoryBytes", 99.0);
-        assert!(fx._cache.store(&private, "server-private"));
+        private.set_num("memoryBytes", 4000.0);
+        assert!(cache.store(&private, "resource-auth-private"));
         assert!(credentials_save(AUTH_TOKEN, &origin));
-        Auth { fx, origin, _credentials: credentials }
+        assert!(credentials_save(AUTH_TOKEN, &other));
+        Auth { fx, cache, origin, other, _credentials: credentials }
     }
 }
 
 impl Drop for Auth {
     /// C `auth_clear`.
     fn drop(&mut self) {
-        let removed = credentials_remove(&self.origin);
+        self.cache.remove_all();
+        let removed = credentials_remove(&self.origin) & credentials_remove(&self.other);
         if !std::thread::panicking() {
             assert!(removed);
         }
@@ -492,82 +772,186 @@ impl Drop for Auth {
 }
 
 #[test]
-fn cancelled_401_invalidates_credentials_cache_and_every_surviving_resources_channel() {
-    for route in 0..2 {
+fn cancelled_401_clears_credentials_cache_and_surviving_figures_after_navigation() {
+    for destroyed in [false, true] {
         let mut auth = Auth::new("cancelled");
         let f = &mut auth.fx;
         let a = f.create();
         let b = f.create();
-        let (rb, lb) = (ch(&b), list(&b));
+        let (first, second) = (ch(&a), ch(&b));
         visible(&a, true);
-        f.complete(0, 0);
-        f.complete(1, 0);
+        f.complete(0);
         visible(&b, true);
-        f.complete(0, 1);
-        f.complete(1, 1);
-        // Session-specific Resources shares the same finalizer registry.
-        let session = Session { raw: Json::parse_str(r#"{"id":"c","repo":"one/repo"}"#).unwrap() };
-        let child = resources::new(&session);
-        child.set_pane(f.f.pane.as_ref());
-        visible(&child, true);
-        f.f.pump(1);
-        let c = ch(&child);
-        assert!(c.borrow().loaded);
-        f.set(route, 2, |x| x.status = 401);
+        f.complete(1);
+        f.set(2, |x| {
+            x.status = 401;
+            x.retry = Some("3600".into());
+        });
         refresh(&a);
-        f.entered(0, 2);
-        f.entered(1, 2);
-        a.destroy();
+        f.entered(2);
+        visible(&a, false);
+        if destroyed {
+            a.destroy();
+        }
+        // Another already-pending success cannot bring figures back after credential invalidation.
         refresh(&b);
-        f.entered(0, 3);
-        f.entered(1, 3);
-        f.complete(route, 2);
-        f.complete(1 - route, 2);
+        f.entered(3);
+        f.complete(2);
         assert!(with_store(|s| s.client.is_none() && !s.has_device && s.routes.is_empty()));
-        assert!(!rb.borrow().loaded && !lb.borrow().loaded);
-        assert!(!rb.borrow().poller.running && !lb.borrow().poller.running);
-        assert!(rb.borrow().server.lines[0].points.is_empty());
-        assert!(lb.borrow().sessions.items.is_empty());
-        assert!(!c.borrow().loaded);
-        f.complete(0, 3);
-        f.complete(1, 3);
-        assert!(!rb.borrow().loaded && !lb.borrow().loaded);
+        assert!(!second.borrow().loaded && !second.borrow().fresh);
+        assert!(second.borrow().server.lines[0].points.is_empty());
+        assert!(!second.borrow().poller.running);
+        f.complete(3);
+        assert!(!second.borrow().loaded);
         assert_eq!(credentials_read(&auth.origin).ok(), Some(None));
-        assert!(f._cache.value("server-private").is_none());
-        child.destroy();
+        assert_eq!(credentials_read(&auth.other).ok(), Some(Some(AUTH_TOKEN.to_string())));
+        assert!(auth.cache.value("resource-auth-private").is_none());
+        draw(&b);
+        if !destroyed {
+            visible(&a, true);
+            draw(&a);
+            assert!(!first.borrow().loaded);
+            assert!(first.borrow().server.lines[0].points.is_empty());
+            assert!(!has_read(&first));
+            a.destroy();
+        }
         b.destroy();
     }
 }
 
 #[test]
-fn cancelled_old_client_and_live_changed_device_401_protect_replacement_credentials() {
-    for device in [false, true] {
-        let mut auth = Auth::new("replaced");
+fn old_client_and_changed_device_401_cannot_invalidate_replacement_credentials() {
+    // A changed device must be protected even for an uncancelled read (Store's ordinary auth fallback).
+    for changed_device in [false, true] {
+        let mut auth = Auth::new("scope");
         let f = &mut auth.fx;
-        let mut s = Some(f.create());
-        let (r, l) = (ch(s.as_ref().unwrap()), list(s.as_ref().unwrap()));
-        visible(s.as_ref().unwrap(), true);
-        f.entered(0, 0);
-        f.entered(1, 0);
-        f.set(0, 0, |x| x.status = 401);
-        f.set(1, 0, |x| x.status = 401);
-        let mut old = None;
-        if device {
-            with_store(|st| st.device.id = "replacement".into());
+        let mut a = Some(f.create());
+        visible(a.as_ref().unwrap(), true);
+        f.complete(0);
+        f.set(1, |x| {
+            x.status = 401;
+            x.retry = Some("3600".into());
+        });
+        refresh(a.as_ref().unwrap());
+        f.entered(1);
+        let mut old_store_client = None;
+        if changed_device {
+            with_store(|s| s.device.id = "device-two".into());
         } else {
-            s.take().unwrap().destroy();
-            old = swap_client(Some(other_client("https://replacement.invalid", AUTH_TOKEN)));
-        }
-        let replacement = with_store(|st| st.client.clone()).unwrap();
-        f.complete(0, 0);
-        f.complete(1, 0);
-        assert!(with_store(|st| st.client.as_ref().is_some_and(|c| Arc::ptr_eq(c, &replacement)) && st.has_device));
-        assert_eq!(credentials_read(&auth.origin).ok(), Some(Some(AUTH_TOKEN.to_string())));
-        assert!(f._cache.value("server-private").is_some());
-        if let Some(s) = s {
-            assert!(!r.borrow().loaded && !l.borrow().loaded);
+            let s = a.take().unwrap();
+            visible(&s, false);
             s.destroy();
+            old_store_client = swap_client(Some(other_client(&auth.other, AUTH_TOKEN)));
+            with_store(|s| s.server = Some(auth.other.clone()));
         }
-        drop(old);
+        let replacement = with_store(|s| s.client.clone()).unwrap();
+        f.complete(1);
+        assert!(with_store(|s| s.client.as_ref().is_some_and(|c| Arc::ptr_eq(c, &replacement)) && s.has_device));
+        assert_eq!(with_store(|s| s.device.id.clone()), if changed_device { "device-two" } else { "device-one" });
+        assert_eq!(credentials_read(&auth.origin).ok(), Some(Some(AUTH_TOKEN.to_string())));
+        assert_eq!(credentials_read(&auth.other).ok(), Some(Some(AUTH_TOKEN.to_string())));
+        assert!(auth.cache.value("resource-auth-private").is_some());
+        if let Some(a) = a {
+            a.destroy();
+        }
+        drop(old_store_client);
     }
+}
+
+#[test]
+fn preexisting_success_preserves_a_concurrent_retry_after() {
+    let mut f = Fx::new();
+    let a = f.create();
+    let b = f.create();
+    f.set(0, |x| {
+        x.status = 429;
+        x.retry = Some("120".into());
+    });
+    visible(&a, true);
+    f.entered(0);
+    visible(&b, true);
+    f.entered(1);
+    f.complete(0);
+    let (first, second) = (ch(&a), ch(&b));
+    let deadline = until(&first);
+    assert!(deadline > server_resources::now());
+    f.complete(1);
+    assert!(second.borrow().loaded);
+    assert_eq!(until(&second), deadline);
+    refresh(&a);
+    refresh(&b);
+    assert!(!has_read(&first));
+    assert!(!has_read(&second));
+    visible(&a, false);
+    visible(&a, true);
+    assert!(!has_read(&first));
+    expire(&first);
+    timer(&b, RESOURCES_POLL);
+    f.complete(2);
+    assert!(second.borrow().fresh);
+    assert_eq!(until(&second), 0.0);
+    a.destroy();
+    b.destroy();
+}
+
+#[test]
+fn cancel_stale_owners_and_isolate_server_and_permission_snapshots() {
+    let mut f = Fx::new();
+    let a = f.create();
+    let r = ch(&a);
+    visible(&a, true);
+    f.entered(0);
+    visible(&a, false);
+    assert!(!has_read(&r));
+    // Cancelled read is delivered before reopening starts its separately gated replacement.
+    f.complete(0);
+    assert!(!r.borrow().loaded);
+    visible(&a, true);
+    f.complete(1);
+    assert!(r.borrow().loaded);
+    with_store(|s| s.active = false);
+    refresh(&a);
+    timer(&a, RESOURCES_POLL);
+    assert!(!has_read(&r));
+    with_store(|s| s.active = true);
+    a.with(|s, cx| s.activated(cx, true)).unwrap();
+    f.entered(2);
+    let original = swap_client(Some(other_client("https://another.example", "brm_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")));
+    f.complete(2);
+    assert!(!is_current(&r));
+    draw(&a);
+    timer(&a, RESOURCES_POLL);
+    assert!(!r.borrow().poller.running);
+    a.destroy();
+    swap_client(original);
+    let a = f.create();
+    let r = ch(&a);
+    visible(&a, true);
+    f.entered(3);
+    f.f.set_permission("manage");
+    f.complete(3);
+    assert!(!r.borrow().loaded);
+    assert!(!is_current(&r));
+    a.destroy();
+    f.f.set_permission("read");
+    let a = f.create();
+    visible(&a, true);
+    f.entered(4);
+    a.destroy();
+    f.complete(4); // teardown drops completion without touching the freed owner
+}
+
+#[test]
+fn layout_states() {
+    // Not in the C suite: the strings of each state, as the C draws them.
+    let mut f = Fx::new();
+    let s = f.create();
+    visible(&s, true);
+    assert!(find(&draw(&s), "Loading resources…").is_some());
+    f.complete(0);
+    let doc = draw(&s);
+    for text in ["Machine CPU", "Briareus server", "Disks", "Files and recordings", "Last hour"] {
+        assert!(find(&doc, text).is_some(), "{text}");
+    }
+    s.destroy();
 }

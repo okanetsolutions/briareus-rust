@@ -1,5 +1,5 @@
 //! Port of app/stat_components.c and app/stat_components.h: shared Resources drawing (stat tiles, a gauge, a chart)
-//! for session and server figures. Inputs are borrowed, except the chart's series, which the chart keeps.
+//! for server figures. Inputs are borrowed, except the chart's series, which the chart keeps.
 //!
 //! These are `Doc` methods (C `doc_stat_tiles(doc, ..)` is `doc.stat_tiles(..)`), defined here beside their painters.
 

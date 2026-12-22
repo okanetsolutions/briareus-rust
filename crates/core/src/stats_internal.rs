@@ -1,5 +1,5 @@
-//! Port of core/stats_internal.h: the readers the session and server resource views share. The C defined them in
-//! stats.c and server_stats.c; here they live together.
+//! Port of core/stats_internal.h: the readers the server resources and SSH server views share. The C defined them
+//! in stats.c and server_stats.c; here they live together.
 
 use crate::json::Json;
 use crate::stats::{ProcessStats, StatNumber, StatsHost, available};
@@ -23,7 +23,6 @@ pub fn stats_figures(j: &Json) -> ProcessStats {
     ProcessStats {
         cpu: stats_number(j.get("cpuPercent"), false),
         memory: stats_number(j.get("memoryBytes"), true),
-        processes: stats_number(j.get("processes"), true),
     }
 }
 
