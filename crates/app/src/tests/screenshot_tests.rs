@@ -29,6 +29,7 @@
 use crate::app;
 use crate::screens::ScreenRef;
 use crate::screens::projects::{ACT_BACK, ACT_BOARD, ACT_OPEN_PROJECT, ACT_OPEN_SESSION};
+use crate::screens::pulls::list_search::ID_PULL_SEARCH;
 use crate::store::{self, with_store};
 use crate::testing::{self, ScreenFixture};
 use briareus_core::api::{TransportRequest, TransportResponse};
@@ -49,9 +50,9 @@ use windows::Win32::Graphics::Imaging::{
 };
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GetClientRect, MSG, PM_REMOVE, PeekMessageW, SW_SHOWNA, ShowWindow, TranslateMessage,
+    DispatchMessageW, GetClientRect, MSG, PM_REMOVE, PeekMessageW, SW_SHOWNA, SetDlgItemTextW, ShowWindow, TranslateMessage,
 };
-use windows::core::HSTRING;
+use windows::core::{HSTRING, w};
 
 // MARK: - The harness
 
@@ -517,6 +518,22 @@ fn screenshot_project_pulls_hover() {
             },
             |shot| shot.hover_detail(crate::screens::pulls::internal::ACT_OPEN_PULL),
         );
+    }
+}
+
+#[test]
+#[ignore = "screenshot: run with --ignored"]
+fn screenshot_project_pulls_search() {
+    // The search box holding a word, over the rows it keeps.
+    for (name, mode) in [("project-pulls-search-dark", Mode::Dark), ("project-pulls-search-light", Mode::Light)] {
+        shoot(name, mode, |shot| {
+            shot.open_project("okanet/okacore");
+            shot.open_board();
+            let pane = app::detail_pane().expect("the content pane");
+            // SAFETY: the pane's own child edit; the text is static.
+            unsafe { SetDlgItemTextW(pane.hwnd(), ID_PULL_SEARCH, w!("checkout")) }.expect("the search edit exists");
+            shot.settle();
+        });
     }
 }
 

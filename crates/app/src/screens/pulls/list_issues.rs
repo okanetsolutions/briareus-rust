@@ -122,7 +122,7 @@ pub(crate) fn issues_layout(s: &PullsScreen, doc: &mut Doc, w: i32, note: Option
     let mut nested = issues_nested(&visible, &s.project.repo);
     issues_folded(&mut nested, &visible, &s.issue_folds);
     let (card, header) = doc_card_begin(doc, 0, w, &format!("Issues ({})", map.len()));
-    doc_filter_note(doc, &header, note);
+    doc_filter_note(doc, &header, note, true);
     let (rx, rw) = card_rows(0, w);
     for (n, row) in nested.iter().enumerate() {
         if n > 0 {

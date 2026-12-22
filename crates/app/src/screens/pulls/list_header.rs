@@ -12,7 +12,8 @@ use crate::store;
 use crate::theme::{format_event_time, format_relative};
 use briareus_core::board::{
     BoardFilter, BoardRow, FILTER_KINDS, FilterKind, IssueSummary, PROJECT_NO_ASSIGNEE, board_filter_get, board_filter_options,
-    board_filter_passes, board_filter_set, filter_kind_name, issue_board_row, pull_board_row, stack_position_parse,
+    board_filter_passes, board_filter_set, filter_kind_name, issue_board_row, pull_board_row, pull_search_matches,
+    stack_position_parse,
 };
 use briareus_core::json::Json;
 use windows::Win32::Foundation::POINT;
@@ -34,7 +35,7 @@ pub(crate) fn current_filter_ref(s: &PullsScreen) -> &BoardFilter {
 
 /// Pull request `index` passes "Hide later stacked PRs": it is not in a stack, or is its first (C
 /// `screen_pulls_stack_filter_passes`).
-pub(crate) fn stack_filter_passes(s: &PullsScreen, index: usize) -> bool {
+fn stack_filter_passes(s: &PullsScreen, index: usize) -> bool {
     if !s.hide_later_stacked {
         return true;
     }
@@ -44,9 +45,14 @@ pub(crate) fn stack_filter_passes(s: &PullsScreen, index: usize) -> bool {
     }
 }
 
+/// Pull request `index` passes what its tab holds back besides the pickers: "Hide later stacked PRs" and the search box.
+pub(crate) fn pull_row_passes(s: &PullsScreen, index: usize) -> bool {
+    stack_filter_passes(s, index) && pull_search_matches(&s.pulls[index], &s.search.query)
+}
+
 /// C `screen_pulls_row_filter_passes`.
 pub(crate) fn row_filter_passes(s: &PullsScreen, row: &BoardRow<'_>, index: usize) -> bool {
-    board_filter_passes(current_filter_ref(s), row, None) && (s.tab != TAB_PULLS || stack_filter_passes(s, index))
+    board_filter_passes(current_filter_ref(s), row, None) && (s.tab != TAB_PULLS || pull_row_passes(s, index))
 }
 
 /// The current tab's rows; on any tab but Pull requests, those of `listed` (the board's issues followed by those its
@@ -258,10 +264,10 @@ pub(crate) fn pulls_header(s: &mut PullsScreen, cx: &Cx, info: &mut HeaderInfo) 
 pub(crate) fn filter_pick(s: &mut PullsScreen, cx: &Cx, kind: FilterKind, pt: POINT) {
     let listed = listed_issues(s);
     let mut rows = rows_of(s, &listed);
-    if s.tab == TAB_PULLS && s.hide_later_stacked {
+    if s.tab == TAB_PULLS {
         let mut i = 0;
         rows.retain(|_| {
-            let keep = stack_filter_passes(s, i);
+            let keep = pull_row_passes(s, i);
             i += 1;
             keep
         });

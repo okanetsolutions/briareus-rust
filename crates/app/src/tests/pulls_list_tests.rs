@@ -8,6 +8,7 @@ use crate::doc::{ACTION_TIP, ButtonStyle, Doc};
 use crate::pane::Pane;
 use crate::screens::pulls::internal::*;
 use crate::screens::pulls::list_issues::{board_issue_closed, listed_issues};
+use crate::screens::pulls::list_search::ID_PULL_SEARCH;
 use crate::screens::pulls::{issue_detail_new, pull_detail_new};
 use crate::screens::{Cx, HeaderButton, HeaderInfo, Screen, ScreenRef, placeholder, ScreenKind};
 use crate::store::with_store;
@@ -18,15 +19,19 @@ use briareus_core::board::{FilterKind, IssueSummary, board_filter_set};
 use briareus_core::cache::DiskCache;
 use briareus_core::json::Json;
 use briareus_core::models::{Project, Route, board_date_parse};
+use briareus_core::strutil::utf8_to_wide;
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::WindowsAndMessaging::{
-    DestroyWindow, GA_ROOT, GetAncestor, KillTimer, MSG, PM_REMOVE, PeekMessageW, WM_TIMER,
+    DestroyWindow, GA_ROOT, GetAncestor, GetDlgItem, GetWindowTextLengthW, IsWindow, KillTimer, MSG, PM_REMOVE, PeekMessageW, SendMessageW,
+    SetDlgItemTextW, WM_KEYDOWN, WM_TIMER,
 };
+use windows::core::PCWSTR;
 
 // MARK: - The transport (the C test's own)
 
@@ -676,6 +681,91 @@ fn pulls_failing_checks_filter_persists_per_repository_and_clears() {
     click_header(&s, "Hide failing checks");
     click_header(&s, "Show failing checks");
     assert!(layout_contains(&s, "Error PR"));
+}
+
+/// Types `text` into the board's search box, which notifies the pane it is in.
+#[track_caller]
+fn search(t: &Suite, text: &str) {
+    let text = utf8_to_wide(text);
+    // SAFETY: the pane's own child edit; the text outlives the call.
+    unsafe { SetDlgItemTextW(t.pane.hwnd(), ID_PULL_SEARCH, PCWSTR(text.as_ptr())) }.expect("the search edit exists");
+}
+
+fn search_edit(t: &Suite) -> HWND {
+    // SAFETY: a plain query of the pane's own child.
+    unsafe { GetDlgItem(Some(t.pane.hwnd()), ID_PULL_SEARCH) }.expect("the search edit exists")
+}
+
+#[test]
+fn pulls_search_narrows_the_rows_beside_the_filters() {
+    let t = Suite::new();
+    t.set_body(concat!(
+        r#"{"pulls":[{"number":1,"title":"Guest checkout","author":"ana","branch":"feat/guest"},"#,
+        r#"{"number":2,"title":"Cart totals","author":"luis","checks":"failure"},"#,
+        r#"{"number":3,"title":"Checkout copy","author":"luis"}],"#,
+        r#""issues":[{"number":10,"title":"Visible issue"}]}"#
+    ));
+    let s = t.board();
+    refresh(&s);
+    t.drain(2);
+    assert!(layout_has_action(&s, ACT_FOCUS_SEARCH));
+    assert!(!layout_has_action(&s, ACT_CLEAR_SEARCH));
+    search(&t, " CHECKOUT ");
+    assert!(layout_contains(&s, "Guest checkout"));
+    assert!(layout_contains(&s, "Checkout copy"));
+    assert!(!layout_contains(&s, "Cart totals"));
+    assert!(layout_contains(&s, "Pull requests (2)"));
+    assert!(layout_contains(&s, "Showing 2 of 3"));
+    // No filter is on, so there is none to clear.
+    assert!(!layout_contains(&s, "Clear filters"));
+    search(&t, "luis checkout");
+    assert!(layout_contains(&s, "Showing 1 of 3"));
+    search(&t, "nothing like it");
+    assert!(layout_contains(&s, "No pull requests match your search."));
+
+    // A filter hides a match: the list says so, and clearing the filters keeps the search.
+    search(&t, "cart");
+    click_header(&s, "Hide failing checks");
+    assert!(layout_contains(&s, "No pull requests match your search and the filters."));
+    clear_filters(&s);
+    assert!(layout_contains(&s, "Cart totals"));
+    assert!(layout_contains(&s, "Showing 1 of 3"));
+
+    // The box and what it holds are the Pull requests tab's alone.
+    act(&s, ACT_TAB, TAB_ISSUES as isize);
+    assert!(layout_contains(&s, "Visible issue"));
+    assert!(!layout_has_action(&s, ACT_FOCUS_SEARCH));
+    act(&s, ACT_TAB, TAB_PULLS as isize);
+    assert!(!layout_contains(&s, "Guest checkout"));
+    // A reread of the list keeps it.
+    refresh(&s);
+    t.drain(2);
+    assert!(layout_contains(&s, "Showing 1 of 3"));
+
+    act(&s, ACT_CLEAR_SEARCH, 0);
+    assert!(layout_contains(&s, "Guest checkout"));
+    assert!(!layout_contains(&s, "Showing"));
+    // SAFETY: a plain query of the pane's own child.
+    assert_eq!(unsafe { GetWindowTextLengthW(search_edit(&t)) }, 0);
+}
+
+#[test]
+fn pulls_search_clears_on_escape_and_goes_with_its_board() {
+    let t = Suite::new();
+    t.set_body(r#"{"pulls":[{"number":1,"title":"Guest checkout"},{"number":2,"title":"Cart totals"}],"issues":[]}"#);
+    let s = t.board();
+    refresh(&s);
+    t.drain(2);
+    draw(&s);
+    search(&t, "cart");
+    assert!(!layout_contains(&s, "Guest checkout"));
+    let edit = search_edit(&t);
+    // SAFETY: a key to the board's own edit.
+    unsafe { SendMessageW(edit, WM_KEYDOWN, Some(WPARAM(VK_ESCAPE.0 as usize)), Some(LPARAM(0))) };
+    assert!(layout_contains(&s, "Guest checkout"));
+    t.pane.set_root(None);
+    // SAFETY: a plain query.
+    assert!(!unsafe { IsWindow(Some(edit)) }.as_bool(), "the edit goes with its board");
 }
 
 #[test]

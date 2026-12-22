@@ -15,6 +15,7 @@ use crate::project::memories::ProjectMemories;
 use crate::project::run::{ProjectRun, RunAddress};
 use crate::project::sftp::ProjectSftp;
 use crate::project::ssh::ProjectSsh;
+use super::list_search::PullSearch;
 use crate::screens::files::PullFiles;
 use crate::webview::WebView;
 use crate::common::Poller;
@@ -51,6 +52,8 @@ pub(crate) const ACT_FOLD_ISSUE: i32 = 1016;
 pub(crate) const ACT_MORE_ISSUES: i32 = 1017;
 /// A pull request row's "…": its errands, Merge and runs in a menu; the arg is the row's index.
 pub(crate) const ACT_PULL_MORE: i32 = 1018;
+pub(crate) const ACT_FOCUS_SEARCH: i32 = 1019;
+pub(crate) const ACT_CLEAR_SEARCH: i32 = 1020;
 
 /// The SSH sessions tab's own actions, PROJECT_SSH_ACTIONS of them.
 pub(crate) const ACT_SSH_BASE: i32 = 1100;
@@ -129,6 +132,8 @@ pub(crate) struct PullsScreen {
     pub pull_filter: BoardFilter,
     pub issue_filter: BoardFilter,
     pub hide_later_stacked: bool,
+    /// The Pull requests tab's search box.
+    pub search: PullSearch,
     pub loaded: bool,
     pub has_opening: bool,
     pub opening: BoardFilter,
