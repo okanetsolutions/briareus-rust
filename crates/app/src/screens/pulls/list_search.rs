@@ -84,6 +84,10 @@ impl PullSearch {
         let Some(edit) = self.edit else { return };
         match cx.pane() {
             Some(pane) if shown => {
+                // SAFETY: sets the current theme font on our own child edit.
+                unsafe {
+                    SendMessageW(edit, WM_SETFONT, Some(WPARAM(font(FontId::Body).0 as usize)), Some(LPARAM(0)));
+                }
                 pane.place_clipped(edit, &self.rc, content, scroll_y);
             }
             _ => {
