@@ -16,7 +16,7 @@ use crate::doc::{ButtonStyle, Doc};
 use crate::project::{ProjectTab, TabHost, cache_value, relayout};
 use crate::screens::{Cx, HEADER_BUTTONS, HeaderButton, HeaderInfo};
 use crate::store;
-use crate::theme::{DT_END_ELLIPSIS, DT_LEFT, DT_SINGLELINE, DT_VCENTER, FontId, copy_to_clipboard, open_web_url, px, theme};
+use crate::theme::{DT_END_ELLIPSIS, DT_LEFT, DT_SINGLELINE, DT_VCENTER, FontId, copy_to_clipboard, font, open_web_url, px, theme};
 use briareus_core::board::safe_web_url;
 use briareus_core::json::Json;
 use briareus_core::repo_index::RepoIndex;
@@ -27,7 +27,7 @@ use windows::Win32::Foundation::{LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyMenu, DestroyWindow, GetWindowTextLengthW, GetWindowTextW, KillTimer, MF_GRAYED, MF_SEPARATOR,
-    MF_STRING, SW_HIDE, SendMessageW, SetTimer, ShowWindow, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_TOPALIGN, TrackPopupMenu,
+    MF_STRING, SW_HIDE, SendMessageW, SetTimer, ShowWindow, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_TOPALIGN, TrackPopupMenu, WM_SETFONT,
 };
 use windows::core::{PCWSTR, w};
 
@@ -301,6 +301,10 @@ impl ProjectTab for ProjectFiles {
         let pane = cx.pane();
         match pane {
             Some(pane) if shown && self.find_laid => {
+                // SAFETY: sets the current theme font on our own child edit.
+                unsafe {
+                    SendMessageW(find, WM_SETFONT, Some(WPARAM(font(FontId::Body).0 as usize)), Some(LPARAM(0)));
+                }
                 pane.place_clipped(find, &self.find_rc, content, scroll_y);
             }
             _ => {

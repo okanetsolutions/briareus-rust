@@ -11,7 +11,7 @@ use crate::theme::{FontId, edit_line_height, font, px, theme_apply_control};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::{EM_SETCUEBANNER, EM_SETSEL};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, SetFocus, VK_CONTROL, VK_ESCAPE, VK_MENU, VK_RETURN};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, SetFocus, VK_CONTROL, VK_ESCAPE, VK_F5, VK_MENU, VK_RETURN};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, EN_KILLFOCUS, EN_SETFOCUS, ES_AUTOHSCROLL, GetParent, HMENU, SW_HIDE, SendMessageW, ShowWindow,
@@ -149,6 +149,12 @@ unsafe extern "system" fn search_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
     unsafe {
         let down = |vk: u16| GetKeyState(vk as i32) < 0;
         match msg {
+            WM_KEYDOWN if wp.0 == VK_F5.0 as usize => {
+                if let Ok(parent) = GetParent(hwnd) {
+                    SendMessageW(parent, msg, Some(wp), Some(lp));
+                }
+                return LRESULT(0);
+            }
             WM_KEYDOWN if wp.0 == VK_ESCAPE.0 as usize => {
                 // Its EN_CHANGE brings the rows back.
                 set_text(Some(hwnd), "");
