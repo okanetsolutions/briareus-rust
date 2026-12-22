@@ -76,7 +76,7 @@ pub struct Store {
     pub status_message_retry_until: f64,
     /// Device/route/session cooldowns and uncertain write interlocks.
     pub mail_wake_state: Json,
-    /// Session/permission-scoped read deadlines.
+    /// Permission-scoped read deadlines.
     pub resources_retries: Json,
     /// Library cooldowns and uncertain write interlocks.
     pub prompt_state: Json,

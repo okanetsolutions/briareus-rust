@@ -1,7 +1,7 @@
 //! Port of tests/app_security_tests.c: the Security screen's scan of open pull requests, worst first, its pause while
 //! hidden and its route gating.
 
-use super::resources_tests::{destroy_window, root_window};
+use super::server_resources_tests::{destroy_window, root_window};
 use crate::detached;
 use crate::doc::Doc;
 use crate::pane::{Pane, pane_window_visibility};

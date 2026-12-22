@@ -69,4 +69,3 @@ pub const CODE_REVIEWS_H: &str = include_str!("../fixtures/code_reviews.h");
 pub const CI_H: &str = include_str!("../fixtures/ci.h");
 pub const SSH_APPROVAL_H: &str = include_str!("../fixtures/ssh_approval.h");
 pub const STATS_SERVER_H: &str = include_str!("../fixtures/stats/server.h");
-pub const STATS_SESSION_H: &str = include_str!("../fixtures/stats/session.h");

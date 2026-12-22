@@ -1,10 +1,7 @@
-//! Port of core/stats.c: a session's resource figures (the session stats endpoint), their units and tones, and the
-//! polling cadence. The tiles and chart series are in [`crate::stats_view`], re-exported here as stats.h declared them.
+//! Port of core/stats.c: resource figures, their units and tones, and the polling cadence. The CPU share and axis labels
+//! are in [`crate::stats_view`], re-exported here as stats.h declared them.
 
-use crate::json::Json;
-use crate::stats_internal::{stats_figures, stats_host, stats_number, stats_timestamp};
-
-pub use crate::stats_view::{session_stats_series, session_stats_tiles, stats_axis, stats_cpu_share};
+pub use crate::stats_view::{stats_axis, stats_cpu_share};
 
 /// An optional numeric metric: a measured zero is kept apart from unavailable data.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -24,7 +21,6 @@ impl StatNumber {
 pub struct ProcessStats {
     pub cpu: StatNumber,
     pub memory: StatNumber,
-    pub processes: StatNumber,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -32,82 +28,6 @@ pub struct StatsHost {
     pub cpus: StatNumber,
     pub memory: StatNumber,
     pub interval_ms: StatNumber,
-}
-
-pub const STATS_AGENT: usize = 0;
-pub const STATS_SERVE: usize = 1;
-pub const STATS_BROWSER: usize = 2;
-pub const STATS_ROLES: usize = 3;
-
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct StatsSample {
-    pub at_ms: f64,
-    pub figures: ProcessStats,
-}
-
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct SessionStats {
-    pub open: bool,
-    pub roles: [bool; STATS_ROLES],
-    pub host: StatsHost,
-    pub total: ProcessStats,
-    pub role: [ProcessStats; STATS_ROLES],
-    pub at_ms: StatNumber,
-    pub disk_bytes: StatNumber,
-    pub disk_at_ms: StatNumber,
-    /// Oldest first, within the hour before the latest sample, one per timestamp.
-    pub history: Vec<StatsSample>,
-}
-
-/// Parses the session endpoint only. Rejects wrong identities/envelopes, accepts partial metrics.
-pub fn session_stats_parse(answer: &Json, session_id: &str) -> Option<SessionStats> {
-    let host = answer.get("host");
-    let s = answer.get("stats");
-    let history = answer.get("history");
-    if !answer.is_object() || !host.is_object() || !history.is_array() {
-        return None;
-    }
-    // A missing stats key is malformed, rather than evidence that the session is closed.
-    if !answer.has_key("stats") || !(s.is_null() || s.is_object()) {
-        return None;
-    }
-    if s.is_object() && s.get("sessionId").str_nonempty() != Some(session_id) {
-        return None;
-    }
-    let mut out = SessionStats { host: stats_host(host), open: s.is_object(), ..Default::default() };
-    if !out.open {
-        return Some(out);
-    }
-    out.total = stats_figures(s);
-    out.at_ms = stats_timestamp(s.get("at"));
-    for (r, key) in ["agent", "serve", "browser"].iter().enumerate() {
-        let role = s.get("roles").get(key);
-        out.roles[r] = role.is_object();
-        out.role[r] = stats_figures(role);
-    }
-    out.disk_bytes = stats_number(s.get("disk").get("bytes"), true);
-    out.disk_at_ms = stats_timestamp(s.get("disk").get("measuredAt"));
-    let stamps: Vec<StatNumber> = history.items().iter().map(|h| stats_timestamp(h.get("at"))).collect();
-    let latest = stamps.iter().filter(|a| a.present).fold(out.at_ms.value, |l, a| l.max(a.value));
-    for (sample, at) in history.items().iter().zip(&stamps) {
-        if !at.present || at.value < latest - 3600000.0 {
-            continue;
-        }
-        out.history.push(StatsSample { at_ms: at.value, figures: stats_figures(sample) });
-    }
-    out.history.sort_by(|a, b| a.at_ms.total_cmp(&b.at_ms));
-    // Duplicate timestamps cannot create a line or a zero-width chart interval.
-    out.history.dedup_by(|b, a| a.at_ms == b.at_ms);
-    Some(out)
-}
-
-pub fn stats_role_label(role: i32) -> &'static str {
-    match role {
-        0 => "Agent",
-        1 => "\u{25b6} Run",
-        2 => "Shared browser",
-        _ => "",
-    }
 }
 
 /// `part` as a fraction of `whole`, at most 1.
@@ -168,15 +88,8 @@ pub fn stats_percent(n: StatNumber) -> String {
     if n.value > 0.0 && n.value < 0.95 { format!("{:.1}%", n.value) } else { format!("{:.0}%", n.value) }
 }
 
-pub fn stats_processes(n: StatNumber, label: bool) -> String {
-    if !available(n) {
-        return if label { "Processes unavailable".into() } else { "\u{2014}".into() };
-    }
-    if label {
-        format!("{:.0} process{}", n.value, if n.value == 1.0 { "" } else { "es" })
-    } else {
-        format!("{:.0}", n.value)
-    }
+pub fn stats_count(n: StatNumber) -> String {
+    if available(n) { format!("{:.0}", n.value) } else { "\u{2014}".into() }
 }
 
 /// "HH:MM UTC" of epoch milliseconds.

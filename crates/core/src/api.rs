@@ -922,8 +922,6 @@ pub static ROUTES: &[ApiRoute] = &[
     r("ci_runs", "GET", "ci/runs"),
     r("attention", "GET", "attention"), // what waits on this token's person; Status keeps the pull request items (pull_attention)
     r("server_stats", "GET", "stats/server"),
-    r("sessions_stats", "GET", "stats/sessions"),
-    r("session_stats", "GET", "sessions/{sessionId}/stats"),
     r("prompts", "GET", "prompts"),
     r("create_prompt", "POST", "prompts"),
     r("update_prompt", "PUT", "prompts/{id}"),

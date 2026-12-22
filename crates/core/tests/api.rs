@@ -1723,6 +1723,11 @@ fn removed_integrations_are_unregistered() {
     for name in ["settings_db_servers", "create_db_server", "update_db_server", "delete_db_server", "test_db_server"] {
         assert!(api_route(name).is_none(), "{name}");
     }
+    // It no longer measures sessions; the machine's own figures stay (core #399).
+    for name in ["session_stats", "sessions_stats"] {
+        assert!(api_route(name).is_none(), "{name}");
+    }
+    assert!(api_route("server_stats").is_some());
     assert!(api_route("ssh_db_credentials").is_some());
     assert!(api_route("serve").is_some());
     assert!(api_route("serve_branch").is_some());
