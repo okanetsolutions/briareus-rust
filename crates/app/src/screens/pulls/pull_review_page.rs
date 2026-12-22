@@ -120,7 +120,7 @@ fn cost_detail(t: &CodeReviewTotals) -> String {
     parts.join(" \u{b7} ")
 }
 
-/// What it found and what it cost, as the Resources tiles show figures; unknown usage stays Unknown.
+/// What it found and what it cost, as the Server tiles show figures; unknown usage stays Unknown.
 fn figures(doc: &mut Doc, c: Col, r: &Json) {
     let t = code_review_totals(r);
     let counts = code_review_counts_compact(r);

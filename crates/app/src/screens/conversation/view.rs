@@ -258,9 +258,6 @@ impl ConversationScreen {
             header_button(info, 0xE8A7, "Pull request", ACT_MENU_ITEM + MENU_PULL, true, false);
             return;
         }
-        if store::supports("session_stats") {
-            header_button(info, 0xE9D9, "Resources", ACT_MENU_ITEM + MENU_RESOURCES, true, false);
-        }
         if crate::screens::browser::offered() {
             let (on, running) = browser_session_on(&ss.raw);
             header_button(info, 0xE774, if on && running { "\u{1F310} Browser \u{25CF}" } else { "\u{1F310} Browser" }, ACT_MENU_ITEM + MENU_BROWSER, true, false);
@@ -325,11 +322,6 @@ impl ConversationScreen {
             MENU_CHANGES => app::push_from(cx.screen(), crate::screens::files::new(&project(), number)),
             MENU_PULL => app::push_from(cx.screen(), crate::screens::pulls::pull_detail_new(&project(), number, None, None)),
             MENU_BROWSER => crate::screens::browser::open(&ss),
-            MENU_RESOURCES => {
-                if store::supports("session_stats") {
-                    app::push_from(cx.screen(), crate::screens::resources::new(&ss));
-                }
-            }
             MENU_MAIL_WAKE => {
                 if store::supports("session_mail_wake") {
                     app::push_from(cx.screen(), crate::screens::mail_wake::new(&ss));

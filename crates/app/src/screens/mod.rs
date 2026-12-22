@@ -41,7 +41,6 @@ pub mod panel;
 pub mod projects;
 pub mod provider_settings;
 pub mod pulls;
-pub mod resources;
 pub mod security;
 pub mod server_resources;
 pub mod settings;
@@ -427,7 +426,6 @@ pub enum ScreenKind {
     Panel,
     ProviderSettings,
     Pulls,
-    Resources,
     Security,
     ServerResources,
     Settings,
@@ -443,7 +441,7 @@ pub enum ScreenKind {
 }
 
 impl ScreenKind {
-    pub const ALL: [ScreenKind; 31] = [
+    pub const ALL: [ScreenKind; 30] = [
         ScreenKind::Placeholder,
         ScreenKind::Pairing,
         ScreenKind::Projects,
@@ -462,7 +460,6 @@ impl ScreenKind {
         ScreenKind::Panel,
         ScreenKind::ProviderSettings,
         ScreenKind::Pulls,
-        ScreenKind::Resources,
         ScreenKind::Security,
         ScreenKind::ServerResources,
         ScreenKind::Settings,
@@ -497,7 +494,6 @@ impl ScreenKind {
             ScreenKind::Panel => "Pull request panel",
             ScreenKind::ProviderSettings => "Provider settings",
             ScreenKind::Pulls => "Pull requests",
-            ScreenKind::Resources => "Resources",
             ScreenKind::Security => "Security",
             ScreenKind::ServerResources => "Server resources",
             ScreenKind::Settings => "Settings",
@@ -548,7 +544,7 @@ pub fn placeholder_screen_new() -> ScreenRef {
 
 /// The constructor of each kind with no arguments: what `app` and tests open. A form's row and defaults may be
 /// absent, as in the C (a new row). The kinds whose C constructor needs a session, project, pull request or URL
-/// (Browser, Conversation, Files, Image, MailWake, NewSession, Panel, Pulls, Resources, Video, Webhook) have no such
+/// (Browser, Conversation, Files, Image, MailWake, NewSession, Panel, Pulls, Video, Webhook) have no such
 /// constructor and open as a placeholder of their kind; callers make them with their own `new(..)`.
 pub fn open(kind: ScreenKind) -> ScreenRef {
     match kind {
