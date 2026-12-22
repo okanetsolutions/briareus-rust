@@ -1962,12 +1962,12 @@ fn calls_take_their_route_and_arguments_from_the_table() {
     assert!(c.call("session", &parse("{\"sessionId\":\"../token\"}"), 0).is_ok());
     assert_eq!(url(&stub), "https://example.com/api/v1/sessions/..%2Ftoken");
     // A project's settings: its id goes in the path, the rest of the row in the body; a new one has no id.
-    assert!(c.call("update_project", &parse("{\"id\":7,\"label\":\"Heedly\",\"workerBudgetUsd\":null}"), 0).is_ok());
+    assert!(c.call("update_project", &parse("{\"id\":7,\"label\":\"OkaCore\",\"workerBudgetUsd\":null}"), 0).is_ok());
     assert_eq!(url(&stub), "https://example.com/api/v1/settings/projects/7");
     assert_eq!(method(&stub), "PUT");
     let s = sent(&stub);
     assert!(s.get("id").is_null());
-    assert_eq!(s.get("label").str(), Some("Heedly"));
+    assert_eq!(s.get("label").str(), Some("OkaCore"));
     assert_eq!(s.count(), 2);
     assert!(c.call("create_project", &parse("{\"repo\":\"o/new\"}"), 0).is_ok());
     assert_eq!(url(&stub), "https://example.com/api/v1/settings/projects");
