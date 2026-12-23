@@ -259,7 +259,6 @@ impl FormScreen {
             T_REVIEW => self.review_layout(doc, x, col),
             T_ORCHESTRATOR => {
                 self.runtime_row(doc, x, col, R_WORKER);
-                self.field(doc, x, col, F_BUDGET);
                 note(doc, x, col, "The orchestrator's standing instructions for this project come from the server's \u{201C}Orchestrator instructions\u{201D} template.");
                 self.check(doc, x, col, F_IS_SELF);
                 note(doc, x, col, "Tick it on the repository whose code is running right now, and on no other. An orchestrator on any project that finds a flaw in the tooling running it (a briefing, a worker tool, a loop) can then send a fix worker here, review loop armed, and merge its pull request once the loop approves and the checks are green. The running dashboard keeps its code until you redeploy.");

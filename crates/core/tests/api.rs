@@ -394,7 +394,6 @@ const ROUTE_TABLE: &[Expected] = &[
     x("events", "GET", "events"),
     Expected { name: "sessions", method: "GET", path: "sessions", set: None, filter: Some("repo"), list: Some("sessions") },
     x("start_session", "POST", "sessions"),
-    Expected { name: "review", method: "POST", path: "sessions", set: Some("review"), filter: None, list: None },
     Expected { name: "qa", method: "POST", path: "sessions", set: Some("qa"), filter: None, list: None },
     x("session", "GET", "sessions/{sessionId}"),
     x("session_events", "GET", "sessions/{sessionId}/events"),
@@ -870,16 +869,14 @@ fn the_set_flag_is_always_sent_true() {
     let stub = StubTransport::new();
     stub_json(&stub, 200, "{}");
     let c = client(&stub);
-    let _ = call(&c, "review", Some("{\"repo\":\"o/r\",\"pr\":4}"));
+    let _ = call(&c, "qa", Some("{\"repo\":\"o/r\",\"branch\":\"b\"}"));
     assert_eq!(url(&stub), base!("sessions"));
-    assert_eq!(body(&stub).as_deref(), Some("{\"repo\":\"o/r\",\"pr\":4,\"review\":true}"));
-    let _ = call(&c, "review", Some("{\"review\":false,\"repo\":\"o/r\"}"));
-    assert_eq!(body(&stub).as_deref(), Some("{\"review\":true,\"repo\":\"o/r\"}"));
-    let _ = call(&c, "review", None);
-    assert_eq!(body(&stub).as_deref(), Some("{\"review\":true}"));
-    let _ = call(&c, "qa", Some("{\"repo\":\"o/r\"}"));
-    assert_eq!(body(&stub).as_deref(), Some("{\"repo\":\"o/r\",\"qa\":true}"));
-    // A plain start does not carry either flag.
+    assert_eq!(body(&stub).as_deref(), Some("{\"repo\":\"o/r\",\"branch\":\"b\",\"qa\":true}"));
+    let _ = call(&c, "qa", Some("{\"qa\":false,\"repo\":\"o/r\"}"));
+    assert_eq!(body(&stub).as_deref(), Some("{\"qa\":true,\"repo\":\"o/r\"}"));
+    let _ = call(&c, "qa", None);
+    assert_eq!(body(&stub).as_deref(), Some("{\"qa\":true}"));
+    // A plain start does not carry the flag.
     let _ = call(&c, "start_session", Some("{\"repo\":\"o/r\"}"));
     assert_eq!(body(&stub).as_deref(), Some("{\"repo\":\"o/r\"}"));
 }
@@ -933,7 +930,7 @@ fn the_callers_arguments_are_left_as_they_were() {
     let args = parse("{\"sessionId\":\"abc\",\"text\":\"Hi\"}");
     let before = args.serialize(false);
     let _ = c.call("message", &args, 0);
-    let _ = c.call("review", &args, 0);
+    let _ = c.call("qa", &args, 0);
     let _ = c.call("sessions", &args, 0);
     assert_eq!(args.serialize(false), before);
 }
@@ -1123,38 +1120,26 @@ fn error_answers_keep_the_servers_code() {
     stub_json(
         &stub,
         409,
-        "{\"error\":\"o/r PR #7 has used 3 of its 3 code review rounds.\",\"code\":\"review_round_limit\",\"reviewRounds\":{\"used\":3}}",
+        "{\"error\":\"o/r PR #7 is already being reviewed.\",\"code\":\"review_round_in_progress\",\"reviewRounds\":{\"used\":3}}",
     );
     let e = call(&c, "action", Some("{\"repo\":\"o/r\",\"action\":\"review\",\"prNumber\":7}")).unwrap_err();
     assert_eq!(e.status, 409);
-    assert_eq!(e.code.as_deref(), Some("review_round_limit"));
-    assert_eq!(msg(&e), Some("o/r PR #7 has used 3 of its 3 code review rounds."));
-    assert!(e.is_review_round_limit());
+    assert_eq!(e.code.as_deref(), Some("review_round_in_progress"));
+    assert_eq!(msg(&e), Some("o/r PR #7 is already being reviewed."));
     assert!(e.is_refusal());
     // A copy keeps the code; a fresh error has none.
     let copy = e.clone();
-    assert_eq!(copy.code.as_deref(), Some("review_round_limit"));
-    assert!(copy.is_review_round_limit());
+    assert_eq!(copy.code.as_deref(), Some("review_round_in_progress"));
     assert!(ApiError::new(ApiErrorKind::Http, 409, Some("again"), -1.0).code.is_none());
-    // Another refusal of a review, an empty or non-string code, and a code outside JSON are not the round limit.
-    stub_json(&stub, 409, "{\"error\":\"Round 2 is already being reviewed\",\"code\":\"review_round_in_progress\"}");
-    let e = c.call("projects", &Json::Null, 0).unwrap_err();
-    assert_eq!(e.code.as_deref(), Some("review_round_in_progress"));
-    assert!(!e.is_review_round_limit());
+    // An empty or non-string code, and a code outside JSON, are none.
     stub_json(&stub, 409, "{\"error\":\"Conflict\",\"code\":\"\"}");
     assert!(c.call("projects", &Json::Null, 0).unwrap_err().code.is_none());
     stub_json(&stub, 409, "{\"error\":\"Conflict\",\"code\":7}");
     assert!(c.call("projects", &Json::Null, 0).unwrap_err().code.is_none());
-    stub_json(&stub, 409, "{\"code\":\"review_round_limit\"}");
+    stub_json(&stub, 409, "{\"code\":\"review_round_in_progress\"}");
     set_type(&stub, Some("text/plain"));
     let e = c.call("projects", &Json::Null, 0).unwrap_err();
     assert!(e.code.is_none());
-    assert!(!e.is_review_round_limit());
-    // The code alone is not enough: only a 409 is the limit.
-    stub_json(&stub, 400, "{\"error\":\"Bad\",\"code\":\"review_round_limit\"}");
-    let e = c.call("projects", &Json::Null, 0).unwrap_err();
-    assert_eq!(e.code.as_deref(), Some("review_round_limit"));
-    assert!(!e.is_review_round_limit());
 }
 
 #[test]
@@ -1941,13 +1926,6 @@ fn calls_take_their_route_and_arguments_from_the_table() {
     let s = sent(&stub);
     assert_eq!(s.get("repo").str(), Some("o/r"));
     assert!(s.get("prNumber").is_null());
-    // Code review is a session start with the `review` flag set here.
-    assert!(c.call("review", &parse("{\"repo\":\"o/r\",\"prNumber\":12,\"branch\":\"docs\"}"), 0).is_ok());
-    assert_eq!(url(&stub), "https://example.com/api/v1/sessions");
-    let s = sent(&stub);
-    assert!(s.get("review").bool_is(true));
-    assert_eq!(s.get("branch").str(), Some("docs"));
-    assert_eq!(s.get("prNumber").num_or(0.0), 12.0);
     // An errand names itself; a call without arguments still sends a JSON object.
     assert!(c.call("action", &parse("{\"repo\":\"o/r\",\"action\":\"solve-conflicts\",\"prNumber\":12}"), 0).is_ok());
     assert_eq!(url(&stub), "https://example.com/api/v1/actions");
@@ -1962,7 +1940,7 @@ fn calls_take_their_route_and_arguments_from_the_table() {
     assert!(c.call("session", &parse("{\"sessionId\":\"../token\"}"), 0).is_ok());
     assert_eq!(url(&stub), "https://example.com/api/v1/sessions/..%2Ftoken");
     // A project's settings: its id goes in the path, the rest of the row in the body; a new one has no id.
-    assert!(c.call("update_project", &parse("{\"id\":7,\"label\":\"OkaCore\",\"workerBudgetUsd\":null}"), 0).is_ok());
+    assert!(c.call("update_project", &parse("{\"id\":7,\"label\":\"OkaCore\",\"actionProviderId\":null}"), 0).is_ok());
     assert_eq!(url(&stub), "https://example.com/api/v1/settings/projects/7");
     assert_eq!(method(&stub), "PUT");
     let s = sent(&stub);
@@ -2028,7 +2006,7 @@ fn calls_take_their_route_and_arguments_from_the_table() {
     let names = [
         "projects", "sessions", "session", "runtimes", "branches", "actions", "action", "pulls", "pull", "pull_description",
         "pull_files", "pull_comments", "pull_reviews", "pull_review_comments", "merge_pull", "serve_pull", "start_session",
-        "review", "message", "rename", "delete", "drop_message", "cancel", "close", "reopen", "upload", "transcribe",
+        "message", "rename", "delete", "drop_message", "cancel", "close", "reopen", "upload", "transcribe",
         "settings_projects", "create_project", "update_project", "delete_project", "order_projects", "settings_providers",
         "create_provider", "update_provider", "delete_provider", "test_provider", "provider_status", "provider_login",
         "provider_login_start", "provider_login_finish", "settings_ssh_servers", "create_ssh_server", "update_ssh_server",

@@ -789,8 +789,7 @@ unsafe extern "system" fn input_proc(dialog: HWND, msg: u32, wp: WPARAM, lp: LPA
             let picker = PromptPicker::dialog_new(dialog, reach, Some(&repo), "feedback");
             picker.visible(true);
             *s.prompts.borrow_mut() = Some(picker);
-            let library = s.action.id == "custom-feedback"
-                && crate::store::supports("prompts")
+            let library = crate::store::supports("prompts")
                 && crate::store::with_store(|st| {
                     saved_prompt_scope_allowed(Some(st.device.permission.as_str()).filter(|p| !p.is_empty()), &st.device.repos, Some(&repo))
                 });

@@ -32,7 +32,7 @@ const MINE_NOW: &str = "{\"id\":5,\"source\":\"briareus\",\"by\":{\"userId\":7,\
 fn read() -> String {
     format!(
         "{{\"codeReviews\":[{{\"id\":20,\"status\":\"completed\",\"findings\":[]}}],\"reviewOutcome\":{{\"outcome\":\"passed\",\
-         \"approvals\":{}}},\"reviewRounds\":{{\"used\":1,\"limit\":3}}}}",
+         \"approvals\":{}}},\"reviewRounds\":{{\"used\":1}}}}",
         approvals("pending", "1", &format!("{MINE_OLD},{THEIRS},{GITHUB}"))
     )
 }

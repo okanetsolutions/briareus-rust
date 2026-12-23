@@ -58,7 +58,7 @@ pub struct ApiError {
     pub has_server_message: bool,
     /// Seconds; < 0 without a Retry-After header.
     pub retry_after: f64,
-    /// The refusal's machine-readable `code` when the server gave one (`review_round_limit`).
+    /// The refusal's machine-readable `code` when the server gave one (`review_round_in_progress`).
     pub code: Option<String>,
 }
 
@@ -113,11 +113,6 @@ impl ApiError {
     /// A 4xx is a definite refusal; anything else may have gone through.
     pub fn is_refusal(&self) -> bool {
         self.kind == ApiErrorKind::Http && (400..500).contains(&self.status)
-    }
-    /// A code review refused because the pull request has used the project's `reviewRoundLimit` rounds: nothing
-    /// started, and only a person's explicit word sends it again with `continueReview`.
-    pub fn is_review_round_limit(&self) -> bool {
-        self.kind == ApiErrorKind::Http && self.status == 409 && self.code.as_deref() == Some("review_round_limit")
     }
 }
 
@@ -984,7 +979,6 @@ pub static ROUTES: &[ApiRoute] = &[
     // Sessions. The list has no project parameter: a `repo` argument cuts the answer down here instead.
     r_filter("sessions", "GET", "sessions", "repo", "sessions"),
     r("start_session", "POST", "sessions"),
-    r_set("review", "POST", "sessions", "review"),
     r_set("qa", "POST", "sessions", "qa"),
     r("session", "GET", "sessions/{sessionId}"),
     r("session_events", "GET", "sessions/{sessionId}/events"),

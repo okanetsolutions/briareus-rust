@@ -10,7 +10,7 @@ use crate::theme::{Color, DT_SINGLELINE, DT_WORDBREAK, FontId, px, theme};
 use briareus_core::review_outcome::{
     ReviewOutcome, ReviewOutcomeKind, ReviewReason, ReviewTone, review_outcome_ready_note, review_outcome_stale_note,
     review_outcome_status_note, review_outcome_title, review_outcome_tone, review_reason_is_note, review_reason_tone,
-    review_reasons_listed, review_rounds_line, review_rounds_tone, review_security_line, review_security_shown,
+    review_reasons_listed, review_rounds_line, review_security_line, review_security_shown,
     review_security_tone,
 };
 use windows::Win32::Foundation::RECT;
@@ -106,7 +106,7 @@ fn heading(doc: &mut Doc, x: i32, w: i32, o: &ReviewOutcome) {
             top = bottom + px(4);
         }
         let r = RECT { left: lx, top, right: lx + lw, bottom: top + font_height(FontId::Caption) };
-        doc.text_at(&r, &line, FontId::Caption, review_tone_color(review_rounds_tone(&o.rounds)), DT_SINGLELINE);
+        doc.text_at(&r, &line, FontId::Caption, review_tone_color(ReviewTone::Muted), DT_SINGLELINE);
         bottom = bottom.max(r.bottom);
     }
     doc.y = bottom;

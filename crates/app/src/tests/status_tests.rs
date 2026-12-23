@@ -1129,7 +1129,7 @@ fn cards_open_their_conversation_and_teardown_cancels_reads() {
 fn pull_requests_waiting_on_a_person_are_listed_and_open_on_code_reviews() {
     {
         let e = setup(stub(|s| {
-            s.attention = Some(r#"{"items":[{"id":"q","kind":"question","repo":"one/repo","sessionId":"wait","title":"Asked"},{"id":"a","kind":"review-approval","repo":"one/repo","prNumber":12,"title":"Fix the guard","summary":"High risk: 1 of 2 approvals"},{"id":"l","kind":"review-limit","repo":"gone/repo","prNumber":4,"title":"Old"}]}"#.into());
+            s.attention = Some(r#"{"items":[{"id":"q","kind":"question","repo":"one/repo","sessionId":"wait","title":"Asked"},{"id":"a","kind":"review-approval","repo":"one/repo","prNumber":12,"title":"Fix the guard","summary":"High risk: 1 of 2 approvals"},{"id":"l","kind":"review-status","repo":"gone/repo","prNumber":4,"title":"Old"}]}"#.into());
             s.sessions = Some(r#"[{"id":"work","repo":"one/repo","status":"running"}]"#.into());
         }), "manage", 5);
         e.f.pump(3);
@@ -1145,7 +1145,7 @@ fn pull_requests_waiting_on_a_person_are_listed_and_open_on_code_reviews() {
         assert!(find_text(&doc, "one/repo #12 \u{b7} Fix the guard").is_some());
         assert!(find_text(&doc, pull_attention_kind_title(PullAttentionKind::Approval)).is_some());
         assert!(find_text(&doc, "High risk: 1 of 2 approvals").is_some());
-        assert!(find_text(&doc, pull_attention_kind_title(PullAttentionKind::Limit)).is_some());
+        assert!(find_text(&doc, pull_attention_kind_title(PullAttentionKind::Status)).is_some());
         assert_eq!(find_text(&doc, "Asked"), None);
         // A pull request of a listed project opens on its Code reviews tab; one of a project no longer listed, without
         // a link, opens nothing.

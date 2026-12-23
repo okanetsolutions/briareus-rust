@@ -115,25 +115,18 @@ pub const F_SETUP: usize = 6;
 pub const F_PHP: usize = 7;
 pub const F_DB_NAME: usize = 8;
 pub const F_DB_EXT: usize = 9;
-// The round limit follows the PR author, so Return goes from one to the other.
 pub const F_REVIEW_AUTHOR: usize = 10;
-pub const F_ROUND_LIMIT: usize = 11;
-pub const F_PUBLISH: usize = 12;
-pub const F_AUTO_LOOP: usize = 13;
-pub const F_TEST_SHEET: usize = 14;
-pub const F_TEST_RUN: usize = 15;
-pub const F_QA_NOTES: usize = 16;
-pub const F_SHEET_STEPS: usize = 17;
-pub const F_FEEDBACK_STEPS: usize = 18;
-pub const F_SECURITY_REVIEW: usize = 19;
-pub const F_ENFORCE_OUTCOME: usize = 20;
-pub const F_BENCHMARK: usize = 21;
-pub const F_BUDGET: usize = 22;
-pub const F_IS_SELF: usize = 23;
-pub const F_ENV: usize = 24;
-pub const F_RUN: usize = 25;
-pub const F_PROFILES: usize = 26;
-pub const F_COUNT: usize = 27;
+pub const F_TEST_RUN: usize = 11;
+pub const F_QA_NOTES: usize = 12;
+pub const F_SHEET_STEPS: usize = 13;
+pub const F_SECURITY_REVIEW: usize = 14;
+pub const F_ENFORCE_OUTCOME: usize = 15;
+pub const F_BENCHMARK: usize = 16;
+pub const F_IS_SELF: usize = 17;
+pub const F_ENV: usize = 18;
+pub const F_RUN: usize = 19;
+pub const F_PROFILES: usize = 20;
+pub const F_COUNT: usize = 21;
 
 /// The provider, model and effort pickers: the code review's, each errand step's, and the orchestrator's workers'.
 /// A flat row edits three keys of the project; a step edits its entry in `stepRuntimes`.

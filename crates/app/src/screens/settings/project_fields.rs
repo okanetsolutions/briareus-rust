@@ -9,7 +9,7 @@ use crate::store::{self, Request};
 use briareus_core::board::{project_board_setting_from_url, project_board_setting_url};
 use briareus_core::json::Json;
 use briareus_core::models::{RuntimeCatalog, RuntimeChoice};
-use briareus_core::strutil::{format_g, trim};
+use briareus_core::strutil::trim;
 use windows::Win32::Foundation::POINT;
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyMenu, HMENU, MF_SEPARATOR, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_TOPALIGN, TrackPopupMenu,
@@ -48,12 +48,11 @@ pub fn is_multiline(f: usize) -> bool {
     matches!(FIELDS[f].kind, FieldKind::List | FieldKind::Area)
 }
 
-/// A field's value in the row, as the edit shows it: a list one item per line, a number as typed, empty for null.
+/// A field's value in the row, as the edit shows it: a list one item per line, empty for null.
 pub fn field_text(row: &Json, f: usize) -> String {
     let v = row.get(FIELDS[f].key);
     match FIELDS[f].kind {
         FieldKind::List => v.items().iter().filter_map(Json::str).collect::<Vec<_>>().join("\n"),
-        FieldKind::Number => v.num().filter(|n| n.is_finite()).map(|n| format_g(n, 10)).unwrap_or_default(),
         FieldKind::Board => project_board_setting_url(v).unwrap_or_default(),
         _ => v.str().unwrap_or("").to_string(),
     }
@@ -141,8 +140,8 @@ impl FormScreen {
                 body.set_bool(key, self.bools[f]);
                 continue;
             }
-            if d.kind == FieldKind::Choice || f == F_ROUND_LIMIT {
-                if let Some(bad) = self.review_value(f, &mut body) {
+            if d.kind == FieldKind::Choice {
+                if let Some(bad) = self.choice_value(f, &mut body) {
                     return Err((bad, T_REVIEW));
                 }
                 continue;
@@ -163,22 +162,6 @@ impl FormScreen {
                     }
                     body.set(key, list);
                 }
-                FieldKind::Number => {
-                    let t = trim(&text);
-                    if t.is_empty() {
-                        body.set(key, Json::Null);
-                    } else {
-                        match t.parse::<f64>() {
-                            Ok(n) if n.is_finite() && n >= 0.0 => body.set_num(key, n),
-                            _ => {
-                                return Err((
-                                    format!("{} must be a number of dollars, such as 25 or 12.5, or empty for no cap.", d.label),
-                                    field_tab(f),
-                                ));
-                            }
-                        }
-                    }
-                }
                 FieldKind::Board => {
                     let t = trim(&text);
                     let board = if t.is_empty() { Some(Json::Null) } else { project_board_setting_from_url(t) };
@@ -193,7 +176,8 @@ impl FormScreen {
                     };
                     body.set(key, board);
                 }
-                FieldKind::Bool | FieldKind::Choice => {}
+                // The flags and choices are in already, and no field of a project is a number.
+                FieldKind::Bool | FieldKind::Choice | FieldKind::Number => {}
             }
         }
         let repo = trim(body.get("repo").str().unwrap_or(""));

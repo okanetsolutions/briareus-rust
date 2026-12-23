@@ -1,7 +1,6 @@
 //! Port of app/screen_pulls_pull_writes.c: the pull request's writes: an errand's start, the merge, an edit of its
 //! title, description, labels or assignees, and an update of its branch from its base. None is retried.
 
-use super::actions::another_round;
 use super::internal::*;
 use super::pull_loading::{current_client, pull_load, save_pull, same_client, send, sessions_read};
 use crate::app;
@@ -42,23 +41,11 @@ fn start_done(s: &mut PullScreen, cx: &Cx, req: Request, client: Option<Arc<ApiC
         }
     }
     cx.relayout();
-    let again = current_client();
-    let done = cx.deliver(move |s: &mut PullScreen, cx, req: Request| {
-        s.req_start = None;
-        start_done(s, cx, req, again);
-    });
-    if let Some(handle) = another_round(cx, &mut s.dialog_open, &req, TAG_START, done) {
-        s.req_start = Some(handle);
-        s.busy = true;
-        s.start_device = Some(device_id());
-        cx.relayout();
-    }
 }
 
-/// Starts an errand on the pull request's branch, with its input and runtime (C `screen_pulls_start_action`).
+/// Starts an errand on the pull request, once it was read, with its input and runtime (C `screen_pulls_start_action`).
 pub(crate) fn start_action(s: &mut PullScreen, cx: &Cx, action: &BoardAction, input: Option<&str>, runtime: Option<&RuntimeChoice>) {
-    let Some(branch) = s.pr.get("headRef").str().map(str::to_string) else { return };
-    if s.busy || s.uncertain || !store::can_manage() {
+    if s.pr.get("headRef").str().is_none() || s.busy || s.uncertain || !store::can_manage() {
         return;
     }
     if action.binary.as_deref().is_some_and(|b| !b.is_empty()) && runtime.is_none() {
@@ -67,7 +54,7 @@ pub(crate) fn start_action(s: &mut PullScreen, cx: &Cx, action: &BoardAction, in
     s.start_device = Some(device_id());
     s.busy = true;
     let op = board_action_operation(action);
-    let mut args = board_action_arguments(action, &s.project.repo, s.number, Some(&branch), input);
+    let mut args = board_action_arguments(action, &s.project.repo, s.number, input);
     if let Some(runtime) = runtime.filter(|r| r.provider_id != 0) {
         args.merge(&runtime.arguments());
     }

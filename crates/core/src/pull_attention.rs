@@ -1,14 +1,13 @@
 //! Port of core/pull_attention.c: pull requests waiting on a person, as `GET /attention` lists them beside session
-//! questions: a passed review whose risk asks for approvals not yet given (`review-approval`), a review refused at the
-//! project's round limit (`review-limit`), and a review outcome or approval requirement GitHub would not take as a
-//! commit status (`review-status`). The Status page lists them under Need you. No UI here.
+//! questions: a passed review whose risk asks for approvals not yet given (`review-approval`), and a review outcome or
+//! approval requirement GitHub would not take as a commit status (`review-status`). The Status page lists them under
+//! Need you. No UI here.
 
 use crate::json::Json;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PullAttentionKind {
     Approval,
-    Limit,
     Status,
 }
 
@@ -28,7 +27,6 @@ pub struct PullAttention {
 fn kind_of(text: Option<&str>) -> Option<PullAttentionKind> {
     match text? {
         "review-approval" => Some(PullAttentionKind::Approval),
-        "review-limit" => Some(PullAttentionKind::Limit),
         "review-status" => Some(PullAttentionKind::Status),
         _ => None,
     }
@@ -64,11 +62,10 @@ pub fn pull_attention_parse(answer: &Json) -> Option<Vec<PullAttention>> {
     Some(items.items().iter().filter_map(item_parse).collect())
 }
 
-/// "Waiting on approval", "Review rounds used up", "Commit status not published".
+/// "Waiting on approval", "Commit status not published".
 pub fn pull_attention_kind_title(kind: PullAttentionKind) -> &'static str {
     match kind {
         PullAttentionKind::Approval => "Waiting on approval",
-        PullAttentionKind::Limit => "Review rounds used up",
         PullAttentionKind::Status => "Commit status not published",
     }
 }
