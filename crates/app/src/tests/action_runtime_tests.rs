@@ -2,7 +2,7 @@
 //! fixture's transport.
 //!
 //! The C suite also drives the pull request screens and the runtime dialog with this selection (both submit paths,
-//! the round-limit prompt, owner replacement, stale action completions, the popup's model list). Those cases belong to
+//! owner replacement, stale action completions, the popup's model list). Those cases belong to
 //! the ports of screens::pulls and dialog_action_runtime and are listed there; here are the selection's own cases.
 
 use crate::action_runtime::ActionRuntime;

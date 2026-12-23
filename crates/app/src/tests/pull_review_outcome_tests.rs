@@ -17,7 +17,7 @@ fn outcome_read() -> String {
         "{{{REVIEWS},\"reviewOutcome\":{{\"outcome\":\"changes_required\",\"enforced\":true,\"status\":{{\"published\":false}},\
          \"reasons\":[{{\"code\":\"fix_required\",\"effect\":\"changes_required\",\"message\":\"Fix the guard first\"}}],\
          \"approvals\":{{\"enabled\":true,\"result\":\"pending\",\"tier\":\"high\",\"required\":2,\"valid\":1,\"explanation\":\"Needs two people.\"}}}},\
-         \"reviewRounds\":{{\"limit\":3,\"used\":2}}}}"
+         \"reviewRounds\":{{\"used\":2}}}}"
     )
 }
 
@@ -89,7 +89,7 @@ fn the_outcome_heads_the_tab_and_follows_each_answer() {
     let mut d = Doc::new();
     draw(&s, &mut d);
     assert!(contains(&d, "Review outcome: Changes required"));
-    assert!(contains(&d, "2 of 3 rounds"));
+    assert!(contains(&d, "2 rounds"));
     assert!(contains(&d, "Fix the guard first"));
     assert!(contains(&d, "1 of 2 approvals"));
     assert!(contains(&d, "Needs two people."));
@@ -103,7 +103,7 @@ fn the_outcome_heads_the_tab_and_follows_each_answer() {
     act(&s, ACT_REVIEW_BACK, 0);
     draw(&s, &mut d);
     assert!(contains(&d, "Review outcome: Changes required"));
-    assert!(contains(&d, "2 of 3 rounds"));
+    assert!(contains(&d, "2 rounds"));
     // A verdict save answers a fresh outcome, which replaces the old one and keeps the rounds.
     f.state().read_response = Some(outcome_read());
     load(&s, true);
@@ -123,7 +123,7 @@ fn the_outcome_heads_the_tab_and_follows_each_answer() {
     act(&s, ACT_REVIEW_BACK, 0);
     draw(&s, &mut d);
     assert!(contains(&d, "Review outcome: Passed"));
-    assert!(contains(&d, "2 of 3 rounds"));
+    assert!(contains(&d, "2 rounds"));
     assert!(!contains(&d, "Fix the guard first"));
     // A verdict save without an outcome leaves none standing until the next read.
     act(&s, ACT_REVIEW_ROW, 20);

@@ -6,7 +6,7 @@ use crate::screens::settings::internal::*;
 use crate::screens::settings::project::{FormScreen, project_settings_screen_new};
 use crate::screens::settings::project_fields::field_text;
 use crate::screens::settings::project_ops::{ACT_BACK_UP_DATABASE, ACT_UPDATE_CHECKOUT};
-use crate::screens::settings::{g_tab, set_g_tab};
+use crate::screens::settings::set_g_tab;
 use crate::screens::{Cx, Screen, ScreenRef};
 use crate::testing::{self, ScreenFixture, modal_answer};
 use briareus_core::json::Json;
@@ -61,7 +61,7 @@ impl Form {
         testing::action(&self.s, action, arg);
     }
     fn toggle(&self) {
-        self.action(ACT_TOGGLE, F_AUTO_LOOP as isize);
+        self.action(ACT_TOGGLE, F_TEST_RUN as isize);
     }
     fn save(&self) {
         self.with(|s, cx| s.form_save(cx));
@@ -84,7 +84,7 @@ impl Form {
         doc.items.iter().any(|it| it.action == action && it.arg == arg)
     }
     fn offered_control(&self) -> bool {
-        self.drawn(ACT_TOGGLE, F_AUTO_LOOP as isize)
+        self.drawn(ACT_TOGGLE, F_TEST_RUN as isize)
     }
     fn tab_changed(&self, t: usize) -> bool {
         self.get(|s| s.tab_changed(t))
@@ -123,10 +123,10 @@ fn project_settings_round_trip_current_action_defaults_and_pr_author() {
 fn project_review_flag_edit_save_refill_and_reopen() {
     for on in [false, true] {
         let mut row = parse(r#"{"id":4,"repo":"o/r","enabled":true,"isSelf":true,"unknown":17}"#);
-        row.set_bool("autonomousReviewLoop", on);
+        row.set_bool("qaTestRun", on);
         let f = setup(&row, false);
         assert!(f.offered_control());
-        assert_eq!(f.get(|s| s.bools[F_AUTO_LOOP]), on);
+        assert_eq!(f.get(|s| s.bools[F_TEST_RUN]), on);
         assert!(!f.tab_changed(T_REVIEW));
         f.toggle();
         assert!(f.get(|s| s.dirty));
@@ -136,7 +136,7 @@ fn project_review_flag_edit_save_refill_and_reopen() {
         f.with(|s, cx| s.form_fill(Some(cx)));
         assert!(!f.get(|s| s.dirty));
         f.toggle();
-        row.set_bool("autonomousReviewLoop", !on);
+        row.set_bool("qaTestRun", !on);
         let mut reply = Json::object();
         reply.set("project", row.clone());
         f.f.state().write_response = Some(reply.serialize(false));
@@ -145,16 +145,16 @@ fn project_review_flag_edit_save_refill_and_reopen() {
         assert_eq!(f.f.state().method.as_deref(), Some("PUT"));
         assert_eq!(f.f.state().url.as_deref(), Some("https://example.com/api/v1/settings/projects/4"));
         let body = f.sent();
-        assert!(body.get("autonomousReviewLoop").bool_is(!on));
+        assert!(body.get("qaTestRun").bool_is(!on));
         assert!(body.get("enabled").bool_is(true));
         assert!(body.get("isSelf").bool_is(true));
         assert_eq!(body.get("unknown").int_or(0), 17);
         assert!(!f.get(|s| s.dirty));
         assert!(!f.tab_changed(T_REVIEW));
-        assert_eq!(f.get(|s| s.bools[F_AUTO_LOOP]), !on);
+        assert_eq!(f.get(|s| s.bools[F_TEST_RUN]), !on);
         let saved = f.get(|s| s.row.clone());
         let reopened = project_settings_screen_new(Some(&saved), None);
-        assert!(form_of(&reopened)(&|s| s.bools[F_AUTO_LOOP] == !on));
+        assert!(form_of(&reopened)(&|s| s.bools[F_TEST_RUN] == !on));
         reopened.destroy();
     }
 }
@@ -186,11 +186,14 @@ fn project_create_and_clone_send_only_offered_settings_never_removed_ones() {
         let body = f.sent();
         assert_eq!(body.get("repo").str(), Some("o/new"));
         assert_eq!(body.get("dbPoolDatabase").str(), Some(if mode == 1 { "app" } else { "" }));
-        assert_eq!(body.get("autonomousReviewLoop").is_null(), mode == 1);
+        assert_eq!(body.get("qaTestRun").is_null(), mode == 1);
         // Settings the server removed are never sent, whatever the defaults say.
-        assert!(body.get("babysitPrs").is_null());
-        assert!(body.get("dbPoolEnabled").is_null());
-        assert!(body.get("dbRestoreSql").is_null());
+        for key in [
+            "babysitPrs", "dbPoolEnabled", "dbRestoreSql", "autonomousReviewLoop", "reviewRoundLimit", "reviewPublishInstructions",
+            "reviewTestSheet", "reviewTestRun", "feedbackInstructions", "workerBudgetUsd",
+        ] {
+            assert!(!body.has_key(key), "{key}");
+        }
         assert_eq!(f.get(|s| s.id), 8);
         assert!(!f.get(|s| s.dirty));
     }
@@ -218,53 +221,52 @@ fn leave_with_answer(f: &Form, answer: i32) -> bool {
 
 #[test]
 fn project_save_failure_keeps_edits_and_discard_preserves_saved_value() {
-    let row = parse(r#"{"id":4,"repo":"o/r","autonomousReviewLoop":false}"#);
+    let row = parse(r#"{"id":4,"repo":"o/r","qaTestRun":false}"#);
     let f = setup(&row, false);
     f.toggle();
     f.f.state().write_status = 503;
     f.save();
     f.f.pump(1);
-    assert!(f.get(|s| s.dirty && s.bools[F_AUTO_LOOP] && s.error.is_some()));
+    assert!(f.get(|s| s.dirty && s.bools[F_TEST_RUN] && s.error.is_some()));
     assert!(!leave_with_answer(&f, IDCANCEL.0));
     assert!(f.get(|s| s.dirty));
     assert!(leave_with_answer(&f, IDOK.0));
     assert!(!f.get(|s| s.dirty));
     let saved = f.get(|s| s.row.clone());
     let reopened = project_settings_screen_new(Some(&saved), None);
-    assert!(form_of(&reopened)(&|s| !s.bools[F_AUTO_LOOP]));
+    assert!(form_of(&reopened)(&|s| !s.bools[F_TEST_RUN]));
     reopened.destroy();
 }
 
 #[test]
 fn project_save_completion_is_cancelled_on_navigation() {
-    let row = parse(r#"{"id":4,"repo":"o/r","autonomousReviewLoop":false}"#);
+    let row = parse(r#"{"id":4,"repo":"o/r","qaTestRun":false}"#);
     let f = setup(&row, false);
     f.toggle();
     f.f.state().block_write = true;
-    f.f.state().write_response = Some(r#"{"project":{"id":4,"repo":"o/r","autonomousReviewLoop":true}}"#.into());
+    f.f.state().write_response = Some(r#"{"project":{"id":4,"repo":"o/r","qaTestRun":true}}"#.into());
     f.save();
     assert!(f.f.entered().wait(10000));
     f.s.destroy();
     let next = project_settings_screen_new(None, None);
     f.f.resume().set();
     f.f.pump(1);
-    assert!(form_of(&next)(&|s| !s.bools[F_AUTO_LOOP] && !s.dirty && s.id == 0));
+    assert!(form_of(&next)(&|s| !s.bools[F_TEST_RUN] && !s.dirty && s.id == 0));
     next.destroy();
 }
 
 #[test]
 fn project_review_rules_edit_choose_toggle_and_save() {
     let row = parse(
-        r#"{"id":4,"repo":"o/r","prAuthor":"octocat","reviewRoundLimit":3,"securityReview":"advisory","enforceReviewOutcome":false,"reviewBenchmark":true}"#,
+        r#"{"id":4,"repo":"o/r","prAuthor":"octocat","securityReview":"advisory","enforceReviewOutcome":false,"reviewBenchmark":true}"#,
     );
     let f = setup(&row, false);
     let base = F_SECURITY_REVIEW as isize * CHOICE_STRIDE;
     assert!(f.drawn(ACT_CHOOSE, base));
     assert!(f.drawn(ACT_TOGGLE, F_ENFORCE_OUTCOME as isize));
     assert!(f.drawn(ACT_TOGGLE, F_BENCHMARK as isize));
-    assert!(f.get(|s| s.laid[F_ROUND_LIMIT]));
+    assert!(f.get(|s| s.laid[F_REVIEW_AUTHOR]));
     assert_eq!(f.get(|s| s.choices[F_SECURITY_REVIEW].clone()), "advisory");
-    assert_eq!(f.edit(F_ROUND_LIMIT), "3");
     assert!(f.get(|s| s.bools[F_BENCHMARK]));
     assert!(!f.tab_changed(T_REVIEW));
     // Required, then back to Advisory, leaves nothing changed; an index past the choices changes nothing.
@@ -278,9 +280,8 @@ fn project_review_rules_edit_choose_toggle_and_save() {
     assert_eq!(f.get(|s| s.choices[F_SECURITY_REVIEW].clone()), "advisory");
     f.action(ACT_CHOOSE, base);
     f.action(ACT_TOGGLE, F_ENFORCE_OUTCOME as isize);
-    f.set_edit(F_ROUND_LIMIT, "");
     f.f.state().write_response =
-        Some(r#"{"project":{"id":4,"repo":"o/r","reviewRoundLimit":null,"securityReview":"off","enforceReviewOutcome":true}}"#.into());
+        Some(r#"{"project":{"id":4,"repo":"o/r","securityReview":"off","enforceReviewOutcome":true}}"#.into());
     f.save();
     f.f.pump(1);
     assert_eq!(f.f.state().method.as_deref(), Some("PUT"));
@@ -288,8 +289,6 @@ fn project_review_rules_edit_choose_toggle_and_save() {
     assert_eq!(body.get("securityReview").str(), Some("off"));
     assert!(body.get("enforceReviewOutcome").bool_is(true));
     assert!(body.get("reviewBenchmark").bool_is(true));
-    assert!(body.has_key("reviewRoundLimit"));
-    assert!(body.get("reviewRoundLimit").is_null());
     assert_eq!(body.get("prAuthor").str(), Some("octocat"));
     // The saved row refills the form.
     assert!(!f.get(|s| s.dirty));
@@ -298,25 +297,46 @@ fn project_review_rules_edit_choose_toggle_and_save() {
 }
 
 #[test]
-fn project_review_round_limit_takes_0_to_20_or_empty() {
-    let row = parse(r#"{"id":4,"repo":"o/r","reviewRoundLimit":null}"#);
+fn project_test_steps_pick_their_own_runtime_whether_or_not_qa_runs_the_sheet() {
+    let row = parse(
+        r#"{"id":4,"repo":"o/r","actionProviderId":1,"qaTestRun":false,"stepRuntimes":{"testSheet":{"providerId":2,"model":"opus","effort":"high"},"other":{"providerId":9}}}"#,
+    );
     let f = setup(&row, false);
-    assert_eq!(f.edit(F_ROUND_LIMIT), "");
-    for (typed, sent) in [("0", 0), ("1", 1), (" 20 ", 20)] {
-        f.set_edit(F_ROUND_LIMIT, typed);
-        let body = f.body().expect("accepted");
-        assert_eq!(body.get("reviewRoundLimit").int_or(-1), sent, "{typed:?}");
+    // Both steps' pickers show with the QA switch off: an errand runs either step on its own.
+    for r in [R_REVIEW, R_TEST_SHEET, R_TEST_RUN] {
+        assert!(f.drawn(ACT_PICK, r as isize * 3), "{r}");
     }
-    for typed in ["21", "-1", "2.5", "three", "3x"] {
-        f.set_edit(F_ROUND_LIMIT, typed);
-        let (why, tab) = f.body().expect_err("refused");
-        assert!(!why.is_empty());
-        assert_eq!(tab, T_REVIEW, "{typed:?}");
-    }
-    // A refused save names the field and sends nothing.
-    f.save();
-    assert!(f.get(|s| s.error.is_some() && s.req_save.is_none()));
-    assert_eq!(g_tab(), T_REVIEW);
+    let doc = testing::draw(&f.s);
+    assert!(testing::find(&doc, "Test sheet provider").is_some());
+    assert!(testing::find(&doc, "Test run provider").is_some());
+    f.get(|s| {
+        assert_eq!(s.picks[R_TEST_SHEET].provider_id, 2);
+        assert_eq!(s.picks[R_TEST_SHEET].model.as_deref(), Some("opus"));
+        assert_eq!(s.picks[R_TEST_RUN].provider_id, 0);
+    });
+    assert!(!f.tab_changed(T_REVIEW));
+    f.with(|s, _| {
+        s.picks[R_TEST_SHEET] = RuntimePick::default();
+        s.picks[R_TEST_RUN] = RuntimePick { provider_id: 3, model: Some("sonnet".into()), effort: Some("medium".into()) };
+    });
+    assert!(f.tab_changed(T_REVIEW));
+    f.toggle();
+    let body = f.body().expect("the body is sent");
+    assert!(body.get("qaTestRun").bool_is(true));
+    let steps = body.get("stepRuntimes");
+    assert!(!steps.has_key("testSheet"));
+    assert_eq!(steps.get("testRun").get("providerId").int_or(0), 3);
+    assert_eq!(steps.get("testRun").get("model").str(), Some("sonnet"));
+    assert_eq!(steps.get("testRun").get("effort").str(), Some("medium"));
+    // A step this client does not know keeps its entry.
+    assert_eq!(steps.get("other").get("providerId").int_or(0), 9);
+    drop(f);
+    // A server without the steps gets neither the pickers nor the key.
+    let f = setup(&parse(r#"{"id":4,"repo":"o/r","actionProviderId":1}"#), false);
+    assert!(f.drawn(ACT_PICK, R_REVIEW as isize * 3));
+    assert!(!f.drawn(ACT_PICK, R_TEST_SHEET as isize * 3) && !f.drawn(ACT_PICK, R_TEST_RUN as isize * 3));
+    assert!(!f.offered_control());
+    assert!(!f.body().expect("sent").has_key("stepRuntimes"));
 }
 
 #[test]
@@ -343,17 +363,17 @@ fn project_security_review_left_out_when_empty_and_refused_when_unknown() {
 
 #[test]
 fn project_review_rules_neither_shown_nor_sent_when_the_server_lacks_them() {
-    let row = parse(r#"{"id":4,"repo":"o/r","prAuthor":"octocat","autonomousReviewLoop":false}"#);
+    let row = parse(r#"{"id":4,"repo":"o/r","prAuthor":"octocat","qaTestRun":false}"#);
     let f = setup(&row, false);
     assert!(!f.drawn(ACT_CHOOSE, F_SECURITY_REVIEW as isize * CHOICE_STRIDE));
     assert!(!f.drawn(ACT_TOGGLE, F_ENFORCE_OUTCOME as isize));
     assert!(!f.drawn(ACT_TOGGLE, F_BENCHMARK as isize));
-    assert!(f.get(|s| s.laid[F_REVIEW_AUTHOR] && !s.laid[F_ROUND_LIMIT]));
+    assert!(f.get(|s| s.laid[F_REVIEW_AUTHOR]));
     assert!(!f.with(|s, _| s.choose(F_SECURITY_REVIEW, 0)));
     f.action(ACT_TOGGLE, F_BENCHMARK as isize);
     assert!(!f.get(|s| s.dirty));
     let body = f.body().expect("sent");
-    for key in ["reviewRoundLimit", "securityReview", "enforceReviewOutcome", "reviewBenchmark"] {
+    for key in ["securityReview", "enforceReviewOutcome", "reviewBenchmark"] {
         assert!(!body.has_key(key), "{key}");
     }
 }

@@ -19,6 +19,7 @@ use crate::store::{self, with_store};
 use crate::testing::{ScreenFixture, modal_answer};
 use crate::voice::VoiceState;
 use briareus_core::api::{TransportRequest, TransportResponse};
+use briareus_core::board::{ActionInput, BoardAction};
 use briareus_core::json::Json;
 use briareus_core::models::{Project, Route};
 use briareus_core::saved_prompt::{saved_prompt_create, saved_prompt_find};
@@ -662,18 +663,21 @@ impl Screen for Source {
 /// What `dialog_action_input` answered (C `feedback_ok`, `feedback_result`): `None` until it returned.
 type Answered = std::rc::Rc<RefCell<Option<Option<String>>>>;
 
-/// C `feedback_run`: the custom-feedback errand's input dialog for o/r#9, asked by a source screen at the root of the
-/// fixture's pane, answered with `answer` once `during` ran inside its modal loop.
+/// C `feedback_run`: the input dialog of an errand that asks a question, for o/r#9, asked by a source screen at the
+/// root of the fixture's pane, answered with `answer` once `during` ran inside its modal loop.
 fn feedback_run(f: &mut ScreenFixture, answer: i32, during: impl FnOnce(&ScreenFixture) + 'static) -> Answered {
     let source = ScreenRef::new(Some("feedback-source"), Source);
     let pane = f.mount(&source);
     pane.set_root(Some(source.clone()));
     let parent = f.parent.expect("the fixture is mounted");
-    let feedback = briareus_core::board::board_actions_known()
-        .iter()
-        .find(|a| a.id == "custom-feedback")
-        .expect("the custom-feedback errand")
-        .clone();
+    let feedback = BoardAction {
+        id: "label-pull".into(),
+        label: "Label it".into(),
+        hint: "Tag it".into(),
+        has_input: true,
+        input: ActionInput { label: Some("Which label?".into()), placeholder: None, required: true },
+        ..BoardAction::default()
+    };
     let answered: Answered = Default::default();
     let result = answered.clone();
     let fixture: *const ScreenFixture = f;

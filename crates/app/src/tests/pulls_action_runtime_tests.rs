@@ -1,10 +1,10 @@
 //! Port of the pull request screens' cases of tests/app_action_runtime_tests.c: an errand's runtime submitted from the
 //! board and from one pull request, the runtime popup, the confirmed project default from both views, the buttons after
-//! the popup's owner is covered or replaced, and a code review refused at the round limit sent again on a yes.
+//! the popup's owner is covered or replaced, and a refused code review shown and not sent again.
 //! The selection's own cases are in action_runtime_tests.rs.
 
 use crate::action_runtime::ActionRuntime;
-use crate::dialogs::ids::{IDC_EFFORT, IDC_MODEL, IDC_START, IDCANCEL, IDOK};
+use crate::dialogs::ids::{IDC_EFFORT, IDC_MODEL, IDC_START, IDCANCEL};
 use crate::dialogs::{item, send, win};
 use crate::doc::Doc;
 use crate::pane::Pane;
@@ -632,63 +632,23 @@ fn the_review_pill_follows_its_review_from_the_click_to_the_end() {
     pane.set_root(None);
 }
 
-/// A screen whose action runs one completion (C `round_pump`), so the round question opens inside the driver.
-struct Pump;
-impl Screen for Pump {
-    fn layout(&mut self, _cx: &Cx, _doc: &mut Doc) {}
-    fn action(&mut self, _cx: &Cx, _action: i32, _arg: isize, _pt: POINT) {
-        pump_now(1);
-    }
-}
-
 #[test]
-fn review_refused_at_the_round_limit_is_sent_again_with_continue_review_only_on_a_yes_from_both_views() {
+fn a_refused_review_says_why_and_is_not_sent_again_from_both_views() {
     for detail in [false, true] {
-        for yes in [false, true] {
-            let mut t = setup(&format!("round{}{}", detail as i32, yes as i32));
-            {
-                let mut s = t.f.state();
-                s.write_status = 409;
-                s.write_response = Some("{\"error\":\"o/r PR #12 has used 3 of its 3 code review rounds.\",\"code\":\"review_round_limit\",\"reviewRounds\":{\"used\":3,\"limit\":3}}".into());
-            }
-            let (screen, pane) = entry_screen(&mut t, detail);
-            start(&screen, detail, &review(), Some(&sonnet()));
-            let driver = ScreenRef::new(None, Pump);
-            let transport = t.transport();
-            // The extra round is held in the transport, so its start is seen busy before it answers.
-            let granted: Box<dyn FnOnce()> = Box::new(move || {
-                let mut s = transport.state();
-                s.block_write = true;
-                s.write_status = 201;
-                s.write_response = Some("{\"session\":{\"id\":\"round-4\",\"status\":\"preparing\"}}".into());
-            });
-            modal_answer(&driver, 0, 0, if yes { IDOK } else { IDCANCEL }, Some(granted));
-            let (busy, uncertain, error, dialog_open) = view_state(&screen, detail);
-            assert!(!dialog_open);
-            assert!(error.as_deref().is_some_and(|e| e.contains("3 of its 3 code review rounds")), "{error:?}");
-            assert!(!uncertain);
-            // A no sends nothing; a yes sends the same start once more, runtime included, asking for the extra round.
-            assert_eq!(busy, yes);
-            if yes {
-                assert!(t.f.entered().wait(5000));
-                t.f.resume().set();
-                t.f.pump(1);
-                assert_eq!(t.f.writes(), 2);
-                assert_eq!(t.f.state().url.as_deref(), Some("https://example.com/api/v1/actions"));
-                let b = body(&t);
-                assert_eq!(b.count(), 7);
-                assert!(b.get("continueReview").bool_is(true));
-                assert_eq!(b.get("action").str(), Some("review"));
-                assert_eq!(b.get("prNumber").int_or(0), 12);
-                assert_eq!(b.get("provider").int_or(0), 2);
-                assert_eq!(b.get("model").str(), Some("sonnet"));
-                assert_eq!(b.get("effort").str(), Some("medium"));
-                let (busy, _, error, _) = view_state(&screen, detail);
-                assert!(!busy);
-                assert!(error.is_none());
-            }
-            assert_eq!(t.f.writes(), 1 + yes as usize);
-            pane.set_root(None);
+        let mut t = setup(&format!("refused{}", detail as i32));
+        {
+            let mut s = t.f.state();
+            s.write_status = 409;
+            s.write_response =
+                Some("{\"error\":\"Another session is reviewing this revision.\",\"code\":\"review_round_in_progress\",\"reviewRounds\":{\"used\":3}}".into());
         }
+        let (screen, pane) = entry_screen(&mut t, detail);
+        start(&screen, detail, &review(), Some(&sonnet()));
+        t.f.pump(1);
+        let (busy, uncertain, error, dialog_open) = view_state(&screen, detail);
+        assert!(!busy && !uncertain && !dialog_open);
+        assert!(error.as_deref().is_some_and(|e| e.contains("Another session is reviewing this revision.")), "{error:?}");
+        assert_eq!(t.f.writes(), 1);
+        pane.set_root(None);
     }
 }

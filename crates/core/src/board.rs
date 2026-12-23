@@ -639,15 +639,6 @@ static KNOWN_ACTIONS: LazyLock<Vec<BoardAction>> = LazyLock::new(|| {
         plain("solve-conflicts", "Solve conflicts", "Merge the base branch in, resolve the conflicts and push the result"),
         plain("fix-checks", "Fix failing checks", "Read this pull request\u{2019}s failing CI checks, fix what the branch broke and push the fixes"),
         plain("implement-feedback", "Implement feedback", "Read the review feedback on this pull request, fix what holds up, push the fixes and reply on each thread"),
-        BoardAction {
-            has_input: true,
-            input: ActionInput {
-                label: Some("Your feedback".into()),
-                placeholder: Some("What should change on this pull request?".into()),
-                required: true,
-            },
-            ..plain("custom-feedback", "Give feedback", "Say in your own words what to change on this pull request, and it is implemented and pushed")
-        },
         plain("test-sheet", "Test sheet", "Derive the manual QA checklist from this pull request\u{2019}s diff and post it as one editable comment"),
         plain("test-run", "Record QA", "Execute this pull request\u{2019}s test sheet in a fresh workspace and record a video of every scenario"),
         plain("pr-body-summary", "PR body", "Rewrite this pull request\u{2019}s description from its own diff, following the team template"),
@@ -660,16 +651,9 @@ pub fn board_actions_known() -> &'static [BoardAction] {
     &KNOWN_ACTIONS
 }
 
-/// The call that starts it: `serve_pull` for Run, `review` for Code review, and `action` (with the errand's id) for the
-/// rest.
+/// The call that starts it: `serve_pull` for Run and `action` (with the errand's id) for the rest.
 pub fn board_action_operation(action: &BoardAction) -> &'static str {
-    if action.id == "run" {
-        "serve_pull"
-    } else if action.id == "review" && !action.advertised {
-        "review"
-    } else {
-        "action"
-    }
+    if action.id == "run" { "serve_pull" } else { "action" }
 }
 
 /// Run answers only once the workspace is prepared and serving, which takes longer than a request is given. 0 = default.
@@ -677,15 +661,12 @@ pub fn board_action_timeout_ms(action: &BoardAction) -> i32 {
     if action.id == "run" { 170000 } else { 0 }
 }
 
-/// Review checks the branch out itself; the rest look the pull request up by number.
-pub fn board_action_arguments(action: &BoardAction, repo: &str, number: i32, branch: Option<&str>, input: Option<&str>) -> Json {
+/// The server looks the pull request up by number; every errand but Run names itself.
+pub fn board_action_arguments(action: &BoardAction, repo: &str, number: i32, input: Option<&str>) -> Json {
     let mut args = Json::object();
     args.set_str("repo", Some(repo));
     args.set_num("prNumber", number as f64);
-    let review = action.id == "review";
-    if review && !action.advertised && branch.is_some() {
-        args.set_str("branch", branch);
-    } else if action.id != "run" && (action.advertised || !review) {
+    if action.id != "run" {
         args.set_str("action", Some(&action.id));
     }
     if action.has_input
@@ -697,31 +678,6 @@ pub fn board_action_arguments(action: &BoardAction, repo: &str, number: i32, bra
         }
     }
     args
-}
-
-/// The arguments that run one more code review round on purpose after a start sent as `operation` with `args` was
-/// refused at the project's round limit (`ApiError::is_review_round_limit`): a new copy with `continueReview` true.
-/// `None` for anything but the `review` errand sent through `action`, and for the extra round itself, so a person is
-/// offered it only once.
-pub fn board_review_round_continued(operation: &str, args: &Json) -> Option<Json> {
-    // The server takes `continueReview` on POST /actions for a review only; any other start would be refused with it.
-    if operation != "action" || args.get("action").str() != Some("review") {
-        return None;
-    }
-    if args.get("continueReview").bool_is(true) {
-        return None;
-    }
-    let mut again = args.clone();
-    again.set_bool("continueReview", true);
-    Some(again)
-}
-
-/// What a person is asked before that round: the server's account `said` of what is unresolved (a generic lead when
-/// it gave none), then the paid round it would cost.
-pub fn board_review_round_question(said: &str) -> String {
-    let lead = trim(said);
-    let lead = if lead.is_empty() { "This pull request has used its review rounds." } else { lead };
-    format!("{lead} Run one more round on purpose? It starts a paid session.")
 }
 
 /// The errands worth offering on one pull request. `catalog` is what the server's `actions` lists; null or empty before
@@ -756,8 +712,8 @@ pub fn board_actions_offered(catalog: &Json, pull: Option<&PullSummary>, failed_
     let mut out = Vec::new();
     for k in board_actions_known() {
         let s = served.iter().find(|s| s.id == k.id);
-        // Run and Review have routes of their own; the rest are errands the server has to list.
-        let offered = if !served.is_empty() && s.is_none() && k.id != "run" && k.id != "review" {
+        // Run has a route of its own; the rest are errands the server has to list.
+        let offered = if !served.is_empty() && s.is_none() && k.id != "run" {
             false
         } else if k.id == "solve-conflicts" {
             pull.is_none_or(pull_has_conflicts)

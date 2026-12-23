@@ -6,7 +6,7 @@ use briareus_core::review_approvals::*;
 use briareus_core::review_outcome::*;
 
 // An answer with every part: an enforced outcome GitHub does not carry yet, a required security pass that did not run,
-// pending approvals and rounds used to their limit.
+// pending approvals and the rounds used.
 const FULL: &str = concat!(
     r#"{"codeReviews":[],"reviewOutcome":{"outcome":"changes_required","stale":false,"ready":false,"enforced":true,"#,
     r#""reasons":[{"code":"approved_label_ignored","effect":"note","message":"Label ignored"},"#,
@@ -15,7 +15,7 @@ const FULL: &str = concat!(
     r#""status":{"published":false,"state":"failure"},"#,
     r#""security":{"policy":"required","result":"not_run","blocking":true,"reasons":[{"code":"security_not_run","effect":"incomplete","message":"Not run"}]},"#,
     r#""approvals":{"enabled":true,"result":"pending","tier":"high","required":2,"valid":1,"missing":1,"explanation":"Needs two people."}},"#,
-    r#""reviewRounds":{"limit":3,"used":3,"remaining":0,"limitReached":true,"continuations":1}}"#
+    r#""reviewRounds":{"used":3,"rounds":[]}}"#
 );
 
 fn parse(text: &str) -> Json {
@@ -73,9 +73,7 @@ fn a_review_outcome_answer_reads_its_outcome_reasons_security_pass_approvals_and
     assert_eq!(o.approvals.tier.as_deref(), Some("high"));
     assert_eq!(o.approvals.explanation.as_deref(), Some("Needs two people."));
     assert!(o.rounds.present);
-    assert_eq!((o.rounds.limit, o.rounds.used), (3, 3));
-    assert!(o.rounds.limit_reached);
-    assert_eq!(o.rounds.continuations, 1);
+    assert_eq!(o.rounds.used, 3);
     // The reasons that block come before the notes, each tone after its effect.
     let listed = review_reasons_listed(&o.reasons);
     assert_eq!(listed[0].code, "fix_required");
@@ -85,8 +83,7 @@ fn a_review_outcome_answer_reads_its_outcome_reasons_security_pass_approvals_and
     assert_eq!(review_reason_tone(listed[1]), ReviewTone::Warn);
     assert_eq!(review_reason_tone(listed[2]), ReviewTone::Muted);
     assert!(review_reason_is_note(listed[2]));
-    assert_eq!(review_rounds_line(&o.rounds), "3 of 3 rounds \u{b7} 1 granted past the limit");
-    assert_eq!(review_rounds_tone(&o.rounds), ReviewTone::Warn);
+    assert_eq!(review_rounds_line(&o.rounds), "3 rounds");
 }
 
 #[test]
@@ -165,7 +162,7 @@ fn security(policy: &str, result: &str, blocking: bool) -> ReviewSecurity {
 }
 
 #[test]
-fn security_approval_and_round_tones_and_lines_tell_apart_what_they_read() {
+fn security_and_approval_tones_and_lines_tell_apart_what_they_read() {
     let results = ["passed", "failed", "incomplete", "not_run", "pending"];
     let tones = [ReviewTone::Ok, ReviewTone::Danger, ReviewTone::Warn, ReviewTone::Warn, ReviewTone::Running];
     for (r, t) in results.iter().zip(tones) {
@@ -191,15 +188,10 @@ fn security_approval_and_round_tones_and_lines_tell_apart_what_they_read() {
     a.required = 1;
     assert_eq!(review_approvals_tone(&a), ReviewTone::Warn);
     assert_eq!(review_approvals_line(&a), "1 of 1 approval \u{b7} high risk");
-    let mut r = ReviewRounds { present: true, used: 2, limit: 3, ..Default::default() };
-    assert_eq!(review_rounds_tone(&r), ReviewTone::Muted);
-    assert_eq!(review_rounds_line(&r), "2 of 3 rounds");
-    r.limit = 0;
-    assert_eq!(review_rounds_line(&r), "2 rounds");
-    r.used = 1;
-    assert_eq!(review_rounds_line(&r), "1 round");
-    assert!(parse_text(r#"{"reviewOutcome":null,"reviewRounds":{"limit":3}}"#).is_none());
-    let o = parse_text(r#"{"reviewOutcome":{"outcome":"pending"},"reviewRounds":{"limit":3}}"#).unwrap();
+    assert_eq!(review_rounds_line(&ReviewRounds { present: true, used: 2 }), "2 rounds");
+    assert_eq!(review_rounds_line(&ReviewRounds { present: true, used: 1 }), "1 round");
+    assert!(parse_text(r#"{"reviewOutcome":null,"reviewRounds":{"rounds":[]}}"#).is_none());
+    let o = parse_text(r#"{"reviewOutcome":{"outcome":"pending"},"reviewRounds":{"rounds":[]}}"#).unwrap();
     assert!(!o.rounds.present);
 }
 
@@ -219,14 +211,9 @@ fn a_reason_without_effect_or_message_is_a_note_that_still_says_something() {
 }
 
 #[test]
-fn the_stale_and_status_notes_follow_the_rounds_and_the_status_write() {
-    let open = parse_text(r#"{"reviewOutcome":{"outcome":"pending","stale":true},"reviewRounds":{"used":1,"limit":3}}"#).unwrap();
-    let spent = parse_text(
-        r#"{"reviewOutcome":{"outcome":"incomplete","stale":true},"reviewRounds":{"used":3,"limit":3,"limitReached":true}}"#,
-    )
-    .unwrap();
-    assert!(review_outcome_stale_note(&open).is_some() && review_outcome_stale_note(&spent).is_some());
-    assert_ne!(review_outcome_stale_note(&open), review_outcome_stale_note(&spent));
+fn the_stale_and_status_notes_follow_the_revision_and_the_status_write() {
+    let stale = parse_text(r#"{"reviewOutcome":{"outcome":"pending","stale":true},"reviewRounds":{"used":1}}"#).unwrap();
+    assert_eq!(review_outcome_stale_note(&stale), Some("The pull request moved on from the reviewed revision."));
     // An unpublished status: not yet, retried after a refusal, or refused for good, each with GitHub's reason.
     let states = [
         r#"{"reviewOutcome":{"outcome":"passed","enforced":true,"status":{"published":false}}}"#,

@@ -1,8 +1,7 @@
 //! Port of core/review_outcome.c: what a pull request's code review amounts to, as the server computes it
 //! (`reviewOutcome` and `reviewRounds` in the `code_reviews` answer, and `reviewOutcome` again in a verdict save's
-//! answer): the outcome and why, whether it is stale or ready, the rounds used against the project's limit, the
-//! security pass and the approvals the change's risk asks for. The Code reviews tab draws it above the reviews. No UI
-//! here.
+//! answer): the outcome and why, whether it is stale or ready, the rounds used, the security pass
+//! and the approvals the change's risk asks for. The Code reviews tab draws it above the reviews. No UI here.
 //!
 //! The types of review_security and review_approvals live here, as they did in review_outcome.h.
 
@@ -152,14 +151,11 @@ pub struct ReviewApprovals {
     pub items: Vec<ReviewApproval>,
 }
 
-/// The rounds used against the project's `reviewRoundLimit` (0: none), and how many a person granted past it.
+/// The review rounds the pull request has used; the server puts no limit on them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ReviewRounds {
     pub present: bool,
-    pub limit_reached: bool,
-    pub limit: i32,
     pub used: i32,
-    pub continuations: i32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -263,13 +259,7 @@ fn rounds_parse(j: &Json) -> ReviewRounds {
     if !j.is_object() || j.get("used").num().is_none() {
         return ReviewRounds::default();
     }
-    ReviewRounds {
-        present: true,
-        used: j.get("used").int_or(0),
-        limit: j.get("limit").int_or(0),
-        limit_reached: j.get("limitReached").bool_is(true),
-        continuations: j.get("continuations").int_or(0),
-    }
+    ReviewRounds { present: true, used: j.get("used").int_or(0) }
 }
 
 /// Reads what [`review_outcome_state`] kept; `None` while it holds no outcome this client knows (an older server, or
@@ -356,12 +346,6 @@ pub fn review_outcome_stale_note(o: &ReviewOutcome) -> Option<&'static str> {
     if !o.stale {
         return None;
     }
-    // Past the round limit no review of the new revision runs until a person grants one more round.
-    if o.rounds.present && o.rounds.limit_reached {
-        return Some(
-            "The pull request moved on from the reviewed revision, and its review rounds are used: no review runs until one more round is granted.",
-        );
-    }
     Some("The pull request moved on from the reviewed revision.")
 }
 
@@ -411,19 +395,7 @@ pub fn review_security_tone(s: &ReviewSecurity) -> ReviewTone {
     }
 }
 
-/// "2 of 3 rounds", "4 rounds" without a limit, with any rounds granted past it.
+/// "1 round", "4 rounds".
 pub fn review_rounds_line(r: &ReviewRounds) -> String {
-    let mut text = if r.limit > 0 {
-        format!("{} of {} round{}", r.used, r.limit, if r.limit == 1 { "" } else { "s" })
-    } else {
-        format!("{} round{}", r.used, if r.used == 1 { "" } else { "s" })
-    };
-    if r.continuations > 0 {
-        text.push_str(&format!(" \u{b7} {} granted past the limit", r.continuations));
-    }
-    text
-}
-
-pub fn review_rounds_tone(r: &ReviewRounds) -> ReviewTone {
-    if r.limit_reached { ReviewTone::Warn } else { ReviewTone::Muted }
+    format!("{} round{}", r.used, if r.used == 1 { "" } else { "s" })
 }

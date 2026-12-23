@@ -622,27 +622,7 @@ pub const FIELDS: [FieldDef; F_COUNT] = [
         true,
     ),
     field("prAuthor", FieldKind::Text, "PR author", Some("github-username"), None, 0, true),
-    field(
-        "reviewRoundLimit",
-        FieldKind::Number,
-        "Review rounds per pull request",
-        Some("3"),
-        Some("How many code review rounds a pull request gets across all its commits before a person has to grant one more, 1 to 20, or 0 for no limit. Leave empty for the server's default."),
-        0,
-        false,
-    ),
-    field(
-        "reviewPublishInstructions",
-        FieldKind::Area,
-        "Publish steps",
-        None,
-        Some("Sent to the agent as its own turn after a \u{2315} Code review: this text and nothing else. Leave empty to run no turn after the review."),
-        4,
-        false,
-    ),
-    FieldDef::new("autonomousReviewLoop", FieldKind::Bool, "Autonomous review loop: fix every finding and review again"),
-    FieldDef::new("reviewTestSheet", FieldKind::Bool, "Write a test sheet when the \u{1F3AC} QA errand is started"),
-    FieldDef::new("reviewTestRun", FieldKind::Bool, "Execute the test sheet and record a video of each scenario"),
+    FieldDef::new("qaTestRun", FieldKind::Bool, "QA runs also execute the test sheet and record a video of each scenario"),
     field(
         "qaNotes",
         FieldKind::Area,
@@ -661,15 +641,6 @@ pub const FIELDS: [FieldDef; F_COUNT] = [
         4,
         false,
     ),
-    field(
-        "feedbackInstructions",
-        FieldKind::Area,
-        "Feedback closing steps",
-        None,
-        Some("Appended to the end of the \u{2699} Implement feedback prompt: what this project wants done once the review comments are implemented. Leave empty to add nothing."),
-        4,
-        false,
-    ),
     FieldDef {
         key: "securityReview",
         kind: FieldKind::Choice,
@@ -682,15 +653,6 @@ pub const FIELDS: [FieldDef; F_COUNT] = [
     },
     FieldDef::new("enforceReviewOutcome", FieldKind::Bool, "Publish the review outcome to GitHub as commit statuses"),
     FieldDef::new("reviewBenchmark", FieldKind::Bool, "Use this repository for the review benchmark"),
-    field(
-        "workerBudgetUsd",
-        FieldKind::Number,
-        "Budget (USD)",
-        Some("no cap"),
-        Some("What one orchestration may spend \u{2014} the supervisor's turns plus every worker's \u{2014} before it pauses and waits for you. Only turns whose provider reports a cost count. Leave empty for no cap."),
-        0,
-        false,
-    ),
     FieldDef::new("isSelf", FieldKind::Bool, "This project is the dashboard itself"),
     field(
         "envTemplate",
@@ -724,8 +686,8 @@ pub const FIELDS: [FieldDef; F_COUNT] = [
 /// The runtime rows (C `screen_settings_RUNTIMES`).
 pub const RUNTIMES: [RuntimeDef; R_COUNT] = [
     RuntimeDef { provider_key: Some("actionProviderId"), model_key: Some("actionModel"), effort_key: Some("actionEffort"), step: None, none: "Pick a provider", provider_label: "Provider" },
-    RuntimeDef { provider_key: None, model_key: None, effort_key: None, step: Some("testSheet"), none: "Same as the code review", provider_label: "Provider" },
-    RuntimeDef { provider_key: None, model_key: None, effort_key: None, step: Some("testRun"), none: "Same as the code review", provider_label: "Provider" },
+    RuntimeDef { provider_key: None, model_key: None, effort_key: None, step: Some("testSheet"), none: "Same as the code review", provider_label: "Test sheet provider" },
+    RuntimeDef { provider_key: None, model_key: None, effort_key: None, step: Some("testRun"), none: "Same as the code review", provider_label: "Test run provider" },
     RuntimeDef { provider_key: Some("workerProviderId"), model_key: Some("workerModel"), effort_key: Some("workerEffort"), step: None, none: "Same as the orchestrator", provider_label: "Worker provider" },
 ];
 

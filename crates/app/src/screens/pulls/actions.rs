@@ -1,21 +1,20 @@
-//! Port of app/screen_pulls_actions.c: the errands' icons, prompts and buttons, the code review round question, the
-//! GitHub login, and the assignee, label and details editors the board, the pull request and the issue share.
+//! Port of app/screen_pulls_actions.c: the errands' icons, prompts and buttons, the GitHub login,
+//! and the assignee, label and details editors the board, the pull request and the issue share.
 
 use super::internal::*;
 use crate::app;
 use crate::dialog_action_runtime::dialog_action_runtime;
 use crate::dialogs::{dialog_action_input, dialog_edit_item, dialog_text};
 use crate::screens::Cx;
-use crate::store::{self, Request, RequestHandle, RequestOptions};
+use crate::store;
 use briareus_core::board::{
     BoardAction, PullLabel, PullSummary, board_action_operation, board_actions_offered, board_assignees_toggle,
-    board_label_names_join, board_names_join, board_names_parse, board_review_round_continued, board_review_round_question,
+    board_label_names_join, board_names_join, board_names_parse,
 };
 use briareus_core::credentials::{settings_read_github_login, settings_write_github_login};
 use briareus_core::json::Json;
 use briareus_core::models::RuntimeChoice;
 use std::cell::RefCell;
-use std::sync::Arc;
 use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyMenu, MF_SEPARATOR, MF_STRING, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_TOPALIGN,
@@ -29,13 +28,12 @@ use windows::core::PCWSTR;
 
 /// The glyph before an errand's label (C `screen_pulls_action_icon`).
 pub(crate) fn action_icon(id: &str) -> &'static str {
-    const ICONS: [(&str, &str); 10] = [
+    const ICONS: [(&str, &str); 9] = [
         ("run", "\u{25B6}"),
         ("review", "\u{2315}"),
         ("solve-conflicts", "\u{1F500}"),
         ("fix-checks", "\u{1F9EA}"),
         ("implement-feedback", "\u{1F4AC}"),
-        ("custom-feedback", "\u{270D}"),
         ("test-sheet", "\u{1F4CB}"),
         ("test-run", "\u{1F3AC}"),
         ("pr-body-summary", "\u{270E}"),
@@ -69,42 +67,6 @@ pub(crate) fn row_actions(catalog: &Json, pull: Option<&PullSummary>, failed_che
         .filter(|a| !(!a.advertised && a.id != "run" && store::supports("actions")))
         .filter(|a| store::supports(board_action_operation(a)))
         .collect()
-}
-
-/// From a start's failed completion: a code review refused at the project's round limit asks whether to run one more
-/// round and, on a yes while the screen is still on top of its pane on the same connection, sends `req` once more with
-/// `continueReview`, completing through `done` (with `tag`). The handle, for the caller's slot, when sent
-/// (C `screen_pulls_another_round`).
-pub(crate) fn another_round(cx: &Cx, dialog_open: &mut bool, req: &Request, tag: i32, done: impl FnOnce(Request) + 'static) -> Option<RequestHandle> {
-    if req.ok || !req.error.as_ref().is_some_and(|e| e.is_review_round_limit()) {
-        return None;
-    }
-    let again = board_review_round_continued(&req.operation, &req.args)?;
-    let said = req.error.as_ref().and_then(|e| e.message.clone()).unwrap_or_default();
-    let question = board_review_round_question(&said);
-    let (device, client) = store::with_store(|s| (s.device.id.clone(), s.client.clone()));
-    let pane = cx.pane();
-    *dialog_open = true;
-    let yes = app::confirm("Review round limit reached", &question, Some("Run one more round"), false);
-    let live = pane.as_ref().is_some_and(|p| p.contains_screen(cx.screen()));
-    if live {
-        *dialog_open = false;
-    }
-    // The answer is about this pull request on the connection that refused it; never sent on anything else.
-    let current = live
-        && pane.as_ref().and_then(|p| p.top()).as_ref() == Some(cx.screen())
-        && store::with_store(|s| {
-            let same = match (&client, &s.client) {
-                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-                (None, None) => true,
-                _ => false,
-            };
-            same && s.device.id == device
-        });
-    if !yes || !current || !store::can_manage() {
-        return None;
-    }
-    Some(store::call_with(&req.operation, again, req.timeout_ms, RequestOptions { tag, ..Default::default() }, done))
 }
 
 // MARK: - Edits, shared by one pull request and one issue

@@ -164,7 +164,7 @@ fn an_approval_answer_replaces_the_outcome_or_only_its_approvals_and_keeps_the_r
     let before = state_of(
         concat!(
             r#"{"reviewOutcome":{"outcome":"passed","approvals":{"enabled":true,"result":"pending","required":1}},"#,
-            r#""reviewRounds":{"used":2,"limit":3}}"#
+            r#""reviewRounds":{"used":2}}"#
         ),
         ReviewOutcomeSource::FromRead,
         None,
@@ -193,7 +193,7 @@ fn an_approval_answer_replaces_the_outcome_or_only_its_approvals_and_keeps_the_r
     assert_eq!(o.outcome, ReviewOutcomeKind::Passed);
     assert_eq!(o.approvals.result.as_deref(), Some("satisfied"));
     assert_eq!(o.approvals.valid, 1);
-    assert_eq!(o.rounds.limit, 3);
+    assert_eq!(o.rounds.used, 2);
     // With neither, everything is kept; nothing kept and nothing answered leaves nothing.
     let after = state_of(r#"{"approval":{"id":9}}"#, ReviewOutcomeSource::FromApproval, Some(&before)).unwrap();
     assert!(after.equal(&before));

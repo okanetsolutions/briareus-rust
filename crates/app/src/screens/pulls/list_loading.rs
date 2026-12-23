@@ -1,7 +1,6 @@
 //! Port of app/screen_pulls_list_loading.c: reading the board (`pulls`), its shared cooldown and retry, the runs, the
 //! issue statuses, and the board's starts and merges.
 
-use super::actions::another_round;
 use super::internal::*;
 use super::list::saved_issue_key;
 use super::list::issue_project_status;
@@ -410,14 +409,6 @@ fn board_start_done(s: &mut PullsScreen, cx: &Cx, req: Request, client: &Option<
         }
     }
     cx.relayout();
-    let again = current_client();
-    let done = cx.deliver(move |s: &mut PullsScreen, cx: &Cx, req: Request| board_start_done(s, cx, req, &again));
-    if let Some(handle) = another_round(cx, &mut s.dialog_open, &req, 0, done) {
-        s.req_start = Some(handle);
-        s.busy = true;
-        s.start_device = Some(device_id());
-        cx.relayout();
-    }
 }
 
 /// Starts errand `action` on pull request `number` (its head `branch`), with the `input` and `runtime` its prompt
@@ -442,7 +433,7 @@ pub(crate) fn board_start(
     s.starting_number = number;
     s.starting_id = Some(action.id.clone());
     let op = board_action_operation(action);
-    let mut args = board_action_arguments(action, &s.project.repo, number, Some(branch), input);
+    let mut args = board_action_arguments(action, &s.project.repo, number, input);
     if let Some(rt) = runtime.filter(|rt| rt.provider_id != 0) {
         args.merge(&rt.arguments());
     }

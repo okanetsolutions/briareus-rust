@@ -19,7 +19,7 @@ use windows::Win32::Globalization::{ENUM_DATE_FORMATS_FLAGS, GetDateFormatEx};
 use windows::core::{HSTRING, PCWSTR};
 
 /// The dashboard's ACTIVITY_LABELS: what each kind of session is called on its row.
-const ACTIVITIES: [(&str, &str); 17] = [
+const ACTIVITIES: [(&str, &str); 15] = [
     ("chat", "\u{1F4AC} Chat"),
     ("preview", "\u{25B6} Run"),
     ("code-review", "\u{2315} Code review"),
@@ -27,7 +27,6 @@ const ACTIVITIES: [(&str, &str); 17] = [
     ("qa", "\u{1F50D} QA"),
     ("orchestrator", "\u{1F9ED} Orchestrator"),
     ("worker", "\u{1F477} Worker"),
-    ("zeus", "\u{26A1} Zeus"),
     ("analyst", "\u{1F52C} Analyst"),
     ("pr-body-summary", "\u{270E} PR body summary"),
     ("test-sheet", "\u{1F4CB} Test sheet"),
@@ -35,7 +34,6 @@ const ACTIVITIES: [(&str, &str); 17] = [
     ("solve-conflicts", "\u{1F500} Solve conflicts"),
     ("fix-checks", "\u{1F9EA} Fix failing checks"),
     ("implement-feedback", "\u{1F6E0} Implement feedback"),
-    ("custom-feedback", "\u{270D} Give feedback"),
     ("delete-self-comments", "\u{1F9F9} Delete my comments"),
 ];
 
