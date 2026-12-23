@@ -96,14 +96,13 @@ struct SessionRowData {
     select_mode: bool,
     picked: bool,
     orchestrator: bool,
-    zeus: bool,
     indent: i32,
 }
 
 impl SessionRowData {
     fn branch_text(&self) -> &str {
         if self.orchestrator {
-            if self.zeus { "\u{26A1} zeus" } else { "\u{1F9ED} orchestrator" }
+            "\u{1F9ED} orchestrator"
         } else {
             &self.branch
         }
@@ -211,8 +210,7 @@ pub fn doc_dashboard_session_row(doc: &mut Doc, w: i32, s: &Session, lit: bool, 
         lit,
         select_mode,
         picked,
-        orchestrator: raw.get("orchestrator").bool_is(true) || raw.get("zeus").bool_is(true),
-        zeus: raw.get("zeus").bool_is(true),
+        orchestrator: raw.get("orchestrator").bool_is(true),
         indent: depth.min(4) * px(14),
     };
     let gutter = px(8) + if select_mode { px(13) + px(8) } else { 0 } + d.indent;
