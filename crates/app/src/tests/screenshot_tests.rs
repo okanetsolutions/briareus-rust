@@ -652,7 +652,6 @@ fn screenshot_every_screen() {
     take("settings-new-ssh-dark", Mode::Dark, &settings_form(settings::ACT_NEW_SSH));
     take("settings-new-forge-dark", Mode::Dark, &settings_form(settings::ACT_NEW_FORGE));
     take("settings-new-github-dark", Mode::Dark, &settings_form(settings::ACT_NEW_GITHUB));
-    take("settings-new-envoyer-dark", Mode::Dark, &settings_form(settings::ACT_NEW_ENVOYER));
     take("settings-new-mail-dark", Mode::Dark, &settings_form(settings::ACT_NEW_MAIL));
     take("settings-home-assistant-dark", Mode::Dark, &settings_form(settings::ACT_OPEN_HOME));
     take("settings-personal-connections-dark", Mode::Dark, &settings_form(settings::ACT_PERSONAL_CONNECTIONS));

@@ -193,7 +193,7 @@ pub(crate) fn pulls_header(s: &mut PullsScreen, cx: &Cx, info: &mut HeaderInfo) 
             info.buttons.push(refresh_button("Read the project's SSH servers again"));
             return;
         }
-        TAB_DEPLOYMENTS | TAB_ENVOYER => {
+        TAB_DEPLOYMENTS => {
             info.buttons.push(refresh_button("Refresh deployments"));
             return;
         }

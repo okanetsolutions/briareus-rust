@@ -10,7 +10,7 @@ use super::list_review_quality::review_quality_layout;
 use crate::canvas::text_width;
 use crate::common::{PullRowControls, REVIEW_PILL_LABELS, card_rows, doc_card_begin, doc_card_end, doc_pull_row, doc_row_separator};
 use crate::doc::{ButtonSpec, ButtonStyle, Doc, Paint};
-use crate::project::{ProjectTab, board, db, deployments, envoyer, files, forge, memories, run, sftp, ssh};
+use crate::project::{ProjectTab, board, db, deployments, files, forge, memories, run, sftp, ssh};
 use crate::screens::Cx;
 use crate::store;
 use crate::theme::{DT_END_ELLIPSIS, DT_LEFT, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, FontId, Icon, px, tab_width, theme};
@@ -192,11 +192,6 @@ pub(crate) fn pulls_layout(s: &mut PullsScreen, cx: &Cx, doc: &mut Doc) {
     if forge::offered() {
         tabs.push(tab(TAB_FORGE, Icon::Glyph('\u{E7B8}'), "Forge", None, ""));
     }
-    if envoyer::offered() {
-        tabs.push(tab(TAB_ENVOYER, Icon::Glyph('\u{E7B8}'), "Envoyer", None, ""));
-    } else if s.tab == TAB_ENVOYER {
-        s.tab = TAB_PULLS;
-    }
     if deployments::offered() {
         tabs.push(tab(TAB_DEPLOYMENTS, Icon::Glyph('\u{E777}'), "Deployments", None, ""));
     } else if s.tab == TAB_DEPLOYMENTS {
@@ -254,12 +249,6 @@ pub(crate) fn pulls_layout(s: &mut PullsScreen, cx: &Cx, doc: &mut Doc) {
         }
         TAB_DEPLOYMENTS => {
             if let Some(tab) = s.deployments.as_mut() {
-                tab.layout(cx, doc, w);
-            }
-            return;
-        }
-        TAB_ENVOYER => {
-            if let Some(tab) = s.envoyer.as_mut() {
                 tab.layout(cx, doc, w);
             }
             return;
