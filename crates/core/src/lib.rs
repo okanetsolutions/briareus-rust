@@ -13,7 +13,6 @@ pub mod code_reviews;
 pub mod credentials;
 pub mod deployments;
 pub mod diff;
-pub mod envoyer;
 pub mod github_account;
 pub mod highlight;
 pub mod issue_pages;

@@ -1,6 +1,6 @@
 use crate::doc::Doc;
 use crate::screens::ScreenRef;
-use crate::screens::pulls::{self, internal::{ACT_TAB, TAB_DEPLOYMENTS, TAB_ISSUES}};
+use crate::screens::pulls::{self, internal::{ACT_TAB, TAB_DEPLOYMENTS, TAB_FORGE, TAB_ISSUES}};
 use crate::store::with_store;
 use crate::testing::{ScreenFixture, action, click, draw, find, modal_answer};
 use briareus_core::json::Json;
@@ -162,6 +162,17 @@ fn deployment_tab_requires_admin_and_reads_and_controls_require_their_routes() {
     with_store(|s| s.routes.retain(|r| r.method == "POST"));
     assert!(!has_tab());
     assert_eq!(f.reads(), 2);
+    screen.destroy();
+}
+
+#[test]
+fn the_deployments_tab_follows_forge() {
+    let (_f, screen) = setup("null");
+    with_store(|s| s.routes.extend([
+        "/settings/forge/accounts", "/forge/accounts/{account}/servers", "/forge/accounts/{account}/servers/{server}/sites",
+    ].map(|path| Route { method: "GET".into(), path: path.into(), access: "admin".into() })));
+    let tabs: Vec<_> = draw(&screen).items.iter().filter(|i| i.action == ACT_TAB).map(|i| i.arg).collect();
+    assert!(tabs.windows(2).any(|pair| pair == [TAB_FORGE as isize, TAB_DEPLOYMENTS as isize]));
     screen.destroy();
 }
 

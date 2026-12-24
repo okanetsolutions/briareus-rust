@@ -10,7 +10,6 @@ mod conversation_tests;
 mod dashboard_tests;
 mod deployments_tests;
 mod doc_tests;
-mod envoyer_tests;
 mod files_tests;
 mod find_tests;
 mod format_tests;
