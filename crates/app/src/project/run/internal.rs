@@ -6,6 +6,7 @@
 //! run profile and deletes the run with its workspace.
 
 use super::address::RunAddress;
+use super::retry::PreviewRetry;
 use crate::project::TabHost;
 use crate::store::Slot;
 use crate::webview::WebView;
@@ -20,7 +21,6 @@ pub(crate) const A_RETRY: i32 = 3;
 pub(crate) const A_DELETE: i32 = 4;
 pub(crate) const A_BACK: i32 = 5;
 pub(crate) const A_FORWARD: i32 = 6;
-pub(crate) const A_PREVIEW: i32 = 7;
 
 /// How often the setup's console is read while the branch is being served (ms).
 pub(crate) const LOG_EVERY_MS: u32 = 1500;
@@ -57,6 +57,8 @@ pub struct ProjectRun {
     pub(crate) log: RunLog,
     pub(crate) web: Option<WebView>,
     pub(crate) web_rc: RECT,
+    /// The served page while it does not answer.
+    pub(crate) retry: PreviewRetry,
     pub(crate) shown: bool,
     pub(crate) address: RunAddress,
     // The Cloudflare Access service token the browser sends to preview hosts, read once before it first opens.
@@ -65,7 +67,6 @@ pub struct ProjectRun {
     pub(crate) access_suffix: Option<String>,
     pub(crate) access_read: bool,
     pub(crate) req_run: Slot,
-    pub(crate) preview: crate::screens::preview::Preview,
     pub(crate) req_profiles: Slot,
     pub(crate) req_log: Slot,
     pub(crate) req_sessions: Slot,

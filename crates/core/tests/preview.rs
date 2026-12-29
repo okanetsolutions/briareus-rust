@@ -1,6 +1,6 @@
 use briareus_core::api::{ApiClient, ServerAddress, StubTransport};
 use briareus_core::json::Json;
-use briareus_core::preview::{preview_page, preview_url, qa_video_file};
+use briareus_core::preview::{preview_page, preview_url, qa_video_file, same_origin};
 
 const TOKEN: &str = "brm_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
@@ -28,6 +28,25 @@ fn preview_record_uses_a_read_and_only_displays_web_links() {
     assert!(preview_page(&response, "http://localhost:3000/subpage"));
     assert!(!preview_page(&response, "https://preview.test.other/path"));
     assert!(!preview_page(&response, "https://secret@preview.test/path"));
+}
+
+#[test]
+fn an_origin_is_the_scheme_the_host_and_the_port() {
+    let served = "https://8080.preview.test/";
+    assert!(same_origin(served, "https://8080.PREVIEW.test/orders?page=2#top"));
+    assert!(same_origin(served, "https://8080.preview.test"));
+    for other in [
+        "http://8080.preview.test/",
+        "https://8080.preview.test:8443/",
+        "https://3000.preview.test/",
+        "https://8080.preview.test.evil.test/",
+        "https://8080.preview.test@evil.test/",
+        "about:blank",
+        "",
+    ] {
+        assert!(!same_origin(served, other), "{other}");
+    }
+    assert!(!same_origin("", ""));
 }
 
 #[test]

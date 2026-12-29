@@ -3,7 +3,7 @@
 //! constructors.
 
 use crate::project::TabHost;
-use crate::project::run::{run_address_free, run_address_place};
+use crate::project::run::{PreviewRetry, run_address_free, run_address_place};
 use crate::screens::files::PullFiles;
 use crate::webview::{WebView, WebViewAccess};
 use super::internal::*;
@@ -13,7 +13,7 @@ use super::pull_conversation::{layout_conversation, layout_description};
 use super::pull_details::{layout_commits, pull_details_reset};
 use super::pull_header::{layout_header, layout_tabs};
 use super::pull_loading::{conv_cancel, conv_load, pull_load, send};
-use super::pull_preview::{kill_timer, layout_run, layout_runs, profiles_load, run_changed, run_log_tick, run_open, set_timer, web_changed};
+use super::pull_preview::{kill_timer, layout_run, layout_runs, profiles_load, run_changed, run_log_tick, run_open, set_timer, web_changed, web_reload};
 use super::pull_review_editor::{review_editor_command, review_editor_place};
 use super::pull_review_writes::{review_approvals_init, review_approvals_layout_begin, review_approvals_place};
 use super::pull_reviews::{reviews_back, reviews_clear, reviews_key, reviews_load, reviews_poll, reviews_visible};
@@ -77,12 +77,9 @@ fn intersect(a: &RECT, b: &RECT) -> Option<RECT> {
 
 /// F5: reads everything again; on the Run tab it reloads the page, as in a browser (C `screen_pulls_pull_refresh`).
 pub(crate) fn pull_refresh(s: &mut PullScreen, cx: &Cx) {
-    if s.tab == PR_TAB_RUN {
-        super::pull_preview::read_preview(s, cx);
-        if let Some(web) = &mut s.web {
-            web.reload();
-            return;
-        }
+    if s.tab == PR_TAB_RUN && s.web.is_some() {
+        web_reload(s, cx);
+        return;
     }
     // Refreshing is how an uncertain start is checked: its conversation is listed in the Sessions tab if it began.
     s.uncertain = false;
@@ -136,10 +133,10 @@ impl Screen for PullScreen {
         }
         s.files = None;
         s.req_run = None;
-        s.preview_record.request = None;
         s.req_profiles = None;
         s.req_log = None;
         kill_timer(cx, TIMER_RUN_LOG);
+        s.retry.stop(cx);
         run_address_free(&mut s.address);
         s.web = None;
         s.req_access = None;
@@ -258,6 +255,12 @@ impl Screen for PullScreen {
             run_log_tick(s, cx);
             return;
         }
+        if id == s.retry.timer {
+            if s.retry.tick(cx, s.web.as_ref()) {
+                run_changed(cx);
+            }
+            return;
+        }
         if s.poller.fired(id) {
             let enabled = !s.busy && !s.merging && !s.editing && !s.updating_branch && !s.dialog_open;
             if enabled {
@@ -274,6 +277,7 @@ impl Screen for PullScreen {
         review_editor_place(s, cx, content, scroll_y);
         let approvals = s.shown && s.tab == PR_TAB_CODE_REVIEWS && !s.reviews.open;
         review_approvals_place(s, cx, Some(content), scroll_y, approvals);
+        s.retry.visible(cx, s.web.as_ref(), s.shown && s.tab == PR_TAB_RUN);
         let mut on = s.shown && s.tab == PR_TAB_RUN && s.run_url.is_some() && !s.run_busy;
         // The browser is a child of the pane, so it starts once the tab is first shown in one, and once the service
         // token that lets it past Cloudflare Access has been read.
@@ -323,7 +327,7 @@ impl Screen for PullScreen {
                 None => on = false,
             }
         }
-        web.show(on);
+        web.show(on && !s.retry.covers());
     }
 
     fn visible(&mut self, cx: &Cx, shown: bool) {
@@ -334,6 +338,7 @@ impl Screen for PullScreen {
             if let Some(web) = &s.web {
                 web.show(false);
             }
+            s.retry.visible(cx, s.web.as_ref(), false);
         }
         if shown {
             profiles_load(s, cx);
@@ -413,6 +418,7 @@ pub fn pull_detail_new(project: &Project, number: i32, stack: Option<&StackPosit
         summary: summary.cloned(),
         pr: Json::Null,
         catalog: Json::array(),
+        retry: PreviewRetry::new(TIMER_RUN_RETRY),
         ..Default::default()
     };
     let mut s = s;

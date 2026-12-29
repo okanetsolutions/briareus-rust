@@ -11,7 +11,7 @@ use crate::project::deployments::ProjectDeployments;
 use crate::project::files::ProjectFiles;
 use crate::project::forge::ProjectForge;
 use crate::project::memories::ProjectMemories;
-use crate::project::run::{ProjectRun, RunAddress};
+use crate::project::run::{PreviewRetry, ProjectRun, RunAddress};
 use crate::project::sftp::ProjectSftp;
 use crate::project::ssh::ProjectSsh;
 use super::list_search::PullSearch;
@@ -89,6 +89,8 @@ pub(crate) const TIMER_POLL: usize = 1;
 pub(crate) const TIMER_BOARD_RUN_LOG: usize = 3;
 pub(crate) const TIMER_FILES_GOTO: usize = 4;
 pub(crate) const TIMER_LIST_RETRY: usize = 5;
+/// The Run tab's, on the board and on a pull request.
+pub(crate) const TIMER_RUN_RETRY: usize = 6;
 
 /// A row's errand buttons: `ACT_PULL_ACTION`'s arg is `index * ACTION_STRIDE + k`.
 pub(crate) const ACTION_STRIDE: isize = 64;
@@ -209,7 +211,6 @@ pub(crate) const ACT_REVIEW_DECISION_VERDICT: i32 = 1141;
 pub(crate) const ACT_REVIEW_DECISION_VERIFICATION: i32 = 1142;
 pub(crate) const ACT_REVIEW_DECISION_SAVE: i32 = 1143;
 pub(crate) const ACT_REVIEW_DECISION_CANCEL: i32 = 1144;
-pub(crate) const ACT_RUN_PREVIEW: i32 = 1145;
 pub(crate) const ACT_CONV_VIDEO: i32 = 1146;
 /// The Files changed tab's own actions, PULL_FILES_ACTIONS of them.
 pub(crate) const ACT_FILES_BASE: i32 = 1200;
@@ -393,7 +394,6 @@ pub(crate) struct PullScreen {
     pub profiles: Vec<String>,
     pub profiles_read: bool,
     pub req_run: Slot,
-    pub preview_record: crate::screens::preview::Preview,
     pub qa_videos: Vec<String>,
     pub req_profiles: Slot,
     /// The log of the Run under way, from its session's transcript: `log_session` is the session followed (found in the
@@ -403,6 +403,8 @@ pub(crate) struct PullScreen {
     pub req_log: Slot,
     pub web: Option<WebView>,
     pub web_rc: RECT,
+    /// The served page while it does not answer.
+    pub retry: PreviewRetry,
     pub shown: bool,
     pub address: RunAddress,
     /// The Cloudflare Access service token the browser sends to preview hosts, read once before it first opens; without

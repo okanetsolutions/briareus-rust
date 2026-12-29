@@ -5,12 +5,13 @@
 
 use crate::doc::Doc;
 use crate::project::run::internal::*;
+use crate::project::run::retry::{Due, RETRY_FOR};
 use crate::project::run::{ProjectRun, RunAddress, run_browser_bar};
 use crate::project::{ProjectTab, TabScreen};
 use crate::screens::{Cx, HeaderInfo, ScreenRef};
 use crate::store;
 use crate::testing::{ScreenFixture, action, draw, find, modal_answer};
-use crate::webview::{AccessToken, WebViewAccess};
+use crate::webview::{AccessToken, Navigation, Outcome, WebViewAccess};
 use briareus_core::api::TransportResponse;
 use briareus_core::json::Json;
 use briareus_core::models::Route;
@@ -35,7 +36,7 @@ fn routes() -> Vec<Route> {
 }
 
 fn host() -> ScreenRef {
-    TabScreen::new(Some("id"), "Run", |host| ProjectRun::new("o/r", host, BASE, 9))
+    TabScreen::new(Some("id"), "Run", |host| ProjectRun::new("o/r", host, BASE, 9, 10))
 }
 
 /// Runs `f` on the hosted tab.
@@ -531,36 +532,90 @@ fn the_tab_reads_the_token_before_its_browser_starts() {
     s.destroy();
 }
 
+// MARK: - A page that does not answer
+
+/// The tab served, shown, and with its browser: the page ended with `status`.
+fn unanswered(f: &mut ScreenFixture, server: &Arc<Mutex<Server>>, status: i32) -> ScreenRef {
+    let s = served(f, server);
+    let pane = f.mount(&s);
+    let content = pane.content_rect();
+    tab(&s, |p, cx| p.place(cx, &content, 0, true));
+    ended(&s, status);
+    s
+}
+
+/// The browser reports that the page ended with `status`.
+fn ended(s: &ScreenRef, status: i32) {
+    tab(s, |p, cx| {
+        let outcome = Some(Outcome { status, ..Default::default() });
+        p.web.as_ref().unwrap().set_navigation(Navigation { asked: URL.into(), url: URL.into(), outcome, ..Default::default() });
+        p.web_changed(cx);
+    });
+}
+
+const NOT_YET: &str = "The preview is not answering yet (502). Trying again\u{2026}";
+
 #[test]
-fn run_tab_uses_the_preview_record_and_hides_its_link_without_the_route() {
-    for offered in [false, true] {
-        let mut routes = routes();
-        if offered {
-            routes.push(route("GET", "/sessions/{id}/preview", "read"));
-        }
-        let f = ScreenFixture::new(routes);
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let wire = seen.clone();
-        f.wrap_transport(move |_, req| {
-            wire.lock().unwrap().push((req.method.to_string(), req.url.to_string()));
-            if req.url.ends_with("/branches/serve") {
-                json(200, r#"{"session":{"id":"run1"},"url":"https://initial.example/"}"#)
-            } else {
-                json(200, r#"{"links":[{"url":"https://record.example/"}]}"#)
-            }
-        });
-        let s = host();
-        tab(&s, |run, cx| run.start(cx));
-        f.pump(1 + usize::from(offered));
-        let doc = draw(&s);
-        let link = doc.items.iter().find(|it| it.action == BASE + A_PREVIEW);
-        if offered {
-            assert_eq!(link.unwrap().tip.as_deref(), Some("https://record.example/"));
-            assert_eq!(seen.lock().unwrap()[1], ("GET".into(), "https://example.com/api/v1/sessions/run1/preview".into()));
-        } else {
-            assert!(link.is_none());
-            assert_eq!(seen.lock().unwrap().len(), 1);
-        }
-        s.destroy();
-    }
+fn a_page_that_does_not_answer_yet_shows_the_tabs_status_until_it_does() {
+    let mut f = ScreenFixture::new(routes());
+    let server = Arc::new(Mutex::new(Server::default()));
+    let s = unanswered(&mut f, &server, 502);
+    let doc = draw(&s);
+    assert!(find(&doc, NOT_YET).is_some());
+    assert!(find(&doc, "\u{25B6} Try again").is_none());
+    let open = find(&doc, "Open in your browser").unwrap();
+    assert_eq!(doc.items[open].action, BASE + A_BROWSER);
+    // Its timer is not the log's.
+    assert!(tab(&s, |p, cx| p.timer(cx, 10)));
+    assert!(find(&draw(&s), NOT_YET).is_some());
+    // The app's own error is its answer.
+    ended(&s, 500);
+    assert!(!contains(&draw(&s), "not answering"));
+    s.destroy();
+}
+
+#[test]
+fn a_page_that_never_answers_offers_to_try_again_without_serving_again() {
+    let mut f = ScreenFixture::new(routes());
+    let server = Arc::new(Mutex::new(Server::default()));
+    let s = unanswered(&mut f, &server, 502);
+    let end = std::time::Instant::now() + RETRY_FOR;
+    assert_eq!(tab(&s, |p, _| p.retry.due(false, end)), Due::GaveUp);
+    assert!(find(&draw(&s), "The preview did not answer in 2 minutes (502).").is_some());
+    crate::testing::click(&s, "\u{25B6} Try again");
+    assert!(find(&draw(&s), NOT_YET).is_some());
+    assert!(tab(&s, |p, _| !p.busy));
+    assert_eq!(server.lock().unwrap().calls("POST", "/serve").len(), 1);
+    s.destroy();
+}
+
+#[test]
+fn serving_again_or_deleting_the_run_ends_the_wait() {
+    let mut f = ScreenFixture::new(routes());
+    let server = Arc::new(Mutex::new(Server::default()));
+    let s = unanswered(&mut f, &server, 502);
+    tab(&s, |p, cx| p.choose_profile(cx, 1));
+    assert!(tab(&s, |p, _| p.busy && !p.retry.covers()));
+    // What the browser still reports about the old app does not count.
+    ended(&s, 502);
+    assert!(contains(&draw(&s), "Restarting with profile api"));
+    f.pump(1);
+    ended(&s, 502);
+    assert!(find(&draw(&s), NOT_YET).is_some());
+    modal_answer(&s, BASE + A_DELETE, 0, IDOK.0, None);
+    f.pump(1);
+    assert!(tab(&s, |p, _| p.web.is_none() && !p.retry.covers()));
+    s.destroy();
+}
+
+#[test]
+fn the_tab_reads_no_preview_record() {
+    let mut routes = routes();
+    routes.push(route("GET", "/sessions/{id}/preview", "read"));
+    let f = ScreenFixture::new(routes);
+    let server = Arc::new(Mutex::new(Server::default()));
+    let s = served(&f, &server);
+    assert!(server.lock().unwrap().calls("GET", "/preview").is_empty());
+    assert!(!contains(&draw(&s), "Preview \u{B7}"));
+    s.destroy();
 }

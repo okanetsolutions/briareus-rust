@@ -476,7 +476,7 @@ pub fn new(project: &Project) -> ScreenRef {
     let repo = project.repo.as_str();
     s.ssh = Some(ssh::ProjectSsh::new(Some(repo), locate_in(|s: &mut PullsScreen| s.ssh.as_mut()), ACT_SSH_BASE));
     s.sftp = Some(sftp::ProjectSftp::new(repo, locate_in(|s: &mut PullsScreen| s.sftp.as_mut()), ACT_SFTP_BASE));
-    s.run = Some(run::ProjectRun::new(repo, host(|s| s.run.as_mut()), ACT_RUN_BASE, TIMER_BOARD_RUN_LOG));
+    s.run = Some(run::ProjectRun::new(repo, host(|s| s.run.as_mut()), ACT_RUN_BASE, TIMER_BOARD_RUN_LOG, TIMER_RUN_RETRY));
     s.db = Some(db::ProjectDb::new(repo, host(|s| s.db.as_mut()), ACT_DB_BASE));
     s.forge = Some(forge::ProjectForge::new(repo, host(|s| s.forge.as_mut()), ACT_FORGE_BASE));
     s.deployments = Some(deployments::ProjectDeployments::new(repo, host(|s| s.deployments.as_mut()), ACT_DEPLOYMENTS_BASE));

@@ -6,7 +6,7 @@ use super::issue::issue_detail_new;
 use super::pull::{pull_detail_new, pull_refresh};
 use super::pull_header::{pull_body, run_target};
 use super::pull_loading::{board_row, conv_load, send};
-use super::pull_preview::{delete_run_done, run_open, run_pick_profile, run_start};
+use super::pull_preview::{delete_run_done, run_open, run_pick_profile, run_start, web_reload};
 use super::pull_review_writes::{
     review_approvals_action, review_edit, review_edit_cancel, review_edit_save, review_set_handled, reviews_writing,
 };
@@ -246,11 +246,7 @@ pub(crate) fn pull_action(s: &mut PullScreen, cx: &Cx, action: i32, arg: isize, 
             }
             cx.relayout();
         }
-        ACT_WEB_RELOAD => {
-            if let Some(web) = &mut s.web {
-                web.reload();
-            }
-        }
+        ACT_WEB_RELOAD => web_reload(s, cx),
         ACT_WEB_BACK => {
             if let Some(web) = &mut s.web {
                 web.back();
@@ -262,8 +258,8 @@ pub(crate) fn pull_action(s: &mut PullScreen, cx: &Cx, action: i32, arg: isize, 
             }
         }
         ACT_RUN_PROFILE => run_pick_profile(s, cx, pt),
+        ACT_RUN_RETRY if s.retry.covers() => web_reload(s, cx),
         ACT_RUN_RETRY => run_start(s, cx),
-        ACT_RUN_PREVIEW => s.preview_record.open(),
         ACT_WEB_BROWSER => {
             let url = s.web.as_ref().and_then(|w| w.url()).or(s.run_url.as_deref());
             if let Some(url) = url {

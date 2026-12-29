@@ -19,11 +19,14 @@ fn origin(url: &str) -> Option<&str> {
     Some(&url[..scheme.len() + 3 + end])
 }
 
+/// Whether two web addresses share their scheme, host and port.
+pub fn same_origin(a: &str, b: &str) -> bool {
+    origin(a).zip(origin(b)).is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
+}
+
 /// Whether the shared browser is showing a page within this preview.
 pub fn preview_page(record: &Json, url: &str) -> bool {
-    safe_browser_url(url) && origin(url).is_some_and(|page| {
-        preview_links(record).filter_map(origin).any(|link| link.eq_ignore_ascii_case(page))
-    })
+    safe_browser_url(url) && preview_links(record).any(|link| same_origin(link, url))
 }
 
 pub(crate) fn video_segment(segment: &str) -> bool {

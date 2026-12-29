@@ -35,8 +35,10 @@ const CTRL_GET_CORE: usize = 25;
 const CORE_GET_SOURCE: usize = 4;
 const CORE_NAVIGATE: usize = 5;
 const CORE_NAVIGATE_TO_STRING: usize = 6;
+const CORE_ADD_NAVIGATION_STARTING: usize = 7;
 const CORE_ADD_SOURCE_CHANGED: usize = 11;
 const CORE_ADD_HISTORY_CHANGED: usize = 13;
+const CORE_ADD_NAVIGATION_COMPLETED: usize = 15;
 const CORE_EXECUTE_SCRIPT: usize = 29;
 const CORE_RELOAD: usize = 31;
 const CORE_GET_CAN_GO_BACK: usize = 38;
@@ -50,10 +52,36 @@ const CORE_ADD_WEB_RESOURCE_REQUESTED_FILTER: usize = 57;
 const ARGS_GET_REQUEST: usize = 3;
 const ARGS_PUT_RESPONSE: usize = 5;
 const REQUEST_GET_URI: usize = 3;
+const REQUEST_GET_METHOD: usize = 5;
 const REQUEST_GET_HEADERS: usize = 9;
 const HEADERS_SET_HEADER: usize = 6;
-// COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL
+// ICoreWebView2NavigationStartingEventArgs
+const STARTING_GET_URI: usize = 3;
+const STARTING_GET_IS_REDIRECTED: usize = 5;
+const STARTING_GET_NAVIGATION_ID: usize = 9;
+// ICoreWebView2NavigationCompletedEventArgs, ICoreWebView2NavigationCompletedEventArgs2
+const COMPLETED_GET_WEB_ERROR_STATUS: usize = 4;
+const COMPLETED_GET_NAVIGATION_ID: usize = 5;
+const COMPLETED2_GET_HTTP_STATUS_CODE: usize = 6;
+const COMPLETED_ARGS_2: GUID = GUID::from_u128(0xfdf8b738_ee1e_4db2_a329_8d7d7b74d792);
+// COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT
 const RESOURCE_CONTEXT_ALL: i32 = 0;
+const RESOURCE_CONTEXT_DOCUMENT: i32 = 1;
+// COREWEBVIEW2_WEB_ERROR_STATUS, the ones where nothing answered. A navigation that became a download ends in
+// CONNECTION_ABORTED (9) and one that gave way to another in OPERATION_CANCELED (14): neither is a failure.
+pub(crate) const WEB_ERROR_SERVER_UNREACHABLE: i32 = 6;
+pub(crate) const WEB_ERROR_TIMEOUT: i32 = 7;
+pub(crate) const WEB_ERROR_INVALID_SERVER_RESPONSE: i32 = 8;
+pub(crate) const WEB_ERROR_CONNECTION_RESET: i32 = 10;
+pub(crate) const WEB_ERROR_DISCONNECTED: i32 = 11;
+pub(crate) const WEB_ERROR_CANNOT_CONNECT: i32 = 12;
+pub(crate) const WEB_ERROR_HOST_NAME_NOT_RESOLVED: i32 = 13;
+
+/// Whether the page is Cloudflare's own error page. A 503 may be the app's (maintenance mode) or Cloudflare's, and
+/// Cloudflare documents its name in the page as what tells them apart. Only where its pages write it: an app's page may
+/// mention Cloudflare too, in the address of a script.
+const CLOUDFLARE_PAGE_SCRIPT: &str = "!!document.querySelector('#cf-wrapper, #cf-error-details') || \
+    Array.from(document.querySelectorAll('center')).some(e => /^cloudflare(-nginx)?$/i.test(e.textContent.trim()))";
 
 /// Intercepted only by the player that owns the downloaded recording.
 pub(crate) const VIDEO_RESOURCE_URL: &str = "https://briareus-video.invalid/recording.webm";
@@ -88,6 +116,30 @@ impl AccessToken {
         preview_access_applies(url, &self.suffix)
             .then_some([("CF-Access-Client-Id", self.id.as_str()), ("CF-Access-Client-Secret", self.secret.as_str())])
     }
+}
+
+/// How a navigation ended.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Outcome {
+    /// The HTTP status, or 0 when nothing answered.
+    pub(crate) status: i32,
+    /// COREWEBVIEW2_WEB_ERROR_STATUS.
+    pub(crate) error: i32,
+    /// A 503 whose page is Cloudflare's own, not the app's.
+    pub(crate) cloudflare: bool,
+}
+
+/// The main frame's latest navigation. Frames and subresources have events of their own, which are not listened to.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Navigation {
+    pub(crate) id: u64,
+    /// The address it started at, and the one its redirects led to.
+    pub(crate) asked: String,
+    pub(crate) url: String,
+    /// It sends a form, so it is not to be repeated.
+    pub(crate) posted: bool,
+    /// `None` while it loads.
+    pub(crate) outcome: Option<Outcome>,
 }
 
 /// The addresses the page reported, newest last. Append-only, so [`WebView::url`] can lend one while later ones
@@ -157,6 +209,11 @@ struct Inner {
     can_back: Cell<bool>,
     can_forward: Cell<bool>,
     access: Option<AccessToken>,
+    /// It shows a run's preview: its navigations are followed.
+    preview: bool,
+    navigation: RefCell<Option<Navigation>>,
+    /// The end of a navigation whose page is being asked whose it is.
+    unsettled: Cell<Option<(u64, Outcome)>>,
     video: Option<Rc<Vec<u8>>>,
     environment: OnceCell<IUnknown>,
     changed: RefCell<Option<Rc<dyn Fn()>>>,
@@ -195,7 +252,24 @@ impl Inner {
         let Some(core) = self.core() else { return false };
         let address = utf8_to_wide(url);
         // SAFETY: ICoreWebView2::Navigate(LPCWSTR) on a live interface, with a NUL-terminated string.
-        unsafe { call_navigate(&core, address.as_ptr()) }.is_ok()
+        let started = unsafe { call_navigate(&core, address.as_ptr()) }.is_ok();
+        if started {
+            self.loading();
+        }
+        started
+    }
+    /// A navigation was asked for: how the last one ended no longer counts, before the browser reports the new one.
+    fn loading(&self) {
+        if let Some(navigation) = self.navigation.borrow_mut().as_mut() {
+            navigation.outcome = None;
+        }
+    }
+    fn settle(&self, id: u64, outcome: Outcome) {
+        match self.navigation.borrow_mut().as_mut().filter(|n| n.id == id) {
+            Some(navigation) => navigation.outcome = Some(outcome),
+            None => return,
+        }
+        self.notify();
     }
     fn navigate_to_string(&self, core: &IUnknown) -> HRESULT {
         // SAFETY: NavigateToString on the live ICoreWebView2, with NUL-terminated HTML.
@@ -226,6 +300,8 @@ type PutHwnd = unsafe extern "system" fn(Unknown, HWND) -> HRESULT;
 type GetPtr = unsafe extern "system" fn(Unknown, *mut Unknown) -> HRESULT;
 type GetString = unsafe extern "system" fn(Unknown, *mut PWSTR) -> HRESULT;
 type GetBool = unsafe extern "system" fn(Unknown, *mut BOOL) -> HRESULT;
+type GetI32 = unsafe extern "system" fn(Unknown, *mut i32) -> HRESULT;
+type GetU64 = unsafe extern "system" fn(Unknown, *mut u64) -> HRESULT;
 type PutString = unsafe extern "system" fn(Unknown, PCWSTR) -> HRESULT;
 type ExecuteScript = unsafe extern "system" fn(Unknown, PCWSTR, Unknown) -> HRESULT;
 type AddHandler = unsafe extern "system" fn(Unknown, Unknown, *mut i64) -> HRESULT;
@@ -386,6 +462,133 @@ unsafe extern "system" fn page_changed(h: *mut Handler, _sender: Unknown, _args:
 static PAGE_CHANGED: HandlerVtbl<EventFn> =
     HandlerVtbl { query_interface: handler_qi, add_ref: handler_add_ref, release: handler_release, invoke: page_changed };
 
+/// NavigationStarting: a new page, or the redirect of the one being opened.
+unsafe extern "system" fn navigation_starting(h: *mut Handler, _sender: Unknown, args: Unknown) -> HRESULT {
+    // SAFETY: WebView2 invokes a live handler.
+    let wv = unsafe { state(h) };
+    if wv.closed.get() || args.is_null() {
+        return S_OK;
+    }
+    let (mut id, mut redirected, mut uri) = (0u64, BOOL(0), PWSTR::null());
+    // SAFETY: getters of the event's ICoreWebView2NavigationStartingEventArgs, borrowed for the call; the string is
+    // ours to free.
+    let url = unsafe {
+        if method::<GetU64>(args, STARTING_GET_NAVIGATION_ID)(args, &mut id).is_err()
+            || method::<GetBool>(args, STARTING_GET_IS_REDIRECTED)(args, &mut redirected).is_err()
+            || method::<GetString>(args, STARTING_GET_URI)(args, &mut uri).is_err()
+        {
+            return S_OK;
+        }
+        take_string(uri).unwrap_or_default()
+    };
+    {
+        let mut navigation = wv.navigation.borrow_mut();
+        match navigation.as_mut().filter(|n| redirected.as_bool() && n.id == id) {
+            Some(navigation) => navigation.url = url,
+            None => *navigation = Some(Navigation { id, asked: url.clone(), url, ..Default::default() }),
+        }
+    }
+    wv.notify();
+    S_OK
+}
+
+static NAVIGATION_STARTING: HandlerVtbl<EventFn> =
+    HandlerVtbl { query_interface: handler_qi, add_ref: handler_add_ref, release: handler_release, invoke: navigation_starting };
+
+/// NavigationCompleted: how the main frame's navigation ended.
+unsafe extern "system" fn navigation_completed(h: *mut Handler, _sender: Unknown, args: Unknown) -> HRESULT {
+    // SAFETY: WebView2 invokes a live handler.
+    let wv = unsafe { state(h) };
+    if wv.closed.get() {
+        return S_OK;
+    }
+    let (mut id, mut outcome) = (0u64, Outcome::default());
+    // SAFETY: the event's ICoreWebView2NavigationCompletedEventArgs, borrowed for the call, and its getters; the newer
+    // interface, where the runtime has it, is owned and released by the wrapper.
+    unsafe {
+        let Some(event) = IUnknown::from_raw_borrowed(&args) else { return S_OK };
+        if method::<GetU64>(args, COMPLETED_GET_NAVIGATION_ID)(args, &mut id).is_err()
+            || method::<GetI32>(args, COMPLETED_GET_WEB_ERROR_STATUS)(args, &mut outcome.error).is_err()
+        {
+            return S_OK;
+        }
+        let mut newer: Unknown = std::ptr::null_mut();
+        if event.query(&COMPLETED_ARGS_2, &mut newer).is_ok()
+            && let Some(newer) = owned(newer)
+        {
+            let _ = method::<GetI32>(newer.as_raw(), COMPLETED2_GET_HTTP_STATUS_CODE)(newer.as_raw(), &mut outcome.status);
+        }
+    }
+    // Only the page can say whose a 503 is.
+    if outcome.status == 503
+        && let Some(core) = wv.core()
+    {
+        wv.unsettled.set(Some((id, outcome)));
+        if execute_script(&core, CLOUDFLARE_PAGE_SCRIPT, handler_new(&PAGE_CHECKED, wv)).is_ok() {
+            return S_OK;
+        }
+    }
+    wv.settle(id, outcome);
+    S_OK
+}
+
+static NAVIGATION_COMPLETED: HandlerVtbl<EventFn> =
+    HandlerVtbl { query_interface: handler_qi, add_ref: handler_add_ref, release: handler_release, invoke: navigation_completed };
+
+/// [`CLOUDFLARE_PAGE_SCRIPT`]'s answer, as JSON. Without one, the page is taken for the app's and left as it is.
+unsafe extern "system" fn page_checked(h: *mut Handler, hr: HRESULT, result: PCWSTR) -> HRESULT {
+    // SAFETY: WebView2 invokes a live handler.
+    let wv = unsafe { state(h) };
+    if wv.closed.get() {
+        return S_OK;
+    }
+    // SAFETY: a NUL-terminated string borrowed for the call, or NULL.
+    let cloudflare = hr.is_ok() && !result.is_null() && unsafe { result.to_string() }.is_ok_and(|answer| answer == "true");
+    if let Some((id, outcome)) = wv.unsettled.take() {
+        wv.settle(id, Outcome { cloudflare, ..outcome });
+    }
+    S_OK
+}
+
+static PAGE_CHECKED: HandlerVtbl<ScriptCompletedFn> =
+    HandlerVtbl { query_interface: handler_qi, add_ref: handler_add_ref, release: handler_release, invoke: page_checked };
+
+/// Runs JavaScript in the current document; `handler` (released here) gets its result.
+fn execute_script(core: &IUnknown, script: &str, handler: *mut Handler) -> HRESULT {
+    let script = utf8_to_wide(script);
+    let raw = core.as_raw();
+    // SAFETY: ExecuteScript on the live ICoreWebView2, with a NUL-terminated script and a handler it AddRefs.
+    unsafe {
+        let hr = method::<ExecuteScript>(raw, CORE_EXECUTE_SCRIPT)(raw, PCWSTR(script.as_ptr()), handler as Unknown);
+        handler_release(handler);
+        hr
+    }
+}
+
+/// Marks the navigation under way when `request`, for `url`, is its page's and sends a form.
+///
+/// # Safety
+/// `request` is a live ICoreWebView2WebResourceRequest.
+unsafe fn note_method(wv: &Inner, request: &IUnknown, url: &str) {
+    let page = |address: &str| address.split('#').next() == url.split('#').next();
+    if !wv.navigation.borrow().as_ref().is_some_and(|n| n.outcome.is_none() && page(&n.asked)) {
+        return;
+    }
+    let mut name = PWSTR::null();
+    // SAFETY: as the caller promises; the string is ours to free.
+    let name = unsafe {
+        if method::<GetString>(request.as_raw(), REQUEST_GET_METHOD)(request.as_raw(), &mut name).is_err() {
+            return;
+        }
+        take_string(name)
+    };
+    if name.is_some_and(|name| name != "GET")
+        && let Some(navigation) = wv.navigation.borrow_mut().as_mut()
+    {
+        navigation.posted = true;
+    }
+}
+
 /// WebResourceRequested: every request the page makes, the page itself included. One to a preview host carries the
 /// Cloudflare Access service token, so Access lets it through without a sign-in.
 unsafe extern "system" fn resource_requested(h: *mut Handler, _sender: Unknown, args: Unknown) -> HRESULT {
@@ -407,6 +610,7 @@ unsafe extern "system" fn resource_requested(h: *mut Handler, _sender: Unknown, 
             return S_OK;
         }
         let Some(url) = take_string(uri) else { return S_OK };
+        note_method(wv, &request, &url);
         if url == VIDEO_RESOURCE_URL
             && let (Some(video), Some(env)) = (&wv.video, wv.environment.get())
         {
@@ -485,13 +689,23 @@ unsafe extern "system" fn controller_created(h: *mut Handler, hr: HRESULT, contr
         add_handler(&core, CORE_ADD_SOURCE_CHANGED, ev);
         add_handler(&core, CORE_ADD_HISTORY_CHANGED, ev);
         handler_release(ev);
-        if wv.access.is_some() || wv.video.is_some() {
+        if wv.preview {
+            let starting = handler_new(&NAVIGATION_STARTING, wv);
+            add_handler(&core, CORE_ADD_NAVIGATION_STARTING, starting);
+            handler_release(starting);
+            let completed = handler_new(&NAVIGATION_COMPLETED, wv);
+            add_handler(&core, CORE_ADD_NAVIGATION_COMPLETED, completed);
+            handler_release(completed);
+        }
+        if wv.preview || wv.video.is_some() {
             let rr = handler_new(&RESOURCE_REQUESTED, wv);
             add_handler(&core, CORE_ADD_WEB_RESOURCE_REQUESTED, rr);
             handler_release(rr);
             let resource = if wv.video.is_some() { utf8_to_wide(VIDEO_RESOURCE_URL) } else { utf8_to_wide("*") };
+            // Without a token to send, only the page's own request matters: whether it sends a form.
+            let context = if wv.access.is_some() || wv.video.is_some() { RESOURCE_CONTEXT_ALL } else { RESOURCE_CONTEXT_DOCUMENT };
             let hr = method::<AddFilter>(core.as_raw(), CORE_ADD_WEB_RESOURCE_REQUESTED_FILTER)(
-                core.as_raw(), PCWSTR(resource.as_ptr()), RESOURCE_CONTEXT_ALL,
+                core.as_raw(), PCWSTR(resource.as_ptr()), context,
             );
             if hr.is_err() && wv.video.is_some() {
                 wv.fail("The browser would not load the recording", hr);
@@ -645,8 +859,9 @@ impl WeakWebView {
 
 impl WebView {
     /// Starts a browser as a child of `parent` that opens `url` once it is ready. `changed` is called on the UI thread
-    /// whenever the page's title, address or the browser's state changes. `access` may be `None`; it is copied. A
-    /// failure shows in [`WebView::error`] (C `webview_new`). Tests never start the runtime.
+    /// whenever the page's title, address or the browser's state changes. `access` is given for a run's preview, even
+    /// with no token in it; it is copied, and the page's navigations show in [`WebView::navigation`]. A failure shows in
+    /// [`WebView::error`] (C `webview_new`). Tests never start the runtime.
     pub fn new(parent: HWND, url: &str, access: Option<&WebViewAccess>, changed: Box<dyn Fn()>) -> WebView {
         Self::start(parent, url, false, access, None, changed)
     }
@@ -680,6 +895,9 @@ impl WebView {
             can_back: Cell::new(false),
             can_forward: Cell::new(false),
             access: AccessToken::from_access(access),
+            preview: access.is_some(),
+            navigation: RefCell::new(None),
+            unsettled: Cell::new(None),
             video,
             environment: OnceCell::new(),
             changed: RefCell::new(Some(changed)),
@@ -730,14 +948,7 @@ impl WebView {
     /// Runs JavaScript asynchronously in the current document and discards the result.
     pub fn execute_script(&self, script: &str) {
         let Some(core) = self.inner.core() else { return };
-        let script = utf8_to_wide(script);
-        let handler = handler_new(&SCRIPT_COMPLETED, &self.inner);
-        let raw = core.as_raw();
-        // SAFETY: ExecuteScript on the live ICoreWebView2, with a NUL-terminated script and a handler it AddRefs.
-        unsafe {
-            let _ = method::<ExecuteScript>(raw, CORE_EXECUTE_SCRIPT)(raw, PCWSTR(script.as_ptr()), handler as Unknown);
-            handler_release(handler);
-        }
+        let _ = execute_script(&core, script, handler_new(&SCRIPT_COMPLETED, &self.inner));
     }
 
     /// Moves the browser into another window, as a page moves into a window of its own; its bounds are set again after.
@@ -764,7 +975,9 @@ impl WebView {
                 let _ = self.inner.navigate_to_string(&core);
             } else {
                 // SAFETY: Reload on the live ICoreWebView2.
-                let _ = unsafe { call0(&core, CORE_RELOAD) };
+                if unsafe { call0(&core, CORE_RELOAD) }.is_ok() {
+                    self.inner.loading();
+                }
             }
         }
     }
@@ -800,6 +1013,17 @@ impl WebView {
     /// Why the browser could not start, or `None`.
     pub fn error(&self) -> Option<&str> {
         self.inner.error.get().map(String::as_str)
+    }
+
+    /// A run preview's latest navigation; `None` until the first starts, and in any other browser.
+    pub(crate) fn navigation(&self) -> Option<Navigation> {
+        self.inner.navigation.borrow().clone()
+    }
+
+    /// The browser of a test never navigates: the test says what it did.
+    #[cfg(test)]
+    pub(crate) fn set_navigation(&self, navigation: Navigation) {
+        *self.inner.navigation.borrow_mut() = Some(navigation);
     }
 
     /// The page's address as the browser reports it; `None` until it has.
@@ -860,5 +1084,25 @@ mod tests {
         drop(web);
         assert!(!weak.navigate("https://y.example"));
         assert_eq!(changed.get(), 0);
+    }
+
+    #[test]
+    fn only_the_latest_navigation_is_settled() {
+        let changed = Rc::new(Cell::new(0));
+        let c = changed.clone();
+        let web = WebView::new(HWND::default(), "https://x.example", None, Box::new(move || c.set(c.get() + 1)));
+        assert_eq!(web.navigation(), None);
+        web.set_navigation(Navigation { id: 2, ..Default::default() });
+        let bad = Outcome { status: 502, ..Default::default() };
+        // The end of the one it took over from.
+        web.inner.settle(1, bad);
+        assert_eq!(web.navigation().unwrap().outcome, None);
+        assert_eq!(changed.get(), 0);
+        web.inner.settle(2, bad);
+        assert_eq!(web.navigation().unwrap().outcome, Some(bad));
+        assert_eq!(changed.get(), 1);
+        // Asked again: how it ended no longer counts.
+        web.inner.loading();
+        assert_eq!(web.navigation().unwrap().outcome, None);
     }
 }
