@@ -571,7 +571,7 @@ pub(crate) fn board_open_run(s: &mut PullsScreen, cx: &Cx, index: usize) {
 
 /// Resolve a PR link after navigation has chosen its destination window. A full view opened in
 /// another top-level window keeps its own state. Explicit links to a detached tab raise that tab.
-pub(crate) fn prepare_navigation(screen: ScreenRef, main: bool) -> Option<ScreenRef> {
+pub(crate) fn prepare_navigation(screen: ScreenRef, source_window: Option<&crate::pane::Pane>) -> Option<ScreenRef> {
     let Some(id) = screen.id().filter(|id| id.starts_with("pull:")) else { return Some(screen) };
     let Some(tab) = screen.with_as::<PullScreen, _>(|s, _| s.tab) else { return Some(screen) };
     if matches!(tab, PR_TAB_CODE_REVIEWS | PR_TAB_RUN)
@@ -579,11 +579,8 @@ pub(crate) fn prepare_navigation(screen: ScreenRef, main: bool) -> Option<Screen
     {
         screen.destroy();
         store::defer(move || {
-            if window.depth() > 1 {
-                window.pop_to_root();
-            }
-            tabs::reveal(&window);
-            if window.depth() == 1 && let Some(view) = window.root() {
+            let Some(view) = window.root() else { return };
+            if window.pop_to_screen(&view) {
                 view.with_as::<PullScreen, _>(|s, cx| {
                     if tab == PR_TAB_CODE_REVIEWS {
                         super::pull_reviews::review_close(s, cx);
@@ -592,46 +589,55 @@ pub(crate) fn prepare_navigation(screen: ScreenRef, main: bool) -> Option<Screen
                     }
                 });
             }
+            tabs::reveal(&window);
         });
         return None;
     }
-    let Some(existing) = main.then(|| tabs::detached_pull(id)).flatten() else { return Some(screen) };
-    let kept = tabs::full_view(&existing);
-    if let Some(pane) = kept.as_ref().and_then(ScreenRef::pane)
-        && crate::detached::pane(&pane)
-    {
+    let Some(existing) = tabs::detached_pull(id, source_window) else { return Some(screen) };
+    let Some(kept) = tabs::full_view(&existing) else {
+        if source_window.is_some() {
+            return Some(screen);
+        }
+        let result = existing.share(id, None);
         screen.destroy();
-        store::defer(move || crate::detached::raise(&pane));
-        return None;
-    }
-    let result = kept.clone().unwrap_or_else(|| existing.share(id, None));
+        result.call(move |s, cx| select_link_tab(s, cx, tab));
+        return Some(result);
+    };
+    let Some(pane) = kept.pane().filter(|pane| pane.contains_screen(&kept)) else { return Some(screen) };
     screen.destroy();
-    let kept_selection = kept.is_some();
-    result.call(move |s, cx| {
-        let Some(s) = s.as_any_mut().downcast_mut::<PullScreen>() else { return };
-        if kept_selection && tab == PR_TAB_BODY {
+    // Navigation can originate inside the covering page's callback. Let it finish before checking
+    // its leave guard or changing the pane that supplied the link.
+    store::defer(move || {
+        if !pane.pop_to_screen(&kept) {
             return;
         }
-        tabs::save_scroll(s, cx);
-        tabs::hide_content(s, cx);
-        s.tab = tab;
-        if tab == PR_TAB_CODE_REVIEWS {
-            super::pull_reviews::review_close(s, cx);
+        if tab != PR_TAB_BODY {
+            kept.call(move |s, cx| select_link_tab(s, cx, tab));
         }
-        if tab == PR_TAB_RUN {
-            if cx.pane().is_some() {
-                run_open(s, cx);
-            } else {
-                s.open_run_on_show = true;
-            }
+        if crate::detached::pane(&pane) {
+            tabs::reveal(&pane);
+        } else {
+            app::reveal_detail();
         }
-        activate_tab(s, cx);
-        tabs::restore_scroll(s, cx);
     });
-    if kept.is_some() {
-        app::reveal_detail();
-        None
-    } else {
-        Some(result)
+    None
+}
+
+fn select_link_tab(screen: &mut dyn Screen, cx: &Cx, tab: i32) {
+    let Some(s) = screen.as_any_mut().downcast_mut::<PullScreen>() else { return };
+    tabs::save_scroll(s, cx);
+    tabs::hide_content(s, cx);
+    s.tab = tab;
+    if tab == PR_TAB_CODE_REVIEWS {
+        super::pull_reviews::review_close(s, cx);
     }
+    if tab == PR_TAB_RUN {
+        if cx.pane().is_some() {
+            run_open(s, cx);
+        } else {
+            s.open_run_on_show = true;
+        }
+    }
+    activate_tab(s, cx);
+    tabs::restore_scroll(s, cx);
 }

@@ -253,7 +253,7 @@ fn log_events_done(s: &mut PullScreen, cx: &Cx, req: Request) {
     }
     let events = req.result.as_ref().unwrap_or(&NULL).get("events");
     if run_log_add_events(&mut s.log, events) {
-        cx.relayout();
+        relayout_run(s, cx);
     }
 }
 
@@ -318,16 +318,34 @@ pub(crate) fn run_changed(cx: &Cx) {
     cx.header_changed();
 }
 
-/// What the browser calls when its page or state changes: the tab is laid out again while the screen is on top
-/// (C `screen_pulls_web_changed`).
+/// Log and browser events repaint only the visible pane that owns Run.
+fn relayout_run(s: &PullScreen, cx: &Cx) {
+    let pane = if let Some(detached) = super::pull_tabs_window::window_for(s, PR_TAB_RUN) {
+        (detached.depth() == 1).then_some(detached)
+    } else {
+        let docked_tab = if s.view_tab.is_some() { s.saved_tab } else { s.tab };
+        if docked_tab != PR_TAB_RUN {
+            return;
+        }
+        cx.screen().presentations().into_iter().filter(|view| view.view().is_none()).find_map(|view| {
+            view.pane().filter(|pane| pane.top().as_ref() == Some(&view))
+        })
+    };
+    if let Some(pane) = pane.filter(crate::pane::Pane::is_shown) {
+        pane.relayout();
+    }
+}
+
+/// The browser can finish loading after its view has been covered or moved to another pane.
 pub(crate) fn web_changed(cx: &Cx) -> Box<dyn Fn()> {
     let target = cx.screen().callback_screen();
     Box::new(move || {
         if let Some(screen) = target() {
-            for pane in screen.presentations().into_iter().filter_map(|view| view.pane()) {
-                pane.relayout();
-                pane.header_changed();
-            }
+            screen.call(|s, cx| {
+                if let Some(s) = s.as_any_mut().downcast_mut::<PullScreen>() {
+                    relayout_run(s, cx);
+                }
+            });
         }
     })
 }

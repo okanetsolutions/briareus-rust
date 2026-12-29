@@ -50,9 +50,10 @@ pub(super) fn detached_tab(id: &str, tab: i32) -> Option<Pane> {
     detached::find(&format!("{id}:tab:{tab}"))
 }
 
-pub(super) fn detached_pull(id: &str) -> Option<ScreenRef> {
+pub(super) fn detached_pull(id: &str, source: Option<&Pane>) -> Option<ScreenRef> {
     [PR_TAB_BODY, PR_TAB_CONVERSATION, PR_TAB_SESSIONS, PR_TAB_FILES, PR_TAB_CODE_REVIEWS, PR_TAB_RUN]
-        .into_iter().find_map(|tab| detached_tab(id, tab).and_then(|pane| pane.root()))
+        .into_iter().filter_map(|tab| detached_tab(id, tab).and_then(|pane| pane.root()))
+        .find(|tab| source.is_none_or(|pane| full_view(tab).and_then(|full| full.pane()).as_ref() == Some(pane)))
 }
 
 pub(super) fn tab_visible(s: &PullScreen, tab: i32) -> bool {
@@ -126,8 +127,7 @@ fn reattach(window: &Pane, origin: &WeakPane) -> Option<HWND> {
         return None;
     }
     let full = full_view(&view);
-    if full.as_ref().is_some_and(|full| full.pane().is_none_or(|pane| pane.top().as_ref() != Some(full))) {
-        // The host already has this full view underneath another page. Keep both stacks intact.
+    if full.as_ref().is_some_and(|full| full.pane().is_none_or(|pane| !pane.contains_screen(full))) {
         return None;
     }
     let id = view.with_as::<PullScreen, _>(|s, cx| {
@@ -151,14 +151,20 @@ fn reattach(window: &Pane, origin: &WeakPane) -> Option<HWND> {
         }
         full
     };
-    let host = main.pane().filter(|pane| pane.top().as_ref() == Some(&main))?;
+    let host = main.pane().filter(|pane| pane.contains_screen(&main))?;
     // SAFETY: querying the destination pane's own top-level window.
     let root = unsafe { GetAncestor(host.hwnd(), GA_ROOT) };
     // Select after the detached pane has gone, so selecting this tab cannot raise its old window.
     let main = main.downgrade();
     store::defer(move || {
         if let Some(main) = main.upgrade() {
+            let current = main.pane().is_some_and(|pane| pane.top().as_ref() == Some(&main));
             main.with_as::<PullScreen, _>(|s, cx| {
+                if !current {
+                    // The tab is back in its host. Leave the page above it, and its controls, alone.
+                    s.tab = tab;
+                    return;
+                }
                 if s.tab != tab {
                     save_scroll(s, cx);
                     hide_content(s, cx);
@@ -167,10 +173,10 @@ fn reattach(window: &Pane, origin: &WeakPane) -> Option<HWND> {
                 super::pull::activate_tab(s, cx);
                 restore_scroll(s, cx);
             });
-            if root == app::window() {
+            if current && root == app::window() {
                 app::reveal_detail();
             }
-            if let Some(hwnd) = main.pane().filter(Pane::is_shown).map(|pane| pane.hwnd()) {
+            if current && let Some(hwnd) = main.pane().filter(Pane::is_shown).map(|pane| pane.hwnd()) {
                 // SAFETY: the tab has been restored to this pane.
                 let _ = unsafe { SetFocus(Some(hwnd)) };
             }
@@ -579,7 +585,7 @@ mod tests {
         app::show_detail(other.clone());
         assert!(!first.is_live());
         done.expect("pending completion")("completion retained".into());
-        let reopened = super::super::pull::prepare_navigation(pull_detail_new(&project, 12, None, None), true).unwrap();
+        let reopened = super::super::pull::prepare_navigation(pull_detail_new(&project, 12, None, None), None).unwrap();
         assert_eq!(reopened.presentations().len(), 3);
         reopened.destroy();
         for (pane, tab) in [(&body, PR_TAB_BODY), (&reviews, PR_TAB_CODE_REVIEWS)] {
@@ -765,6 +771,126 @@ mod tests {
         assert!(!app::browser_expanded());
         assert!(detail.is_shown());
         assert!(detail.top().unwrap().has_id("pull:example/board#12"));
+    }
+
+    #[test]
+    fn links_reveal_a_covered_pull_and_docking_keeps_the_covering_page() {
+        let _fixture = ScreenFixture::new(vec![]);
+        let main = app::open_test_window(1200, 900);
+        let _main_window = MainWindow;
+        // SAFETY: showing this test's window.
+        unsafe { let _ = ShowWindow(main, SW_SHOWNOACTIVATE); }
+        let project = Project { repo: "example/covered".into(), ..Default::default() };
+        let detail = app::detail_pane().unwrap();
+        let pull = pull_detail_new(&project, 12, None, None);
+        app::show_detail(pull.clone());
+        button_key(&detail, BUTTON_BASE + PR_TAB_BODY);
+
+        let cover = pull_detail_new(&project, 34, None, None);
+        app::push_detail(cover.clone());
+        app::push_from(&cover, pull_detail_new(&project, 12, None, None));
+        store::dispatch();
+        assert_eq!(detail.top().as_ref(), Some(&pull));
+        assert_eq!(detail.depth(), 1);
+
+        button_key(&detail, BUTTON_BASE + PR_TAB_CODE_REVIEWS);
+        let cover = pull_detail_new(&project, 56, None, None);
+        app::push_detail(cover.clone());
+        let reviews = detached_tab("pull:example/covered#12", PR_TAB_CODE_REVIEWS).unwrap();
+        // SAFETY: sending the close message to the test's own detached window.
+        unsafe { SendMessageW(GetAncestor(reviews.hwnd(), GA_ROOT), WM_CLOSE, None, None); }
+        store::dispatch();
+        assert!(detached_tab("pull:example/covered#12", PR_TAB_CODE_REVIEWS).is_none());
+        assert_eq!(detail.top().as_ref(), Some(&cover));
+        assert_eq!(detail.depth(), 2);
+        assert_eq!(pull.with_as::<PullScreen, _>(|s, _| s.tab), Some(PR_TAB_CODE_REVIEWS));
+        detail.pop();
+        assert_eq!(detail.top().as_ref(), Some(&pull));
+    }
+
+    #[test]
+    fn board_run_targets_the_covered_full_pull_in_its_own_window() {
+        let fixture = ScreenFixture::new(vec![briareus_core::models::Route {
+            method: "POST".into(), path: "/pulls/{prNumber}/serve".into(), access: "manage".into(),
+        }]);
+        assert!(store::supports("serve_pull"));
+        fixture.state().block_write = true;
+        let main = app::open_test_window(1200, 900);
+        let _main_window = MainWindow;
+        // SAFETY: showing this test's window.
+        unsafe { let _ = ShowWindow(main, SW_SHOWNOACTIVATE); }
+        let project = Project { repo: "example/board-run".into(), ..Default::default() };
+        let board = crate::screens::pulls::new(&project);
+        app::show_detail(board.clone());
+        let root = crate::screens::placeholder_screen_new();
+        let origin = detached::open(root.clone(), None, false).unwrap();
+        let pull = super::super::pull::pull_code_reviews_new(&project, 12);
+        app::push_from(&root, pull.clone());
+        button_key(&origin, BUTTON_BASE + PR_TAB_BODY);
+        let cover = pull_detail_new(&project, 34, None, None);
+        app::push_from(&pull, cover.clone());
+        assert_eq!(origin.top().as_ref(), Some(&cover));
+
+        board.with_as::<PullsScreen, _>(|s, cx| {
+            let rows = Json::parse_str(r#"[{"number":12,"title":"Workspace fixture"}]"#).unwrap();
+            s.pulls = briareus_core::board::pull_summaries_parse(&rows);
+            super::super::pull::board_open_run(s, cx, 0);
+        }).unwrap();
+        store::dispatch();
+        assert_eq!(origin.top().as_ref(), Some(&pull));
+        assert_eq!(pull.with_as::<PullScreen, _>(|s, _| s.tab), Some(PR_TAB_RUN));
+        assert_eq!(app::detail_pane().unwrap().top().as_ref(), Some(&board));
+        fixture.resume().set();
+        fixture.pump(1);
+        assert_eq!(fixture.writes(), 1);
+        assert!(fixture.state().url.as_deref().is_some_and(|url| url.contains("/pulls/12/serve")));
+    }
+
+    #[test]
+    fn run_events_do_not_interrupt_a_click_on_another_tab() {
+        let mut fixture = ScreenFixture::new(vec![briareus_core::models::Route {
+            method: "GET".into(), path: "/sessions/{sessionId}".into(), access: "read".into(),
+        }]);
+        assert!(store::supports("session"));
+        fixture.state().read_response = Some(r#"{"events":[{"seq":1,"kind":"setup","text":"Workspace log line"}]}"#.into());
+        let project = Project { repo: "example/input".into(), ..Default::default() };
+        let screen = pull_detail_new(&project, 12, None, None);
+        screen.with_as::<PullScreen, _>(|s, _| {
+            s.run_busy = true;
+            s.run_session = Some("setup-session".to_string());
+            s.pr = Json::parse_str(r#"{"title":"Input fixture","state":"open"}"#).unwrap();
+        });
+        let pane = fixture.mount(&screen);
+        pane.set_root(Some(screen.clone()));
+        pane.layout_now();
+        let item = pane.with_doc(|doc| doc.items.iter().find(|item| {
+            item.action == ACT_PR_TAB && item.arg == PR_TAB_CODE_REVIEWS as isize
+        }).unwrap().rc);
+        let offset = pane.to_content(0, 0);
+        let x = (item.left + item.right) / 2 - offset.x;
+        let y = (item.top + item.bottom) / 2 - offset.y;
+        let point = LPARAM((x | (y << 16)) as isize);
+        // SAFETY: sending the mouse press to the fixture's own pane.
+        unsafe { SendMessageW(pane.hwnd(), WM_LBUTTONDOWN, Some(WPARAM(1)), Some(point)); }
+        assert!(pane.with_doc(|doc| doc.pressed.is_some()));
+        let web_changed = screen.with(|_, cx| super::super::pull_preview::web_changed(cx)).unwrap();
+        web_changed();
+        screen.with_as::<PullScreen, _>(super::super::pull_preview::run_log_tick).unwrap();
+        fixture.pump(1);
+        pane.layout_now();
+        // SAFETY: releasing the mouse on the same document tab.
+        unsafe { SendMessageW(pane.hwnd(), WM_LBUTTONUP, None, Some(point)); }
+        assert_eq!(screen.with_as::<PullScreen, _>(|s, _| s.tab), Some(PR_TAB_CODE_REVIEWS));
+        assert_eq!(screen.with_as::<PullScreen, _>(|s, _| s.log.count()), Some(1));
+        crate::testing::action(&screen, ACT_PR_TAB, PR_TAB_RUN as isize);
+        pane.layout_now();
+        assert!(pane.with_doc(|doc| crate::testing::find(doc, "Workspace log line").is_some()));
+
+        fixture.state().read_response = Some(r#"{"events":[{"seq":2,"kind":"setup","text":"Run remains live"}]}"#.into());
+        screen.with_as::<PullScreen, _>(super::super::pull_preview::run_log_tick).unwrap();
+        fixture.pump(1);
+        pane.layout_now();
+        assert!(pane.with_doc(|doc| crate::testing::find(doc, "Run remains live").is_some()));
     }
 
 }

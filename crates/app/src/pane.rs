@@ -599,6 +599,21 @@ impl Pane {
         self.show_top();
         self.relayout();
     }
+    /// Follow a link back to a screen already in this pane, honoring each page's leave guard.
+    pub(crate) fn pop_to_screen(&self, screen: &ScreenRef) -> bool {
+        while self.contains_screen(screen) {
+            let top = self.top();
+            if top.as_ref() == Some(screen) {
+                return true;
+            }
+            self.pop();
+            if self.top() == top {
+                return false;
+            }
+        }
+        false
+    }
+
     /// Back to the root screen, unless a screen on the way keeps its unsaved changes.
     pub fn pop_to_root(&self) {
         if !self.can_leave() {
