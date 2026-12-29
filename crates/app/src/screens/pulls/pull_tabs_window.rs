@@ -101,7 +101,7 @@ pub(super) fn toggle(cx: &Cx, tab: Option<i32>) {
                 return Err(window);
             }
             if s.tab == tab {
-                s.tab_scroll.insert(tab, (pane.scroll_x(), pane.scroll_y()));
+                s.tab_scroll.insert(tab, pane.scroll_state());
                 hide_content(s, cx);
             } else if tab == PR_TAB_RUN {
                 // Serving is the normal effect of explicitly opening Run.
@@ -109,7 +109,7 @@ pub(super) fn toggle(cx: &Cx, tab: Option<i32>) {
                 super::pull_preview::run_open(s, cx);
                 s.tab = main;
             }
-            Ok((tab_id(s, tab), pull_id(s), s.tab_scroll.get(&tab).copied()))
+            Ok((tab_id(s, tab), pull_id(s), s.tab_scroll.get(&tab).cloned()))
         }) else { return };
         let (id, pr, scroll) = match prepared {
             Ok(prepared) => prepared,
@@ -121,8 +121,8 @@ pub(super) fn toggle(cx: &Cx, tab: Option<i32>) {
         let view = screen.share(&id, Some(tab));
         if let Some(window) = detached::open_tab(view.clone(), &at, reattach) {
             remember(&pr, &view);
-            if let Some((x, y)) = scroll {
-                window.restore_scroll(x, y);
+            if let Some(scroll) = scroll {
+                window.restore_scroll(scroll);
             }
         }
         pane.relayout();
@@ -137,7 +137,7 @@ fn reattach(window: &Pane) -> bool {
     }
     let Some(id) = view.with_as::<PullScreen, _>(|s, cx| {
         if window.depth() == 1 {
-            s.tab_scroll.insert(tab, (window.scroll_x(), window.scroll_y()));
+            s.tab_scroll.insert(tab, window.scroll_state());
         }
         hide_content(s, cx);
         pull_id(s)
@@ -167,6 +167,7 @@ fn reattach(window: &Pane) -> bool {
                 remember(&id, cx.screen());
                 if s.tab != tab {
                     save_scroll(s, cx);
+                    hide_content(s, cx);
                 }
                 s.tab = tab;
                 super::pull::activate_tab(s, cx);
@@ -185,15 +186,14 @@ pub(super) fn save_scroll(s: &mut PullScreen, cx: &Cx) {
     if let Some(pane) = cx.pane()
         && (cx.screen().view().is_some() || window_for(s, s.tab).is_none())
     {
-        s.tab_scroll.insert(s.tab, (pane.scroll_x(), pane.scroll_y()));
+        s.tab_scroll.insert(s.tab, pane.scroll_state());
     }
 }
 
 pub(super) fn restore_scroll(s: &PullScreen, cx: &Cx) {
     if let Some(pane) = cx.pane() {
-        let (x, y) = s.tab_scroll.get(&s.tab).copied().unwrap_or_default();
-        pane.relayout();
-        pane.restore_scroll(x, y);
+        let scroll = s.tab_scroll.get(&s.tab).cloned().unwrap_or_default();
+        pane.restore_scroll(scroll);
     }
 }
 
@@ -431,6 +431,7 @@ mod tests {
     use crate::screens::pulls::pull_detail_new;
     use crate::testing::ScreenFixture;
     use briareus_core::models::Project;
+    use briareus_core::json::Json;
 
     struct MainWindow;
 
@@ -465,7 +466,8 @@ mod tests {
         let lookup = first.callback_screen();
         let mut done = None;
         first.with_as::<PullScreen, _>(|s, cx| {
-            s.body = Some("unsaved view state".into());
+            s.pr = Json::parse_str(r#"{"title":"First PR","state":"open","body":"Body for PR 12"}"#).unwrap();
+            s.body = Some("Body for PR 12".into());
             done = Some(cx.deliver(|s: &mut PullScreen, _, text| s.body_author = Some(text)));
         });
 
@@ -494,7 +496,7 @@ mod tests {
         for (pane, tab) in [(&body, PR_TAB_BODY), (&reviews, PR_TAB_CODE_REVIEWS)] {
             pane.root().unwrap().with_as::<PullScreen, _>(|s, _| {
                 assert_eq!((s.number, s.tab), (12, tab));
-                assert_eq!(s.body.as_deref(), Some("unsaved view state"));
+                assert_eq!(s.body.as_deref(), Some("Body for PR 12"));
                 assert_eq!(s.body_author.as_deref(), Some("completion retained"));
             }).unwrap();
         }

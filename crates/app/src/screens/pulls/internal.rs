@@ -416,7 +416,7 @@ pub(crate) struct PullScreen {
     pub tab: i32,
     pub saved_tab: i32,
     pub view_tab: Option<i32>,
-    pub tab_scroll: std::collections::HashMap<i32, (i32, i32)>,
+    pub tab_scroll: std::collections::HashMap<i32, crate::pane::PaneScroll>,
     pub(super) tab_buttons: std::collections::HashMap<usize, super::pull_tabs_window::TabButtons>,
     /// The description, from `pull_files` when `pull` leaves it out.
     pub body: Option<String>,

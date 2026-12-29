@@ -85,6 +85,14 @@ enum TipTarget {
     Item(usize),
 }
 
+#[derive(Clone, Default)]
+pub(crate) struct PaneScroll {
+    x: i32,
+    y: i32,
+    sticky: i32,
+    regions: Vec<i32>,
+}
+
 #[derive(Default)]
 struct State {
     hwnd: HWND,
@@ -95,6 +103,7 @@ struct State {
     header_stale: bool,
     scroll_y: i32,
     scroll_x: i32,
+    pending_scroll: Option<PaneScroll>,
     content_height: i32,
     stick_bottom: bool,
     show_bottom_button: bool,
@@ -521,6 +530,7 @@ impl Pane {
             st.stack.push(screen);
             st.scroll_y = 0;
             st.scroll_x = 0;
+            st.pending_scroll = None;
             st.stick_bottom = false;
             st.show_bottom_button = false;
         }
@@ -581,6 +591,7 @@ impl Pane {
         {
             let mut st = self.st();
             st.scroll_y = 0;
+            st.pending_scroll = None;
             st.stick_bottom = false;
             st.show_bottom_button = false;
         }
@@ -610,6 +621,7 @@ impl Pane {
             let mut st = self.st();
             st.scroll_y = 0;
             st.scroll_x = 0;
+            st.pending_scroll = None;
             st.stick_bottom = false;
             st.show_bottom_button = false;
         }
@@ -642,6 +654,7 @@ impl Pane {
             st.stack.clear();
             st.scroll_y = 0;
             st.scroll_x = 0;
+            st.pending_scroll = None;
             st.stick_bottom = false;
             st.show_bottom_button = false;
         }
@@ -877,9 +890,18 @@ impl Pane {
             self.set_scroll(scroll_y);
         }
     }
-    pub(crate) fn restore_scroll(&self, x: i32, y: i32) {
-        self.st().scroll_x = x.max(0);
-        self.scroll_after_layout(y);
+    pub(crate) fn scroll_state(&self) -> PaneScroll {
+        self.with_doc(|doc| PaneScroll {
+            x: self.scroll_x(),
+            y: self.scroll_y(),
+            sticky: doc.sticky_scroll(),
+            regions: doc.regions.iter().map(|region| region.scroll).collect(),
+        })
+    }
+
+    pub(crate) fn restore_scroll(&self, scroll: PaneScroll) {
+        self.st().pending_scroll = Some(scroll);
+        self.relayout();
     }
     /// Keeps the view on the bottom while the content grows, as a transcript does.
     pub fn stick_to_bottom(&self, stick: bool) {
@@ -1145,6 +1167,16 @@ impl Pane {
         if self.0.sidebar && self.max_scroll() > 0 {
             content_width -= px(10);
             self.lay_out_doc(s.as_ref(), content_width, Some(content_width + px(10)));
+        }
+        let pending = self.st().pending_scroll.take();
+        if let Some(scroll) = pending {
+            if let Ok(mut doc) = self.0.doc.try_borrow_mut() {
+                doc.set_sticky_scroll(scroll.sticky);
+                doc.restore_region_scrolls(&scroll.regions);
+            }
+            let mut st = self.st();
+            st.scroll_x = scroll.x.max(0);
+            st.scroll_y = scroll.y.max(0);
         }
         let m = self.max_scroll();
         let doc_width = self.with_doc(|d| d.content_width);

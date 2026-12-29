@@ -259,7 +259,12 @@ pub(crate) fn layout_tabs(s: &mut PullScreen, cx: &Cx, doc: &mut Doc, c: Col) {
     if let Some(tab) = cx.screen().view() {
         let mut x = c.ix;
         let mut y = doc.y;
-        doc_tab(doc, &mut x, &mut y, c.ix, c.ix + c.iw, h, '\0', tab_name(tab), None, true, ACT_PR_TAB, tab as isize);
+        let title = if tab == PR_TAB_RUN && !s.profiles.is_empty() {
+            format!("Run · {} ▾", run_shown_profile(s).unwrap_or_default())
+        } else {
+            tab_name(tab).to_string()
+        };
+        doc_tab(doc, &mut x, &mut y, c.ix, c.ix + c.iw, h, '\0', &title, None, true, ACT_PR_TAB, tab as isize);
         let tab_index = doc.count() - 1;
         if tab == PR_TAB_RUN && !s.profiles.is_empty() {
             let item = &mut doc.items[tab_index];
@@ -309,7 +314,7 @@ pub(crate) fn layout_tabs(s: &mut PullScreen, cx: &Cx, doc: &mut Doc, c: Col) {
         tab(doc, &mut x, &mut y, '\u{E8F2}', "Sessions", Some(&count), PR_TAB_SESSIONS);
     }
     tab(doc, &mut x, &mut y, '\u{E7C3}', "PR Body", None, PR_TAB_BODY);
-    if supports(CONV_FEED_KINDS[CONV_COMMENTS].op) {
+    if supports(CONV_FEED_KINDS[CONV_COMMENTS].op) || window_for(s, PR_TAB_CONVERSATION).is_some() {
         // The messages once they are read; until then the board's count of conversation comments.
         let null = Json::Null;
         let items = |k: usize| s.conv[k].items.as_ref().unwrap_or(&null);
@@ -323,7 +328,7 @@ pub(crate) fn layout_tabs(s: &mut PullScreen, cx: &Cx, doc: &mut Doc, c: Col) {
     }
     let files = s.pr.get("changedFiles").num().map(|n| (n as i32).to_string());
     // The files are a tab here, or GitHub's page when the server cannot list them.
-    if supports("pull_files") {
+    if supports("pull_files") || window_for(s, PR_TAB_FILES).is_some() {
         tab(doc, &mut x, &mut y, '\u{E8A5}', "Files changed", files.as_deref(), PR_TAB_FILES);
     } else if s.pr.get("url").str().is_some_and(safe_web_url) {
         doc_tab(doc, &mut x, &mut y, c.ix, right, h, '\u{E8A5}', "Files changed", files.as_deref(), false, ACT_OPEN_URL, 1);
@@ -338,7 +343,7 @@ pub(crate) fn layout_tabs(s: &mut PullScreen, cx: &Cx, doc: &mut Doc, c: Col) {
             tab.hand = true;
         }
     }
-    if supports("serve_pull") || s.run_url.is_some() {
+    if supports("serve_pull") || s.run_url.is_some() || window_for(s, PR_TAB_RUN).is_some() {
         // With run profiles, the tab names the one chosen and, once open, picks another.
         let on = s.tab == PR_TAB_RUN && window_for(s, PR_TAB_RUN).is_none();
         let title = if s.profiles.is_empty() {

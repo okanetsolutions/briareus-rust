@@ -80,7 +80,7 @@ fn intersect(a: &RECT, b: &RECT) -> Option<RECT> {
 
 /// F5: reads everything again; on the Run tab it reloads the page, as in a browser (C `screen_pulls_pull_refresh`).
 pub(crate) fn pull_refresh(s: &mut PullScreen, cx: &Cx) {
-    if s.tab == PR_TAB_RUN {
+    if s.tab == PR_TAB_RUN && s.owns_tab(cx) {
         super::pull_preview::read_preview(s, cx);
         if let Some(web) = &mut s.web {
             web.reload();
@@ -188,7 +188,7 @@ impl Screen for PullScreen {
         if let Some(hwnd) = cx.hwnd() {
             s.tab_buttons.entry(hwnd.0 as usize).or_default().clear_layout();
         }
-        if s.tab == PR_TAB_CODE_REVIEWS {
+        if s.tab == PR_TAB_CODE_REVIEWS && s.owns_tab(cx) {
             s.reviews.reason_laid = false;
             review_approvals_layout_begin(s);
         }
@@ -234,7 +234,7 @@ impl Screen for PullScreen {
             doc.pin(doc.count(), doc.y);
         }
         doc.space(px(18));
-        if !detached && window_for(s, s.tab).is_some() {
+        if !s.owns_tab(cx) {
             doc.text(head.ix, head.iw, &format!("{} is open in its own window.", tab_name(s.tab)), FontId::Callout, t.secondary, DT_WORDBREAK);
             return;
         }
@@ -336,7 +336,7 @@ impl Screen for PullScreen {
         {
             buttons.place(&pane, content, scroll_y);
         }
-        if cx.screen().view().is_none() && window_for(s, s.tab).is_some() {
+        if !s.owns_tab(cx) {
             return;
         }
         let shown = cx.pane().filter(|pane| pane.top().is_some()).map_or(s.shown, |pane| pane.is_shown());
@@ -410,7 +410,7 @@ impl Screen for PullScreen {
             if self.run_busy && (cx.screen().view() == Some(PR_TAB_RUN) || window_for(self, PR_TAB_RUN).is_none()) {
                 set_timer(cx, TIMER_RUN_LOG, 1500);
             }
-            if cx.screen().view().is_some() || window_for(self, self.tab).is_none() {
+            if self.owns_tab(cx) {
                 activate_tab(self, cx);
                 tabs::restore_scroll(self, cx);
             }
@@ -443,11 +443,11 @@ impl Screen for PullScreen {
         {
             return true;
         }
-        reviews_key(self, cx, vk, ctrl, shift)
+        self.owns_tab(cx) && reviews_key(self, cx, vk, ctrl, shift)
     }
 
     fn back(&mut self, cx: &Cx) -> bool {
-        reviews_back(self, cx)
+        self.owns_tab(cx) && reviews_back(self, cx)
     }
 
     fn refresh(&mut self, cx: &Cx) {
@@ -482,6 +482,10 @@ impl Screen for PullScreen {
 }
 
 impl PullScreen {
+    pub(super) fn owns_tab(&self, cx: &Cx) -> bool {
+        cx.screen().view().is_some() || window_for(self, self.tab).is_none()
+    }
+
     fn update_polling(&mut self, cx: &Cx, leaving: bool) -> bool {
         let pane = cx.screen().presentations().into_iter().filter(|screen| !leaving || screen != cx.screen()).find_map(|screen| {
             screen.pane().filter(|pane| pane.is_shown() && pane.top().as_ref() == Some(&screen))
