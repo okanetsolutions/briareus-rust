@@ -357,7 +357,8 @@ impl Screen for PullScreen {
         if s.tab != PR_TAB_RUN {
             return;
         }
-        s.address.preserve_draft();
+        s.address.set_move_button(cx.hwnd().and_then(|hwnd| s.tab_buttons.get(&(hwnd.0 as usize)))
+            .and_then(|buttons| buttons.run_move_button(cx.screen().view().is_some())));
         let mut on = shown && s.run_url.is_some() && !s.run_busy;
         // The browser is a child of the pane, so it starts once the tab is first shown in one, and once the service
         // token that lets it past Cloudflare Access has been read.
@@ -578,6 +579,9 @@ pub(crate) fn prepare_navigation(screen: ScreenRef, main: bool) -> Option<Screen
     {
         screen.destroy();
         store::defer(move || {
+            if window.depth() > 1 {
+                window.pop_to_root();
+            }
             tabs::reveal(&window);
             if window.depth() == 1 && let Some(view) = window.root() {
                 view.with_as::<PullScreen, _>(|s, cx| {
@@ -592,18 +596,22 @@ pub(crate) fn prepare_navigation(screen: ScreenRef, main: bool) -> Option<Screen
         return None;
     }
     let Some(existing) = main.then(|| tabs::detached_pull(id)).flatten() else { return Some(screen) };
-    let kept = existing.presentations().into_iter().find(|view| {
-        view.view().is_none() && view.pane().is_some_and(|pane| {
-            // SAFETY: this query identifies the top-level window containing the view.
-            (unsafe { windows::Win32::UI::WindowsAndMessaging::GetAncestor(
-                pane.hwnd(), windows::Win32::UI::WindowsAndMessaging::GA_ROOT,
-            ) }) == app::window() && pane.top().as_ref() == Some(view)
-        })
-    });
+    let kept = tabs::full_view(&existing);
+    if let Some(pane) = kept.as_ref().and_then(ScreenRef::pane)
+        && crate::detached::pane(&pane)
+    {
+        screen.destroy();
+        store::defer(move || crate::detached::raise(&pane));
+        return None;
+    }
     let result = kept.clone().unwrap_or_else(|| existing.share(id, None));
     screen.destroy();
+    let kept_selection = kept.is_some();
     result.call(move |s, cx| {
         let Some(s) = s.as_any_mut().downcast_mut::<PullScreen>() else { return };
+        if kept_selection && tab == PR_TAB_BODY {
+            return;
+        }
         tabs::save_scroll(s, cx);
         tabs::hide_content(s, cx);
         s.tab = tab;

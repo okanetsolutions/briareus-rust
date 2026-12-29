@@ -25,7 +25,7 @@ const WM_DETACHED_DOCK: u32 = WM_APP + 63;
 const IDI_APP: u16 = 101;
 
 /// One window of its own (C `Detached`).
-type Dock = fn(&Pane) -> bool;
+type Dock = Box<dyn Fn(&Pane) -> Option<HWND>>;
 
 struct Detached {
     hwnd: Cell<HWND>,
@@ -68,16 +68,16 @@ fn root_of(hwnd: HWND) -> HWND {
 /// Back to the main window's detail, unless the page there keeps its unsaved changes.
 fn dock(w: &Rc<Detached>) {
     let Some(pane) = held(w) else { return };
-    if let Some(reattach) = w.dock {
-        if pane.can_leave() && reattach(&pane) {
-            // SAFETY: the reattach callback has accepted the tab in the main window.
-            let _ = unsafe { DestroyWindow(w.hwnd.get()) };
-            let main = app::window();
-            // SAFETY: restoring the main window if minimized.
-            if unsafe { IsIconic(main) }.as_bool() {
-                let _ = unsafe { ShowWindow(main, SW_RESTORE) };
+    if let Some(reattach) = &w.dock {
+        if pane.can_leave() && let Some(host) = reattach(&pane) {
+            // SAFETY: destroying our tab window and restoring the host that accepted its tab.
+            unsafe {
+                let _ = DestroyWindow(w.hwnd.get());
+                if IsIconic(host).as_bool() {
+                    let _ = ShowWindow(host, SW_RESTORE);
+                }
             }
-            app::bring_forward(main);
+            app::bring_forward(host);
         }
         return;
     }

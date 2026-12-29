@@ -1,7 +1,7 @@
 //! Native presentations of a PR's content tabs. Each presentation uses the same PullScreen state.
 use super::internal::*;
 use crate::canvas::Canvas;
-use crate::pane::Pane;
+use crate::pane::{Pane, WeakPane};
 use crate::screens::{Cx, ScreenRef};
 use crate::theme::{FontId, px, theme, theme_apply_control};
 use crate::{app, detached, store};
@@ -60,10 +60,11 @@ pub(super) fn tab_visible(s: &PullScreen, tab: i32) -> bool {
     window_for(s, tab).map_or(main_tab == tab, |pane| pane.is_shown() && pane.depth() == 1)
 }
 
+pub(super) fn full_view(tab: &ScreenRef) -> Option<ScreenRef> {
+    tab.presentations().into_iter().find(|view| view.view().is_none())
+}
+
 pub(super) fn reveal(pane: &Pane) {
-    if pane.depth() > 1 {
-        pane.pop_to_root();
-    }
     detached::raise(pane);
 }
 
@@ -84,6 +85,9 @@ pub(super) fn toggle(cx: &Cx, tab: Option<i32>) {
                 return Err(window);
             }
             if s.tab == tab {
+                if tab == PR_TAB_RUN {
+                    s.address.capture_move_draft();
+                }
                 s.tab_scroll.insert(tab, pane.scroll_state());
                 hide_content(s, cx);
             }
@@ -98,7 +102,8 @@ pub(super) fn toggle(cx: &Cx, tab: Option<i32>) {
             }
         };
         let view = screen.share(&id, Some(tab));
-        if let Some(window) = detached::open_tab(view.clone(), &at, reattach) {
+        let origin = pane.downgrade();
+        if let Some(window) = detached::open_tab(view.clone(), &at, Box::new(move |window| reattach(window, &origin))) {
             view.with_as::<PullScreen, _>(|s, cx| {
                 s.detached_tabs.insert(tab, window.downgrade());
                 if start_run {
@@ -114,36 +119,41 @@ pub(super) fn toggle(cx: &Cx, tab: Option<i32>) {
     });
 }
 
-fn reattach(window: &Pane) -> bool {
-    let Some(view) = window.root() else { return false };
-    let Some(tab) = view.view() else { return false };
+fn reattach(window: &Pane, origin: &WeakPane) -> Option<HWND> {
+    let view = window.root()?;
+    let tab = view.view()?;
     if view.is_busy() {
-        return false;
+        return None;
     }
-    let Some(id) = view.with_as::<PullScreen, _>(|s, cx| {
+    let full = full_view(&view);
+    if full.as_ref().is_some_and(|full| full.pane().is_none_or(|pane| pane.top().as_ref() != Some(full))) {
+        // The host already has this full view underneath another page. Keep both stacks intact.
+        return None;
+    }
+    let id = view.with_as::<PullScreen, _>(|s, cx| {
         if window.depth() == 1 {
             s.tab_scroll.insert(tab, window.scroll_state());
         }
+        if tab == PR_TAB_RUN {
+            s.address.capture_move_draft();
+        }
         hide_content(s, cx);
         pull_id(s)
-    }) else { return false };
-    let main_window = app::window();
-    let main = match view.presentations().into_iter().find(|top| {
-        top.view().is_none() && top.pane().is_some_and(|pane| {
-            // SAFETY: a query for the pane's containing top-level window.
-            (unsafe { GetAncestor(pane.hwnd(), GA_ROOT) }) == main_window && pane.top().as_ref() == Some(top)
-        })
-    }) {
-        Some(main) => main,
-        None => {
-            let main = view.share(&id, None);
-            app::dock_pull_detail(main.clone());
-            if main.pane().is_none_or(|pane| pane.top().as_ref() != Some(&main)) {
-                return false;
-            }
-            main
+    })?;
+    let main = if let Some(full) = full {
+        full
+    } else {
+        let full = view.share(&id, None);
+        if let Some(origin) = origin.upgrade().filter(detached::pane) {
+            origin.push(full.clone());
+        } else {
+            app::dock_pull_detail(full.clone());
         }
+        full
     };
+    let host = main.pane().filter(|pane| pane.top().as_ref() == Some(&main))?;
+    // SAFETY: querying the destination pane's own top-level window.
+    let root = unsafe { GetAncestor(host.hwnd(), GA_ROOT) };
     // Select after the detached pane has gone, so selecting this tab cannot raise its old window.
     let main = main.downgrade();
     store::defer(move || {
@@ -157,14 +167,16 @@ fn reattach(window: &Pane) -> bool {
                 super::pull::activate_tab(s, cx);
                 restore_scroll(s, cx);
             });
-            app::reveal_detail();
+            if root == app::window() {
+                app::reveal_detail();
+            }
             if let Some(hwnd) = main.pane().filter(Pane::is_shown).map(|pane| pane.hwnd()) {
                 // SAFETY: the tab has been restored to this pane.
                 let _ = unsafe { SetFocus(Some(hwnd)) };
             }
         }
     });
-    true
+    Some(root)
 }
 
 pub(super) fn save_scroll(s: &mut PullScreen, cx: &Cx) {
@@ -255,6 +267,10 @@ impl Drop for TabButtons {
 }
 
 impl TabButtons {
+    pub(super) fn run_move_button(&self, detached: bool) -> Option<HWND> {
+        self.controls.get(&if detached { -1 } else { PR_TAB_RUN }).copied()
+    }
+
     pub(super) fn clear_layout(&mut self) {
         self.slots.clear();
     }
@@ -369,8 +385,17 @@ impl TabButtons {
     }
 }
 
-pub(super) fn command(s: &PullScreen, cx: &Cx, id: i32, code: i32, control: HWND) -> bool {
+pub(super) fn command(s: &mut PullScreen, cx: &Cx, id: i32, code: i32, control: HWND) -> bool {
     if cx.hwnd().and_then(|hwnd| s.tab_buttons.get(&(hwnd.0 as usize))).is_some_and(|buttons| buttons.command(id, code, control)) {
+        if s.tab == PR_TAB_RUN
+            && (id == BUTTON_DOCK || (id == BUTTON_BASE + PR_TAB_RUN && detached_tab(&pull_id(s), PR_TAB_RUN).is_none()))
+        {
+            s.address.capture_move_draft();
+        }
+        if let Some(hwnd) = cx.hwnd() {
+            // SAFETY: returning focus to the button's owning pane before its window loses activation.
+            let _ = unsafe { SetFocus(Some(hwnd)) };
+        }
         toggle(cx, (id != BUTTON_DOCK).then_some(id - BUTTON_BASE));
         return true;
     }
@@ -396,6 +421,16 @@ fn tooltip_text(tooltip: HWND, parent: HWND, control: HWND, message: u32, wide: 
 unsafe extern "system" fn button_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _id: usize, _data: usize) -> LRESULT {
     // SAFETY: these messages come from Win32 for a subclass of our own button.
     unsafe {
+        if matches!(msg, WM_SETFOCUS | WM_KILLFOCUS) {
+            if msg == WM_KILLFOCUS
+                && let Some(screen) = GetParent(hwnd).ok().and_then(Pane::from_hwnd).and_then(|pane| pane.top())
+            {
+                screen.with_as::<PullScreen, _>(|s, _| s.address.cancel_move_candidate(hwnd));
+            }
+            let result = DefSubclassProc(hwnd, msg, wp, lp);
+            let _ = windows::Win32::Graphics::Gdi::InvalidateRect(Some(hwnd), None, false);
+            return result;
+        }
         if msg == WM_KEYDOWN && wp.0 == VK_TAB.0 as usize
             && let Ok(parent) = GetParent(hwnd)
         {
@@ -414,6 +449,10 @@ unsafe extern "system" fn button_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         if msg == WM_KEYDOWN && wp.0 == 0x0D && let Ok(parent) = GetParent(hwnd) {
             let id = GetDlgCtrlID(hwnd);
             SendMessageW(parent, WM_COMMAND, Some(WPARAM(id as usize)), Some(LPARAM(hwnd.0 as isize)));
+            return LRESULT(0);
+        }
+        if msg == WM_KEYDOWN && wp.0 != 0x20 && let Ok(parent) = GetParent(hwnd) {
+            SendMessageW(parent, msg, Some(wp), Some(lp));
             return LRESULT(0);
         }
         DefSubclassProc(hwnd, msg, wp, lp)
@@ -507,7 +546,12 @@ mod tests {
         assert_ne!(reviews_hwnd, main);
         assert!(!body_hwnd.is_invalid() && !reviews_hwnd.is_invalid());
         body.layout_now();
-        body.scroll_to(300);
+        // SAFETY: sending Page Down to the test pane's dock button exercises pane key forwarding.
+        unsafe {
+            let dock = GetDlgItem(Some(body.hwnd()), BUTTON_DOCK).unwrap();
+            let page_down = windows::Win32::UI::Input::KeyboardAndMouse::VK_NEXT.0 as usize;
+            SendMessageW(dock, WM_KEYDOWN, Some(WPARAM(page_down)), None);
+        }
         let scroll = body.scroll_y();
         assert!(scroll > 0);
         button_key(&detail, BUTTON_BASE + PR_TAB_BODY);
@@ -615,8 +659,9 @@ mod tests {
     fn docking_busy_run_arms_its_log_timer_and_deleted_run_has_a_start_action() {
         use briareus_core::models::Route;
         let _fixture = ScreenFixture::new(vec![Route {
-            method: "POST".into(), path: "/pulls/{prNumber}/serve".into(), access: "write".into(),
+            method: "POST".into(), path: "/pulls/{prNumber}/serve".into(), access: "manage".into(),
         }]);
+        assert!(store::supports("serve_pull"), "the Run fixture must grant the real route");
         let main = app::open_test_window(1200, 900);
         let _main_window = MainWindow;
         // SAFETY: showing this test's own window.
@@ -645,6 +690,81 @@ mod tests {
         let doc = crate::testing::draw(&run);
         assert!(doc.items.iter().any(|item| item.action == ACT_RUN_RETRY));
         assert!(crate::testing::find(&doc, "No workspace is serving this pull request.").is_some());
+    }
+
+    #[test]
+    fn session_window_keeps_its_conversation_and_docks_into_its_origin() {
+        let _fixture = ScreenFixture::new(vec![]);
+        let main = app::open_test_window(1200, 900);
+        let _main_window = MainWindow;
+        // SAFETY: showing this test's own window.
+        unsafe { let _ = ShowWindow(main, SW_SHOWNOACTIVATE); }
+        let project = Project { repo: "example/origin".into(), ..Default::default() };
+        let detail = app::detail_pane().unwrap();
+        let main_pull = pull_detail_new(&project, 34, None, None);
+        app::show_detail(main_pull.clone());
+
+        let origin_root = crate::screens::placeholder_screen_new();
+        let origin = detached::open(origin_root.clone(), None, false).unwrap();
+        let full = pull_detail_new(&project, 12, None, None);
+        let sessions = Json::parse_str(r#"{"sessions":[{"id":"example-session","status":"completed","title":"Draft fixture"}]}"#).unwrap();
+        full.with_as::<PullScreen, _>(|s, _| s.runs = briareus_core::models::sessions_parse(&sessions).unwrap());
+        app::push_from(&origin_root, full.clone());
+        button_key(&origin, BUTTON_BASE + PR_TAB_SESSIONS);
+        let window = detached::find("pull:example/origin#12:tab:2").unwrap();
+        let tab = window.root().unwrap();
+        crate::testing::action(&tab, ACT_OPEN_RUN, 0);
+        let conversation = window.top().unwrap();
+        assert!(conversation.has_id("conversation:example-session"));
+        button_key(&origin, BUTTON_BASE + PR_TAB_SESSIONS);
+        assert_eq!(window.top().as_ref(), Some(&conversation));
+        assert!(conversation.is_live());
+
+        app::show_detail(pull_detail_new(&project, 12, None, None));
+        store::dispatch();
+        assert_eq!(detail.top().as_ref(), Some(&main_pull));
+        window.pop();
+        // SAFETY: closing this test's Sessions window through its native handler.
+        unsafe { SendMessageW(GetAncestor(window.hwnd(), GA_ROOT), WM_CLOSE, None, None); }
+        store::dispatch();
+        assert_eq!(detail.top().as_ref(), Some(&main_pull));
+        assert_eq!(origin.top().as_ref(), Some(&full));
+        assert_eq!(full.presentations(), vec![full.clone()]);
+        assert_eq!(full.with_as::<PullScreen, _>(|s, _| s.tab), Some(PR_TAB_SESSIONS));
+    }
+
+    #[test]
+    fn reopening_a_board_card_reuses_its_detached_pull_and_docking_reveals_detail() {
+        let _fixture = ScreenFixture::new(vec![]);
+        let main = app::open_test_window(1440, 900);
+        let _main_window = MainWindow;
+        // SAFETY: showing this test's own window.
+        unsafe { let _ = ShowWindow(main, SW_SHOWNOACTIVATE); }
+        let project = Project { repo: "example/board".into(), ..Default::default() };
+        app::show_detail(crate::screens::pulls::new(&project));
+        let detail = app::detail_pane().unwrap();
+        let first = pull_detail_new(&project, 12, None, None);
+        assert!(app::set_overlay(Some(first.clone())));
+        let panel = first.pane().unwrap();
+        first.with_as::<PullScreen, _>(|s, _| s.body = Some("Kept board state".into()));
+        button_key(&panel, BUTTON_BASE + PR_TAB_BODY);
+        let body = detached::find("pull:example/board#12:tab:0").unwrap();
+        assert!(app::set_overlay(None));
+        assert!(app::set_overlay(Some(pull_detail_new(&project, 12, None, None))));
+        let reopened = panel.top().unwrap();
+        assert!(reopened.presentations().contains(&body.root().unwrap()));
+        assert_eq!(reopened.with_as::<PullScreen, _>(|s, _| s.body.clone()).flatten().as_deref(), Some("Kept board state"));
+
+        assert!(app::set_overlay(None));
+        app::set_browser(Some(crate::screens::placeholder_screen_new()));
+        app::set_browser_expanded(true);
+        assert!(!detail.is_shown());
+        // SAFETY: closing this test's Body window through its native handler.
+        unsafe { SendMessageW(GetAncestor(body.hwnd(), GA_ROOT), WM_CLOSE, None, None); }
+        store::dispatch();
+        assert!(!app::browser_expanded());
+        assert!(detail.is_shown());
+        assert!(detail.top().unwrap().has_id("pull:example/board#12"));
     }
 
 }

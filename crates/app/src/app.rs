@@ -435,6 +435,13 @@ pub fn set_overlay(screen: Option<ScreenRef>) -> bool {
         }
         return false;
     }
+    let screen = match screen {
+        Some(screen) => match screens::pulls::pull::prepare_navigation(screen, true) {
+            Some(screen) => Some(screen),
+            None => return true,
+        },
+        None => None,
+    };
     // Win32 leaves focus on a hidden window, so closing the panel hands it back to the board.
     // SAFETY: a plain query.
     let focus = unsafe { GetFocus() };
@@ -645,11 +652,15 @@ pub fn push_detail(screen: ScreenRef) {
 }
 
 pub(crate) fn reveal_detail() {
-    m(|s| s.narrow_detail = true);
+    m(|s| {
+        s.narrow_detail = true;
+        s.browser_expanded = false;
+    });
     layout();
 }
 
 pub(crate) fn dock_pull_detail(screen: ScreenRef) {
+    m(|s| s.browser_expanded = false);
     if detail_pane().and_then(|pane| pane.root()).is_none_or(|root| root.has_id("placeholder")) {
         show_detail_inner(screen);
     } else {
