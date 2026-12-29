@@ -962,7 +962,7 @@ pub fn doc_issue_row(doc: &mut Doc, x: i32, w: i32, issue: &IssueSummary, repo: 
 
 // MARK: - Tabs
 
-fn tabnav_width(title: &str, count: Option<&str>) -> i32 {
+pub(crate) fn tabnav_width(title: &str, count: Option<&str>) -> i32 {
     let px = crate::theme::px;
     let mut w = px(12) + px(16) + px(8) + text_width(title, FontId::FootnoteSemibold) + px(12);
     if let Some(count) = count {

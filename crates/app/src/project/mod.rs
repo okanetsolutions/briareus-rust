@@ -100,10 +100,10 @@ impl<T: 'static> TabHost<T> {
     /// A completion that comes back to the tab as `f(tab, cx, value)`, with `cx` its host's: skipped once the host
     /// was destroyed (or the tab left it), queued while one of the host's callbacks runs.
     pub fn deliver<V: 'static>(&self, cx: &Cx, f: impl FnOnce(&mut T, &Cx, V) + 'static) -> impl FnOnce(V) + 'static {
-        let weak = cx.screen().downgrade();
+        let target = cx.screen().callback_screen();
         let locate = self.locate.clone();
         move |value: V| {
-            if let Some(screen) = weak.upgrade() {
+            if let Some(screen) = target() {
                 screen.call(move |s, cx| {
                     if cx.screen().is_live()
                         && let Some(tab) = locate(s)

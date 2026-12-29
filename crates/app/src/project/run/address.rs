@@ -54,6 +54,7 @@ struct AddressShared {
     /// The browser the bar drives, as of the last placement.
     web: RefCell<WeakWebView>,
     clipped: Cell<bool>,
+    preserve_draft: Cell<bool>,
 }
 
 /// The address bar over a Run tab's browser: a native EDIT, read-only until the page is up (C `RunAddress`). `rc` is
@@ -65,6 +66,11 @@ pub struct RunAddress {
 }
 
 impl RunAddress {
+    pub(crate) fn preserve_draft(&self) {
+        self.shared.preserve_draft.set(true);
+    }
+
+
     /// The native edit, once the bar was first shown.
     pub fn edit(&self) -> Option<HWND> {
         self.shared.edit.get()
@@ -153,7 +159,7 @@ unsafe extern "system" fn run_address_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp:
             SendMessageW(hwnd, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
             return LRESULT(0);
         }
-        if msg == WM_KILLFOCUS {
+        if msg == WM_KILLFOCUS && !a.preserve_draft.get() {
             let r = DefSubclassProc(hwnd, msg, wp, lp);
             address_sync(a);
             return r;
@@ -215,9 +221,20 @@ pub fn run_address_place(a: &mut RunAddress, cx: &Cx, web: Option<&WebView>, url
     }
     let Some(edit) = a.shared.edit.get() else { return };
     let url = web.and_then(WebView::url).or(url);
+    let changed = a.shared.url.borrow().as_deref() != url;
     *a.shared.url.borrow_mut() = url.map(str::to_string);
-    // Page events must not replace an address while it is being edited.
-    address_sync(&a.shared);
+    // A move between panes keeps the edit and its text. Synchronize when the page address changes.
+    if changed || !a.shared.preserve_draft.get() {
+        address_sync(&a.shared);
+    }
+    if on && let Some(pane) = &pane {
+        // SAFETY: the address edit is owned by this Run view.
+        unsafe {
+            if GetParent(edit).ok() != Some(pane.hwnd()) {
+                let _ = windows::Win32::UI::WindowsAndMessaging::SetParent(edit, Some(pane.hwnd()));
+            }
+        }
+    }
     match (on, content, &pane) {
         (true, Some(content), Some(_)) => {
             let m = content_margin(cx);

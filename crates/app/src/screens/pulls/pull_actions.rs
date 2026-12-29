@@ -3,14 +3,15 @@
 use super::actions::{action_prompt, assignees_edit, details_edit, labels_edit};
 use super::internal::*;
 use super::issue::issue_detail_new;
-use super::pull::{pull_detail_new, pull_refresh};
+use super::pull::{activate_tab, pull_detail_new, pull_refresh};
+use super::pull_tabs_window as tabs;
 use super::pull_header::{pull_body, run_target};
-use super::pull_loading::{board_row, conv_load, send};
+use super::pull_loading::{board_row, send};
 use super::pull_preview::{delete_run_done, run_open, run_pick_profile, run_start};
 use super::pull_review_writes::{
     review_approvals_action, review_edit, review_edit_cancel, review_edit_save, review_set_handled, reviews_writing,
 };
-use super::pull_reviews::{review_close, review_open, reviews_load, reviews_poll};
+use super::pull_reviews::{review_close, review_open};
 use super::pull_writes::{merge, pull_edit, start_action, update_branch};
 use crate::app;
 use crate::screens::Cx;
@@ -150,31 +151,33 @@ fn edit_list(s: &mut PullScreen, cx: &Cx, action: i32, pt: POINT) {
 }
 
 fn select_tab(s: &mut PullScreen, cx: &Cx, arg: isize) {
-    if arg == PR_TAB_RUN as isize {
-        run_open(s, cx);
+    if cx.screen().view().is_some() {
         return;
     }
-    // A review's findings keep their place across tabs; the open Code reviews tab leads back to its table.
-    if arg == PR_TAB_CODE_REVIEWS as isize && s.tab == PR_TAB_CODE_REVIEWS {
+    const TABS: [i32; 6] = [PR_TAB_BODY, PR_TAB_CONVERSATION, PR_TAB_SESSIONS, PR_TAB_FILES, PR_TAB_RUN, PR_TAB_CODE_REVIEWS];
+    let tab = TABS.into_iter().find(|&tab| tab as isize == arg).unwrap_or(PR_TAB_BODY);
+    if let Some(window) = tabs::window_for(s, tab) {
+        store::defer(move || tabs::reveal(&window));
+        return;
+    }
+    // A review's findings keep their place across tabs; its selected tab leads back to the table.
+    if tab == PR_TAB_CODE_REVIEWS && s.tab == tab {
         review_close(s, cx);
         return;
     }
-    const TABS: [i32; 5] = [PR_TAB_BODY, PR_TAB_CONVERSATION, PR_TAB_SESSIONS, PR_TAB_FILES, PR_TAB_CODE_REVIEWS];
-    s.tab = TABS.iter().copied().find(|&t| t as isize == arg).unwrap_or(PR_TAB_BODY);
-    s.reviews.reset_inspector = true;
-    s.reviews.reveal_row = true;
-    reviews_load(s, cx, false);
-    reviews_poll(s, cx);
-    if s.tab == PR_TAB_FILES
-        && let Some(files) = &mut s.files
-    {
-        files.load(cx);
+    tabs::save_scroll(s, cx);
+    tabs::hide_content(s, cx);
+    if tab == PR_TAB_RUN {
+        run_open(s, cx);
+    } else {
+        s.tab = tab;
+        if tab == PR_TAB_CODE_REVIEWS {
+            s.reviews.reset_inspector = true;
+            s.reviews.reveal_row = true;
+        }
+        activate_tab(s, cx);
     }
-    if s.tab == PR_TAB_CONVERSATION {
-        conv_load(s, cx);
-    }
-    cx.relayout();
-    cx.header_changed();
+    tabs::restore_scroll(s, cx);
 }
 
 /// The screen's action (C `screen_pulls_pull_action`).

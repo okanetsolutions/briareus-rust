@@ -199,6 +199,10 @@ pub trait Screen: AsAny {
     fn adopt(&mut self, cx: &Cx, fresh: &mut dyn Screen) {}
     /// Effective pane/window visibility, separate from navigation initialization and cleanup.
     fn window_visible(&mut self, cx: &Cx, shown: bool) {}
+    /// Enter and leave a presentation of a shared screen.
+    fn enter_view(&mut self, cx: &Cx) {}
+    fn leave_view(&mut self, cx: &Cx) {}
+    fn destroy_view(&mut self, cx: &Cx) {}
 }
 
 // MARK: - Handles
@@ -209,11 +213,17 @@ pub struct ScreenCell {
     id: Option<String>,
     flags: ScreenFlags,
     pane: RefCell<Option<WeakPane>>,
-    screen: RefCell<Box<dyn Screen>>,
-    deferred: RefCell<Vec<Deferred>>,
+    shared: Rc<SharedScreen>,
+    view: Option<i32>,
     destroyed: Cell<bool>,
     /// The id given by [`ScreenRef::set_id`], once a screen shows something else (a form saved under its new id).
     renamed: RefCell<Option<String>>,
+}
+
+struct SharedScreen {
+    screen: RefCell<Box<dyn Screen>>,
+    deferred: RefCell<Vec<(ScreenRef, Deferred)>>,
+    views: RefCell<Vec<Weak<ScreenCell>>>,
 }
 
 /// A shared screen (C `Screen *`). Clones are the same screen; equality is identity.
@@ -243,16 +253,47 @@ impl ScreenRef {
     }
     pub fn from_box(id: Option<&str>, screen: Box<dyn Screen>) -> ScreenRef {
         let flags = screen.flags();
-        ScreenRef(Rc::new(ScreenCell {
+        let shared = Rc::new(SharedScreen {
+            screen: RefCell::new(screen),
+            deferred: RefCell::new(Vec::new()),
+            views: RefCell::new(Vec::new()),
+        });
+        Self::presentation(id, flags, shared, None)
+    }
+    fn presentation(id: Option<&str>, flags: ScreenFlags, shared: Rc<SharedScreen>, view: Option<i32>) -> Self {
+        let result = Self(Rc::new(ScreenCell {
             id: id.map(str::to_string),
             flags,
             pane: RefCell::new(None),
-            screen: RefCell::new(screen),
-            deferred: RefCell::new(Vec::new()),
+            shared,
+            view,
             destroyed: Cell::new(false),
             renamed: RefCell::new(None),
-        }))
+        }));
+        result.0.shared.views.borrow_mut().push(Rc::downgrade(&result.0));
+        result
     }
+    /// A separate pane and identity backed by the same screen state and callback queue.
+    pub(crate) fn share(&self, id: &str, view: Option<i32>) -> Self {
+        Self::presentation(Some(id), self.flags(), self.0.shared.clone(), view)
+    }
+    pub(crate) fn view(&self) -> Option<i32> {
+        self.0.view
+    }
+    pub(crate) fn presentations(&self) -> Vec<Self> {
+        self.0.shared.views.borrow().iter().filter_map(Weak::upgrade).map(Self).filter(Self::is_live).collect()
+    }
+    /// Keep callbacks bound to the state when their original presentation closes.
+    pub(crate) fn callback_screen(&self) -> impl Fn() -> Option<ScreenRef> + use<> {
+        let weak = self.downgrade();
+        let shared = Rc::downgrade(&self.0.shared);
+        move || {
+            weak.upgrade().or_else(|| {
+                shared.upgrade()?.views.borrow().iter().filter_map(Weak::upgrade).map(ScreenRef).find(ScreenRef::is_live)
+            })
+        }
+    }
+
     pub fn id(&self) -> Option<&str> {
         self.0.id.as_deref()
     }
@@ -293,14 +334,16 @@ impl ScreenRef {
     }
     /// Whether a callback of this screen is running now.
     pub fn is_busy(&self) -> bool {
-        self.0.screen.try_borrow_mut().is_err()
+        self.0.shared.screen.try_borrow_mut().is_err()
     }
 
     /// Runs `f` on the screen now; `None` (and `f` not run) while one of its callbacks is already running.
     pub fn with<R>(&self, f: impl FnOnce(&mut dyn Screen, &Cx) -> R) -> Option<R> {
-        let mut screen = self.0.screen.try_borrow_mut().ok()?;
+        let mut screen = self.0.shared.screen.try_borrow_mut().ok()?;
         let cx = Cx { screen: self.clone() };
+        screen.enter_view(&cx);
         let result = f(&mut **screen, &cx);
+        screen.leave_view(&cx);
         drop(screen);
         self.run_deferred();
         Some(result)
@@ -312,26 +355,28 @@ impl ScreenRef {
     /// Runs `f` now, or once the callback running now returns.
     pub fn call(&self, f: impl FnOnce(&mut dyn Screen, &Cx) + 'static) {
         if self.is_busy() {
-            self.0.deferred.borrow_mut().push(Box::new(f));
+            self.0.shared.deferred.borrow_mut().push((self.clone(), Box::new(f)));
         } else {
             self.with(f);
         }
     }
     fn run_deferred(&self) {
         loop {
-            let next = {
-                let mut queue = self.0.deferred.borrow_mut();
+            let (target, next) = {
+                let mut queue = self.0.shared.deferred.borrow_mut();
                 if queue.is_empty() {
                     return;
                 }
                 queue.remove(0)
             };
-            let Ok(mut screen) = self.0.screen.try_borrow_mut() else {
-                self.0.deferred.borrow_mut().insert(0, next);
+            let Ok(mut screen) = self.0.shared.screen.try_borrow_mut() else {
+                self.0.shared.deferred.borrow_mut().insert(0, (target, next));
                 return;
             };
-            let cx = Cx { screen: self.clone() };
+            let cx = Cx { screen: target };
+            screen.enter_view(&cx);
             next(&mut **screen, &cx);
+            screen.leave_view(&cx);
         }
     }
     /// The pane drops the screen: `destroy` runs now or once the running callback returns, then the screen forgets its
@@ -341,7 +386,14 @@ impl ScreenRef {
             return;
         }
         self.call(|s, cx| {
-            s.destroy(cx);
+            s.destroy_view(cx);
+            {
+                let mut views = cx.screen.0.shared.views.borrow_mut();
+                views.retain(|view| view.strong_count() > 0 && !view.ptr_eq(&Rc::downgrade(&cx.screen.0)));
+            }
+            if cx.screen.0.shared.views.borrow().is_empty() {
+                s.destroy(cx);
+            }
             cx.screen().set_pane(None);
         });
     }
@@ -375,24 +427,31 @@ impl Cx {
     }
     /// `pane_relayout(s->pane)`, when the screen is in a pane.
     pub fn relayout(&self) {
-        if let Some(p) = self.pane() {
-            p.relayout();
+        for screen in self.screen.presentations() {
+            if let Some(p) = screen.pane() {
+                p.relayout();
+            }
         }
     }
     /// `pane_header_changed(s->pane)`.
     pub fn header_changed(&self) {
-        if let Some(p) = self.pane() {
-            p.header_changed();
+        for screen in self.screen.presentations() {
+            if let Some(p) = screen.pane() {
+                p.header_changed();
+            }
         }
     }
     /// A completion that comes back to this screen as `f(screen, cx, value)`: skipped once the screen was destroyed,
     /// queued while one of its callbacks runs. Pass it to `store::call`, `store::async_run`, dialogs' callbacks.
-    pub fn deliver<S: Screen, T: 'static>(&self, f: impl FnOnce(&mut S, &Cx, T) + 'static) -> impl FnOnce(T) + 'static {
-        let weak = self.screen.downgrade();
+    pub fn deliver<S: Screen, T: 'static, F>(&self, f: F) -> impl FnOnce(T) + 'static + use<S, T, F>
+    where
+        F: FnOnce(&mut S, &Cx, T) + 'static,
+    {
+        let target = self.screen.callback_screen();
         move |value: T| {
-            if let Some(screen) = weak.upgrade() {
+            if let Some(screen) = target() {
                 screen.call(move |s, cx| {
-                    if cx.screen().is_live()
+                    if (cx.screen().is_live() || !cx.screen().presentations().is_empty())
                         && let Some(s) = s.as_any_mut().downcast_mut::<S>()
                     {
                         f(s, cx, value);

@@ -403,6 +403,7 @@ pub(crate) struct PullScreen {
     pub req_log: Slot,
     pub web: Option<WebView>,
     pub web_rc: RECT,
+    pub web_parent: windows::Win32::Foundation::HWND,
     pub shown: bool,
     pub address: RunAddress,
     /// The Cloudflare Access service token the browser sends to preview hosts, read once before it first opens; without
@@ -413,6 +414,10 @@ pub(crate) struct PullScreen {
     pub access_read: bool,
     pub req_access: Slot,
     pub tab: i32,
+    pub saved_tab: i32,
+    pub view_tab: Option<i32>,
+    pub tab_scroll: std::collections::HashMap<i32, (i32, i32)>,
+    pub(super) tab_buttons: std::collections::HashMap<usize, super::pull_tabs_window::TabButtons>,
     /// The description, from `pull_files` when `pull` leaves it out.
     pub body: Option<String>,
     pub body_author: Option<String>,

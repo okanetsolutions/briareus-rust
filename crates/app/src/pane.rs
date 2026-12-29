@@ -447,6 +447,12 @@ impl Pane {
             *cv = None;
         }
     }
+    pub(crate) fn from_hwnd(hwnd: HWND) -> Option<Self> {
+        PANES.with(|panes| panes.borrow().iter().find(|pane| pane.hwnd() == hwnd).cloned())
+    }
+    pub(crate) fn is_shown(&self) -> bool {
+        self.0.st.borrow().shown
+    }
     /// The pane's window (null once destroyed).
     pub fn hwnd(&self) -> HWND {
         self.0.st.borrow().hwnd
@@ -690,6 +696,15 @@ impl Pane {
     /// Shows a child box laid out over `laid` (content coordinates) in the scrolled page, clipped to the view below a
     /// pinned header; hides it when none of it is in view. False when hidden.
     pub fn place_clipped(&self, child: HWND, laid: &RECT, content: &RECT, scroll_y: i32) -> bool {
+        self.place_child(child, laid, content, scroll_y, false)
+    }
+
+    /// Places a native control alongside a document item, including items in the pinned header.
+    pub(crate) fn place_doc_control(&self, child: HWND, laid: &RECT, content: &RECT, scroll_y: i32) -> bool {
+        self.place_child(child, laid, content, scroll_y, true)
+    }
+
+    fn place_child(&self, child: HWND, laid: &RECT, content: &RECT, scroll_y: i32, doc_control: bool) -> bool {
         let parent = self.hwnd();
         // SAFETY: re-parenting and moving a child control of the pane's screen.
         unsafe {
@@ -702,12 +717,15 @@ impl Pane {
         let mut rc = *laid;
         let mut view = *content;
         let mut visible = RECT::default();
+        let (pin_last, pin_bottom) = self.with_doc(|d| (d.pin_last, d.pin_bottom));
+        let pinned = doc_control && pin_last > 0 && laid.bottom <= pin_bottom;
+        let sx = if doc_control { self.scroll_x() } else { 0 };
+        let sy = if pinned { 0 } else { scroll_y };
         // SAFETY: rectangles on the stack.
         unsafe {
-            let _ = OffsetRect(&mut rc, content.left + left, content.top - scroll_y);
+            let _ = OffsetRect(&mut rc, content.left + left - sx, content.top - sy);
         }
-        let (pin_last, pin_bottom) = self.with_doc(|d| (d.pin_last, d.pin_bottom));
-        if pin_last > 0 {
+        if pin_last > 0 && !pinned {
             view.top += pin_bottom;
         }
         // SAFETY: as above.
@@ -858,6 +876,10 @@ impl Pane {
         } else {
             self.set_scroll(scroll_y);
         }
+    }
+    pub(crate) fn restore_scroll(&self, x: i32, y: i32) {
+        self.st().scroll_x = x.max(0);
+        self.scroll_after_layout(y);
     }
     /// Keeps the view on the bottom while the content grows, as a transcript does.
     pub fn stick_to_bottom(&self, stick: bool) {

@@ -147,7 +147,10 @@ unsafe extern "system" fn reason_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         let save = msg == WM_KEYDOWN && wp.0 == VK_RETURN.0 as usize && ctrl;
         let cancel = msg == WM_KEYDOWN && wp.0 == VK_ESCAPE.0 as usize;
         if save || cancel {
-            if let Some(screen) = (*(data as *const WeakScreen)).upgrade() {
+            let screen = windows::Win32::UI::WindowsAndMessaging::GetParent(hwnd).ok()
+                .and_then(crate::pane::Pane::from_hwnd).and_then(|pane| pane.top())
+                .or_else(|| (*(data as *const WeakScreen)).upgrade());
+            if let Some(screen) = screen {
                 screen.call(move |s, cx| {
                     if let Some(s) = s.as_any_mut().downcast_mut::<PullScreen>() {
                         if save { review_edit_save(s, cx) } else { review_edit_cancel(s, cx) }

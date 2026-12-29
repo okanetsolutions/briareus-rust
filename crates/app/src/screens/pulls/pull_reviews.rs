@@ -135,7 +135,8 @@ fn done(s: &mut PullScreen, cx: &Cx, req: Request) {
 /// Reads the reviews, again on `refresh` (C `screen_pulls_reviews_load`).
 pub(crate) fn reviews_load(s: &mut PullScreen, cx: &Cx, refresh: bool) {
     let supported = reviews_sync(s);
-    if s.reviews.visible && s.tab == PR_TAB_CODE_REVIEWS && !reviews_writing(&s.reviews) {
+    let tab_visible = super::pull_tabs_window::tab_visible(s, PR_TAB_CODE_REVIEWS);
+    if s.reviews.visible && tab_visible && !reviews_writing(&s.reviews) {
         review_approvals_load(s, cx, refresh);
         review_decisions_load(s, cx, refresh);
     }
@@ -148,7 +149,7 @@ pub(crate) fn reviews_load(s: &mut PullScreen, cx: &Cx, refresh: bool) {
     if !r.visible || r.req.is_some() || reviews_writing(r) || r.retry_at > now {
         return;
     }
-    if s.tab != PR_TAB_CODE_REVIEWS && !r.read {
+    if !tab_visible && !r.read {
         return;
     }
     if !refresh && (r.read || r.next_poll > now) {
@@ -177,7 +178,7 @@ pub(crate) fn reviews_poll(s: &mut PullScreen, cx: &Cx) {
     if !s.reviews.visible || s.reviews.next_poll > review_time(s) {
         return;
     }
-    if s.tab != PR_TAB_CODE_REVIEWS {
+    if !super::pull_tabs_window::tab_visible(s, PR_TAB_CODE_REVIEWS) {
         return;
     }
     // Even completed-only or empty snapshots can gain reviews started elsewhere.

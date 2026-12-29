@@ -245,7 +245,7 @@ fn log_events_done(s: &mut PullScreen, cx: &Cx, req: Request) {
         return;
     }
     let events = req.result.as_ref().unwrap_or(&NULL).get("events");
-    if run_log_add_events(&mut s.log, events) && s.tab == PR_TAB_RUN && cx.pane().is_some() {
+    if run_log_add_events(&mut s.log, events) {
         cx.relayout();
     }
 }
@@ -316,13 +316,13 @@ pub(crate) fn run_changed(cx: &Cx) {
 /// What the browser calls when its page or state changes: the tab is laid out again while the screen is on top
 /// (C `screen_pulls_web_changed`).
 pub(crate) fn web_changed(cx: &Cx) -> Box<dyn Fn()> {
-    let weak = cx.screen().downgrade();
+    let target = cx.screen().callback_screen();
     Box::new(move || {
-        let Some(screen) = weak.upgrade() else { return };
-        let Some(pane) = screen.pane() else { return };
-        if pane.top().as_ref() == Some(&screen) {
-            pane.relayout();
-            pane.header_changed();
+        if let Some(screen) = target() {
+            for pane in screen.presentations().into_iter().filter_map(|view| view.pane()) {
+                pane.relayout();
+                pane.header_changed();
+            }
         }
     })
 }
@@ -444,7 +444,12 @@ pub(crate) fn run_start(s: &mut PullScreen, cx: &Cx) {
         run_log_add(&mut s.log, &format!("\u{25B6} Switching to profile {asked}"), false);
     }
     if cx.pane().is_some() {
-        set_timer(cx, TIMER_RUN_LOG, 1500);
+        if let Some(pane) = super::pull_tabs_window::window_for(s, PR_TAB_RUN) {
+            // SAFETY: starting the log timer on the pane which currently owns Run.
+            unsafe { SetTimer(Some(pane.hwnd()), TIMER_RUN_LOG, 1500, None) };
+        } else {
+            set_timer(cx, TIMER_RUN_LOG, 1500);
+        }
     }
     run_changed(cx);
 }
