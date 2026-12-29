@@ -1459,6 +1459,12 @@ impl Doc {
 
     // MARK: - Scrolling regions
 
+    pub(crate) fn restore_region_scrolls(&mut self, scrolls: &[i32]) {
+        for (index, &scroll) in scrolls.iter().take(self.regions.len()).enumerate() {
+            self.region_scroll(index, scroll);
+        }
+    }
+
     fn region_scroll(&mut self, k: usize, scroll: i32) {
         let r = &mut self.regions[k];
         let scroll = scroll.min(r.max).max(0);

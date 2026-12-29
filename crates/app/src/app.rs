@@ -435,6 +435,13 @@ pub fn set_overlay(screen: Option<ScreenRef>) -> bool {
         }
         return false;
     }
+    let screen = match screen {
+        Some(screen) => match screens::pulls::pull::prepare_navigation(screen, None) {
+            Some(screen) => Some(screen),
+            None => return true,
+        },
+        None => None,
+    };
     // Win32 leaves focus on a hidden window, so closing the panel hands it back to the board.
     // SAFETY: a plain query.
     let focus = unsafe { GetFocus() };
@@ -579,6 +586,12 @@ pub fn detail_can_leave() -> bool {
 }
 /// Shows a screen as the detail pane's root, unless one with the same id already is (which then `adopt`s it).
 pub fn show_detail(screen: ScreenRef) {
+    if let Some(screen) = screens::pulls::pull::prepare_navigation(screen, None) {
+        show_detail_inner(screen);
+    }
+}
+
+fn show_detail_inner(screen: ScreenRef) {
     if raise_detached(&screen) {
         return;
     }
@@ -633,6 +646,29 @@ pub fn show_detail(screen: ScreenRef) {
 /// Pushes onto the detail pane (or onto the side panel while it is open): from the side panel, what an item links to
 /// opens in the panel, as GitHub's does.
 pub fn push_detail(screen: ScreenRef) {
+    if let Some(screen) = screens::pulls::pull::prepare_navigation(screen, None) {
+        push_detail_inner(screen);
+    }
+}
+
+pub(crate) fn reveal_detail() {
+    m(|s| {
+        s.narrow_detail = true;
+        s.browser_expanded = false;
+    });
+    layout();
+}
+
+pub(crate) fn dock_pull_detail(screen: ScreenRef) {
+    m(|s| s.browser_expanded = false);
+    if detail_pane().and_then(|pane| pane.root()).is_none_or(|root| root.has_id("placeholder")) {
+        show_detail_inner(screen);
+    } else {
+        push_detail_inner(screen);
+    }
+}
+
+fn push_detail_inner(screen: ScreenRef) {
     if raise_detached(&screen) {
         return;
     }
@@ -649,6 +685,7 @@ pub fn push_from(from: &ScreenRef, screen: ScreenRef) {
     if let Some(pane) = from.pane()
         && detached::pane(&pane)
     {
+        let Some(screen) = screens::pulls::pull::prepare_navigation(screen, Some(&pane)) else { return };
         // The window's own page, asked for from deeper in that window, comes back to the top there.
         let held = screen.id().and_then(detached::find);
         if held.as_ref() == Some(&pane) {

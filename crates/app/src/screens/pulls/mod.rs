@@ -33,6 +33,7 @@ pub(crate) mod pull_loading;
 pub(crate) mod pull_preview;
 pub(crate) mod pull_sidebar;
 pub(crate) mod pull_writes;
+mod pull_tabs_window;
 
 // Its Code reviews tab (screen_pulls_pull_review*.c).
 pub(crate) mod pull_review_details;

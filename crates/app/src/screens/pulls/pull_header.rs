@@ -7,7 +7,8 @@ use super::pull_loading::{board_row, is_open};
 use super::pull_preview::{paint_delete_run, run_shown_profile};
 use super::pull_reviews::reviews_sync;
 use crate::canvas::{font_height, text_width};
-use crate::common::doc_tab;
+use crate::common::{doc_tab, tabnav_width};
+use super::pull_tabs_window::{BUTTON_SLOT, tab_name, window_for};
 use crate::doc::{ButtonSpec, ButtonStyle, Doc, Paint};
 use crate::screens::Cx;
 use crate::store::{is_pending, supports};
@@ -250,11 +251,42 @@ pub(crate) fn run_target(s: &PullScreen) -> Option<&str> {
 }
 
 /// The tab row (C `screen_pulls_layout_tabs`).
-pub(crate) fn layout_tabs(s: &mut PullScreen, _cx: &Cx, doc: &mut Doc, c: Col) {
+pub(crate) fn layout_tabs(s: &mut PullScreen, cx: &Cx, doc: &mut Doc, c: Col) {
     // The C syncs the reviews just before their tab; nothing laid out before it reads them.
     reviews_sync(s);
-    let s: &PullScreen = s;
     let h = px(42);
+    let mut slots = Vec::new();
+    if let Some(tab) = cx.screen().view() {
+        let mut x = c.ix;
+        let mut y = doc.y;
+        let title = if tab == PR_TAB_RUN && !s.profiles.is_empty() {
+            format!("Run · {} ▾", run_shown_profile(s).unwrap_or_default())
+        } else {
+            tab_name(tab).to_string()
+        };
+        doc_tab(doc, &mut x, &mut y, c.ix, c.ix + c.iw, h, '\0', &title, None, true, ACT_PR_TAB, tab as isize);
+        let tab_index = doc.count() - 1;
+        if tab == PR_TAB_RUN && !s.profiles.is_empty() {
+            let item = &mut doc.items[tab_index];
+            item.action = ACT_RUN_PROFILE;
+            item.hand = true;
+            item.tip = Some(format!("Run profile · {}", run_shown_profile(s).unwrap_or_default()));
+        }
+        if tab == PR_TAB_RUN {
+            layout_run_delete(s, doc, tab_index);
+            x = doc.items[tab_index].rc.right;
+        }
+        let dock_width = px(80);
+        let x = (c.ix + c.iw - dock_width).max(x + px(8));
+        let rc = RECT { left: x, top: y + px(8), right: x + dock_width, bottom: y + h - px(8) };
+        doc.add(&rc, Paint::None);
+        if let Some(hwnd) = cx.hwnd() {
+            s.tab_buttons.entry(hwnd.0 as usize).or_default().add(-1, rc, false);
+        }
+        doc.y = y + h;
+        doc.rule(c.x, c.w);
+        return;
+    }
     let mut x = c.ix;
     let mut y = doc.y;
     let mut right = c.ix + c.iw;
@@ -266,13 +298,23 @@ pub(crate) fn layout_tabs(s: &mut PullScreen, _cx: &Cx, doc: &mut Doc, c: Col) {
     if diff.is_some() {
         right -= dsw + px(16);
     }
+    let mut tab = |doc: &mut Doc, x: &mut i32, y: &mut i32, glyph, title: &str, count: Option<&str>, key| {
+        let extra = px(BUTTON_SLOT);
+        let opened = window_for(s, key).is_some();
+        doc_tab(doc, x, y, c.ix, right - extra, h, glyph, title, count, s.tab == key && !opened, ACT_PR_TAB, key as isize);
+        let index = doc.count() - 1;
+        let rc = RECT { left: *x, top: *y + px(9), right: *x + extra - px(4), bottom: *y + h - px(9) };
+        *x += extra;
+        slots.push((key, rc, opened));
+        index
+    };
     let row = board_row(s);
-    if !s.runs.is_empty() {
+    if !s.runs.is_empty() || window_for(s, PR_TAB_SESSIONS).is_some() {
         let count = s.runs.len().to_string();
-        doc_tab(doc, &mut x, &mut y, c.ix, right, h, '\u{E8F2}', "Sessions", Some(&count), s.tab == PR_TAB_SESSIONS, ACT_PR_TAB, PR_TAB_SESSIONS as isize);
+        tab(doc, &mut x, &mut y, '\u{E8F2}', "Sessions", Some(&count), PR_TAB_SESSIONS);
     }
-    doc_tab(doc, &mut x, &mut y, c.ix, right, h, '\u{E7C3}', "PR Body", None, s.tab == PR_TAB_BODY, ACT_PR_TAB, PR_TAB_BODY as isize);
-    if supports(CONV_FEED_KINDS[CONV_COMMENTS].op) {
+    tab(doc, &mut x, &mut y, '\u{E7C3}', "PR Body", None, PR_TAB_BODY);
+    if supports(CONV_FEED_KINDS[CONV_COMMENTS].op) || window_for(s, PR_TAB_CONVERSATION).is_some() {
         // The messages once they are read; until then the board's count of conversation comments.
         let null = Json::Null;
         let items = |k: usize| s.conv[k].items.as_ref().unwrap_or(&null);
@@ -282,17 +324,17 @@ pub(crate) fn layout_tabs(s: &mut PullScreen, _cx: &Cx, doc: &mut Doc, c: Col) {
             row.and_then(|r| r.raw.get("comments").num())
         };
         let count = comments.map(|n| (n as i32).to_string());
-        doc_tab(doc, &mut x, &mut y, c.ix, right, h, '\u{E8BD}', "Conversation", count.as_deref(), s.tab == PR_TAB_CONVERSATION, ACT_PR_TAB, PR_TAB_CONVERSATION as isize);
+        tab(doc, &mut x, &mut y, '\u{E8BD}', "Conversation", count.as_deref(), PR_TAB_CONVERSATION);
     }
     let files = s.pr.get("changedFiles").num().map(|n| (n as i32).to_string());
     // The files are a tab here, or GitHub's page when the server cannot list them.
-    if supports("pull_files") {
-        doc_tab(doc, &mut x, &mut y, c.ix, right, h, '\u{E8A5}', "Files changed", files.as_deref(), s.tab == PR_TAB_FILES, ACT_PR_TAB, PR_TAB_FILES as isize);
+    if supports("pull_files") || window_for(s, PR_TAB_FILES).is_some() {
+        tab(doc, &mut x, &mut y, '\u{E8A5}', "Files changed", files.as_deref(), PR_TAB_FILES);
     } else if s.pr.get("url").str().is_some_and(safe_web_url) {
         doc_tab(doc, &mut x, &mut y, c.ix, right, h, '\u{E8A5}', "Files changed", files.as_deref(), false, ACT_OPEN_URL, 1);
     }
     let reviews = s.reviews.items.as_ref().filter(|_| s.reviews.error.is_none()).map(|items| items.count().to_string());
-    doc_tab(doc, &mut x, &mut y, c.ix, right, h, '\u{E8A5}', "Code reviews", reviews.as_deref(), s.tab == PR_TAB_CODE_REVIEWS, ACT_PR_TAB, PR_TAB_CODE_REVIEWS as isize);
+    tab(doc, &mut x, &mut y, '\u{E8A5}', "Code reviews", reviews.as_deref(), PR_TAB_CODE_REVIEWS);
     if s.tab == PR_TAB_CODE_REVIEWS && s.reviews.open {
         // Open on a review's findings, the tab leads back to the table of reviews.
         if let Some(tab) = doc.items.last_mut() {
@@ -301,42 +343,37 @@ pub(crate) fn layout_tabs(s: &mut PullScreen, _cx: &Cx, doc: &mut Doc, c: Col) {
             tab.hand = true;
         }
     }
-    if supports("serve_pull") || s.run_url.is_some() {
+    if supports("serve_pull") || s.run_url.is_some() || window_for(s, PR_TAB_RUN).is_some() {
         // With run profiles, the tab names the one chosen and, once open, picks another.
-        let on = s.tab == PR_TAB_RUN;
+        let on = s.tab == PR_TAB_RUN && window_for(s, PR_TAB_RUN).is_none();
         let title = if s.profiles.is_empty() {
             "Run".to_string()
         } else {
             format!("Run \u{00B7} {} \u{25BE}", run_shown_profile(s).unwrap_or(""))
         };
-        doc_tab(doc, &mut x, &mut y, c.ix, right, h, '\u{E768}', &title, None, on, ACT_PR_TAB, PR_TAB_RUN as isize);
-        let tab_index = doc.count() - 1;
+        if on && run_target(s).is_some() && supports("delete")
+            && x > c.ix && x + tabnav_width(&title, None) + px(BUTTON_SLOT + 28) > right
+        {
+            x = c.ix;
+            y += h;
+        }
+        let tab_index = tab(doc, &mut x, &mut y, '\u{E768}', &title, None, PR_TAB_RUN);
         if on && !s.profiles.is_empty() {
             let tab = &mut doc.items[tab_index];
             tab.action = ACT_RUN_PROFILE;
             tab.hand = true;
         }
-        // Inside the open tab, at its left end, a trash button deletes the run's session, and the workspace serving it
-        // with it. The tab moves right to make room, and the button carries the tab's underline on under itself.
-        if let Some(target) = run_target(s).filter(|_| on && supports("delete")) {
-            let slot = px(28);
-            let tab = &mut doc.items[tab_index];
-            let br = RECT { left: tab.rc.left, top: tab.rc.top, right: tab.rc.left + slot, bottom: tab.rc.bottom };
-            tab.rc.left += slot;
-            tab.rc.right += slot;
-            let tab_right = tab.rc.right;
-            doc.content_width = doc.content_width.max(tab_right);
-            // (The C also moves the tab cursor on by the slot; Run is the last tab, so nothing reads it.)
-            let i = doc.add(&br, Paint::Custom(Box::new(paint_delete_run_tab)));
-            let it = &mut doc.items[i];
-            // Any payload marks the pending deletion, as the C's borrowed owner pointer did.
-            if s.deleting_run.as_deref() == Some(target) {
-                it.data = Some(Box::new(true));
+        if on && layout_run_delete(s, doc, tab_index) {
+            if let Some((_, rc, _)) = slots.last_mut() {
+                rc.left += px(28);
+                rc.right += px(28);
             }
-            if s.deleting_run.is_none() {
-                it.action = ACT_DELETE_SERVED;
-                it.hand = true;
-            }
+        }
+    }
+    for (key, rc, opened) in slots {
+        doc.add(&rc, Paint::None);
+        if let Some(hwnd) = cx.hwnd() {
+            s.tab_buttons.entry(hwnd.0 as usize).or_default().add(key, rc, opened);
         }
     }
     if let Some(d) = diff {
@@ -345,6 +382,26 @@ pub(crate) fn layout_tabs(s: &mut PullScreen, _cx: &Cx, doc: &mut Doc, c: Col) {
     }
     doc.y = y + h;
     doc.rule(c.x, c.w);
+}
+
+fn layout_run_delete(s: &PullScreen, doc: &mut Doc, tab_index: usize) -> bool {
+    let Some(target) = run_target(s).filter(|_| supports("delete")) else { return false };
+    let slot = px(28);
+    let tab = &mut doc.items[tab_index];
+    let br = RECT { left: tab.rc.left, top: tab.rc.top, right: tab.rc.left + slot, bottom: tab.rc.bottom };
+    tab.rc.left += slot;
+    tab.rc.right += slot;
+    doc.content_width = doc.content_width.max(tab.rc.right);
+    let i = doc.add(&br, Paint::Custom(Box::new(paint_delete_run_tab)));
+    let it = &mut doc.items[i];
+    if s.deleting_run.as_deref() == Some(target) {
+        it.data = Some(Box::new(true));
+    }
+    if s.deleting_run.is_none() {
+        it.action = ACT_DELETE_SERVED;
+        it.hand = true;
+    }
+    true
 }
 
 /// The trash button at the left end of the open Run tab: the button, with the tab's underline running on beneath it.
