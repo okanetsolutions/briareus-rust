@@ -324,9 +324,9 @@ pub(crate) fn run_active_on(s: &PullsScreen, number: i32) -> bool {
     s.runs.iter().any(|r| r.pull_number() == number && r.is_active())
 }
 
-/// Whether a code review of it is under way.
-pub(crate) fn review_active_on(s: &PullsScreen, number: i32) -> bool {
-    s.runs.iter().any(|r| r.pull_number() == number && r.is_active() && r.raw.get("activity").str() == Some("review"))
+/// Whether an errand of it, by its id, is under way.
+pub(crate) fn errand_active_on(s: &PullsScreen, number: i32, id: &str) -> bool {
+    s.runs.iter().any(|r| r.pull_number() == number && r.is_active() && r.raw.get("activity").str() == Some(id))
 }
 
 /// Reads the board (the saved one first), the errands' catalog and the project's conversations

@@ -5,7 +5,7 @@ use super::actions::{action_icon, github_login, row_actions};
 use super::internal::*;
 use super::list_header::{current_filter_ref, number_key, row_filter_passes, rows_of};
 use super::list_issues::{issues_layout, listed_issues};
-use super::list_loading::{review_active_on, run_active_on, runs_on};
+use super::list_loading::{errand_active_on, run_active_on, runs_on};
 use super::list_review_quality::review_quality_layout;
 use crate::canvas::text_width;
 use crate::common::{PullRowControls, REVIEW_PILL_LABELS, card_rows, doc_card_begin, doc_card_end, doc_pull_row, doc_row_separator};
@@ -63,8 +63,21 @@ fn doc_tabs(doc: &mut Doc, w: i32, tabs: Vec<TabSpec>, active: i32) {
 /// The errand the row's accent pill starts: the code review, when the pull request is offered one.
 const PILL_ACTION: &str = "review";
 
+/// What the row says while errand `id` runs on pull request `number`; `None` while it does not, and for the errands
+/// that may run more than once at a time.
+fn under_way(s: &PullsScreen, number: i32, id: &str) -> Option<&'static str> {
+    let [_, _, reviewing, implementing] = REVIEW_PILL_LABELS;
+    let text = match id {
+        "review" => reviewing,
+        "implement-feedback" => implementing,
+        _ => return None,
+    };
+    errand_active_on(s, number, id).then_some(text)
+}
+
 /// Pull request `i`'s row in the card: the "Code review" pill starts the review errand where one is offered, and says
-/// "Starting…" while that is sent and "Reviewing…" (opening the pull request) while a review of it runs; "…"
+/// "Starting…" while that is sent, and "Reviewing…" or "Implementing…" (opening the pull request) while a review of it
+/// runs or its feedback is implemented, whatever its labels say by then; "…"
 /// opens the rest (the errands, Merge, the runs; [`ACT_PULL_MORE`]), "N runs ›" opens the pull request on its runs,
 /// and a start or merge under way is told before the facts. Clicking the row opens the PR.
 fn layout_pull(s: &PullsScreen, doc: &mut Doc, x: i32, w: i32, i: usize) {
@@ -78,12 +91,12 @@ fn layout_pull(s: &PullsScreen, doc: &mut Doc, x: i32, w: i32, i: usize) {
             controls.note = Some(format!("Starting {}\u{2026}", a.label));
         }
         if a.id == PILL_ACTION {
-            let [offer, sending, reviewing] = REVIEW_PILL_LABELS;
+            let [offer, sending, ..] = REVIEW_PILL_LABELS;
             let start = (ButtonStyle::Prominent, ACT_PULL_ACTION, i as isize * ACTION_STRIDE + k as isize, !s.busy && !s.uncertain);
             let (text, (style, action, arg, enabled)) = if starting {
                 (sending, start)
-            } else if review_active_on(s, pull.number) {
-                (reviewing, (ButtonStyle::Plain, ACT_RUNS, i as isize, true))
+            } else if let Some(text) = under_way(s, pull.number, "review").or_else(|| under_way(s, pull.number, "implement-feedback")) {
+                (text, (ButtonStyle::Plain, ACT_RUNS, i as isize, true))
             } else {
                 (offer, start)
             };
@@ -114,12 +127,17 @@ fn layout_pull(s: &PullsScreen, doc: &mut Doc, x: i32, w: i32, i: usize) {
 }
 
 /// What "…" on pull request `i`'s row offers, in order: (label, action, arg, enabled). Opening it, the errands with
-/// the suggested one marked, Merge, and its runs: what the row's buttons offered before they moved into the menu.
+/// the suggested one marked, Merge, and its runs: what the row's buttons offered before they moved into the menu. A
+/// review or its feedback under way is opened, not started again.
 pub(crate) fn pull_menu(s: &PullsScreen, i: usize) -> Vec<(String, i32, isize, bool)> {
     let pull = &s.pulls[i];
     let mut items = vec![("Open pull request".to_string(), ACT_OPEN_PULL, i as isize, true)];
     let actions = if pull.branch.is_empty() { Vec::new() } else { row_actions(&s.catalog, Some(pull), 0) };
     for (k, a) in actions.iter().enumerate().take(ACTION_STRIDE as usize) {
+        if let Some(text) = under_way(s, pull.number, &a.id) {
+            items.push((format!("{} {text}", action_icon(&a.id)), ACT_RUNS, i as isize, true));
+            continue;
+        }
         let suggested = pull.recommended.as_deref() == Some(a.id.as_str());
         let label = format!("{} {}{}", action_icon(&a.id), a.label, if suggested { " (suggested)" } else { "" });
         items.push((label.trim_start().to_string(), ACT_PULL_ACTION, i as isize * ACTION_STRIDE + k as isize, !s.busy && !s.uncertain));

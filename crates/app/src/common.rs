@@ -670,8 +670,8 @@ fn doc_row_title(doc: &mut Doc, x: i32, w: i32, number: Option<&str>, title: &st
     doc.y = top + h;
 }
 
-/// The review pill's labels: to start one, while the start is sent, and while one runs.
-pub const REVIEW_PILL_LABELS: [&str; 3] = ["Code review", "Starting\u{2026}", "Reviewing\u{2026}"];
+/// The review pill's labels: to start one, while the start is sent, while one runs, and while its feedback is implemented.
+pub const REVIEW_PILL_LABELS: [&str; 4] = ["Code review", "Starting\u{2026}", "Reviewing\u{2026}", "Implementing\u{2026}"];
 
 /// What a pull request's row offers besides opening it.
 #[derive(Clone, Debug, Default)]
