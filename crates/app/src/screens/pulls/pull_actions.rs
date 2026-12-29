@@ -69,9 +69,7 @@ fn start_errand(s: &mut PullScreen, cx: &Cx, index: usize) {
     // SAFETY: IsWindow only tests the handle.
     let live = source_pane.as_ref().is_some_and(|p| unsafe { IsWindow(Some(p.hwnd())) }.as_bool() && p.contains_screen(cx.screen()));
     let current = live && source_pane.as_ref().and_then(|p| p.top()).as_ref() == Some(cx.screen());
-    if live {
-        s.dialog_open = false;
-    }
+    s.dialog_open = false;
     if let Some((input, runtime)) = answer
         && current
     {

@@ -243,6 +243,7 @@ pub(crate) fn review_edit_cancel(s: &mut PullScreen, cx: &Cx) {
 
 /// C `screen_pulls_review_edit_save`.
 pub(crate) fn review_edit_save(s: &mut PullScreen, cx: &Cx) {
+    super::pull_review_editor::sync_reason(s);
     let r = &s.reviews;
     if reviews_writing(r) || !store::supports("update_code_review_finding") {
         return;

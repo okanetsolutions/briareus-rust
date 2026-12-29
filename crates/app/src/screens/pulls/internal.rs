@@ -311,6 +311,7 @@ pub(crate) struct PullReviews {
     pub reason_laid: bool,
     pub focus_reason: bool,
     pub reason_for: i64,
+    pub reason_selection: Option<(i64, u32, u32)>,
     /// What the reviews amount to, as the last read or verdict save answered it (review_outcome_state); `outcome` is
     /// `None` while the server has sent none.
     pub outcome_state: Option<Json>,
@@ -415,6 +416,8 @@ pub(crate) struct PullScreen {
     pub req_access: Slot,
     pub tab: i32,
     pub saved_tab: i32,
+    pub detached_tabs: std::collections::HashMap<i32, crate::pane::WeakPane>,
+    pub open_run_on_show: bool,
     pub view_tab: Option<i32>,
     pub tab_scroll: std::collections::HashMap<i32, crate::pane::PaneScroll>,
     pub(super) tab_buttons: std::collections::HashMap<usize, super::pull_tabs_window::TabButtons>,

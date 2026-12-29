@@ -92,7 +92,7 @@ pub(crate) fn layout_runs(s: &PullScreen, doc: &mut Doc, c: Col) {
 
 /// The Run tab's session was deleted, and the workspace serving it with it: the tab forgets it and gives way to the PR
 /// body; opening it again prepares a new one.
-fn run_forget(s: &mut PullScreen, cx: &Cx) {
+pub(super) fn run_forget(s: &mut PullScreen, cx: &Cx) {
     s.req_run = None;
     s.preview_record = Default::default();
     s.req_log = None;
@@ -106,8 +106,12 @@ fn run_forget(s: &mut PullScreen, cx: &Cx) {
     s.log_session = None;
     run_log_clear(&mut s.log);
     s.web = None;
-    if s.tab == PR_TAB_RUN {
-        s.tab = PR_TAB_BODY;
+    crate::project::run::run_address_free(&mut s.address);
+    if super::pull_tabs_window::window_for(s, PR_TAB_RUN).is_none() {
+        let docked = if s.view_tab.is_some() { &mut s.saved_tab } else { &mut s.tab };
+        if *docked == PR_TAB_RUN {
+            *docked = PR_TAB_BODY;
+        }
     }
     if cx.pane().is_some() {
         kill_timer(cx, TIMER_RUN_LOG);
@@ -191,6 +195,8 @@ pub(crate) fn layout_run(s: &mut PullScreen, cx: &Cx, doc: &mut Doc, w: i32) {
         Some("Starting the browser\u{2026}".to_string())
     } else if s.run_busy && s.run_session.is_some() {
         Some("Serving it\u{2026}".to_string())
+    } else if !s.run_busy && !s.run_pending {
+        Some("No workspace is serving this pull request.".to_string())
     } else if s.log.count() > 0 {
         // Once the setup's console has lines it says what is happening; until then, a line saying what is coming.
         None
@@ -203,9 +209,10 @@ pub(crate) fn layout_run(s: &mut PullScreen, cx: &Cx, doc: &mut Doc, w: i32) {
     if let Some(text) = &text {
         doc.text(px(4), w - px(8), text, FontId::Body, if error.is_some() { t.danger } else { t.muted }, DT_WORDBREAK);
     }
-    if s.run_url.is_none() && s.serve_error.is_some() && !s.run_busy {
+    if s.run_url.is_none() && !s.run_busy && !s.run_pending && store::supports("serve_pull") {
         doc.space(px(10));
-        doc.button(px(4), 0, "\u{25B6} Try again", ButtonStyle::Bordered, ACT_RUN_RETRY, 0, true);
+        let label = if s.serve_error.is_some() { "▶ Try again" } else { "▶ Start Run" };
+        doc.button(px(4), 0, label, ButtonStyle::Bordered, ACT_RUN_RETRY, 0, true);
     } else if error.is_some() && s.run_url.is_some() {
         doc.space(px(8));
         let i = doc.text(px(4), w - px(8), "Open in your browser instead \u{2197}", FontId::Body, t.accent, DT_SINGLELINE);
@@ -307,10 +314,8 @@ pub(crate) fn run_log_tick(s: &mut PullScreen, cx: &Cx) {
 
 /// C `screen_pulls_run_changed`.
 pub(crate) fn run_changed(cx: &Cx) {
-    if cx.pane().is_some() {
-        cx.relayout();
-        cx.header_changed();
-    }
+    cx.relayout();
+    cx.header_changed();
 }
 
 /// What the browser calls when its page or state changes: the tab is laid out again while the screen is on top

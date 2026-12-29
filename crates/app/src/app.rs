@@ -579,6 +579,12 @@ pub fn detail_can_leave() -> bool {
 }
 /// Shows a screen as the detail pane's root, unless one with the same id already is (which then `adopt`s it).
 pub fn show_detail(screen: ScreenRef) {
+    if let Some(screen) = screens::pulls::pull::prepare_navigation(screen, true) {
+        show_detail_inner(screen);
+    }
+}
+
+fn show_detail_inner(screen: ScreenRef) {
     if raise_detached(&screen) {
         return;
     }
@@ -633,6 +639,25 @@ pub fn show_detail(screen: ScreenRef) {
 /// Pushes onto the detail pane (or onto the side panel while it is open): from the side panel, what an item links to
 /// opens in the panel, as GitHub's does.
 pub fn push_detail(screen: ScreenRef) {
+    if let Some(screen) = screens::pulls::pull::prepare_navigation(screen, true) {
+        push_detail_inner(screen);
+    }
+}
+
+pub(crate) fn reveal_detail() {
+    m(|s| s.narrow_detail = true);
+    layout();
+}
+
+pub(crate) fn dock_pull_detail(screen: ScreenRef) {
+    if detail_pane().and_then(|pane| pane.root()).is_none_or(|root| root.has_id("placeholder")) {
+        show_detail_inner(screen);
+    } else {
+        push_detail_inner(screen);
+    }
+}
+
+fn push_detail_inner(screen: ScreenRef) {
     if raise_detached(&screen) {
         return;
     }
@@ -649,6 +674,7 @@ pub fn push_from(from: &ScreenRef, screen: ScreenRef) {
     if let Some(pane) = from.pane()
         && detached::pane(&pane)
     {
+        let Some(screen) = screens::pulls::pull::prepare_navigation(screen, false) else { return };
         // The window's own page, asked for from deeper in that window, comes back to the top there.
         let held = screen.id().and_then(detached::find);
         if held.as_ref() == Some(&pane) {

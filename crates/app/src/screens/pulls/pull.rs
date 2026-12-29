@@ -87,6 +87,10 @@ pub(crate) fn pull_refresh(s: &mut PullScreen, cx: &Cx) {
             return;
         }
     }
+    refresh_data(s, cx);
+}
+
+fn refresh_data(s: &mut PullScreen, cx: &Cx) {
     // Refreshing is how an uncertain start is checked: its conversation is listed in the Sessions tab if it began.
     s.uncertain = false;
     s.write_error = None;
@@ -120,6 +124,9 @@ pub(crate) fn pull_refresh(s: &mut PullScreen, cx: &Cx) {
 }
 
 pub(super) fn activate_tab(s: &mut PullScreen, cx: &Cx) {
+    if s.tab == PR_TAB_RUN && s.owns_tab(cx) && s.run_busy {
+        set_timer(cx, TIMER_RUN_LOG, 1500);
+    }
     reviews_load(s, cx, false);
     reviews_poll(s, cx);
     if s.tab == PR_TAB_FILES && let Some(files) = &mut s.files {
@@ -336,7 +343,9 @@ impl Screen for PullScreen {
         {
             buttons.place(&pane, content, scroll_y);
         }
-        if !s.owns_tab(cx) {
+        let owns_tab = s.owns_tab(cx);
+        tabs::hide_inactive_content(s, cx, owns_tab.then_some(s.tab));
+        if !owns_tab {
             return;
         }
         let shown = cx.pane().filter(|pane| pane.top().is_some()).map_or(s.shown, |pane| pane.is_shown());
@@ -407,6 +416,9 @@ impl Screen for PullScreen {
     fn visible(&mut self, cx: &Cx, shown: bool) {
         if shown {
             profiles_load(self, cx);
+            if self.tab == PR_TAB_RUN && self.owns_tab(cx) && std::mem::take(&mut self.open_run_on_show) {
+                run_open(self, cx);
+            }
             if self.run_busy && (cx.screen().view() == Some(PR_TAB_RUN) || window_for(self, PR_TAB_RUN).is_none()) {
                 set_timer(cx, TIMER_RUN_LOG, 1500);
             }
@@ -458,13 +470,24 @@ impl Screen for PullScreen {
         if !offline
             && cx.pane() == self.poller.pane.as_ref().and_then(crate::pane::WeakPane::upgrade)
         {
-            self.refresh(cx);
+            if tabs::tab_visible(self, PR_TAB_RUN) {
+                super::pull_preview::read_preview(self, cx);
+                if let Some(web) = &mut self.web {
+                    web.reload();
+                }
+            }
+            refresh_data(self, cx);
         }
     }
 
     fn activated(&mut self, cx: &Cx, active: bool) {
         if active {
             self.update_polling(cx, false);
+            if let Some(pane) = cx.pane()
+                && self.poller.pane.as_ref().and_then(crate::pane::WeakPane::upgrade).as_ref() == Some(&pane)
+            {
+                self.poller.start(&pane, TIMER_POLL, 30000);
+            }
         }
     }
 
@@ -507,9 +530,6 @@ impl PullScreen {
 /// when the board knows them.
 pub fn pull_detail_new(project: &Project, number: i32, stack: Option<&StackPosition>, summary: Option<&PullSummary>) -> ScreenRef {
     let id = format!("pull:{}#{}", project.repo, number);
-    if let Some(existing) = tabs::existing(&id) {
-        return existing.share(&id, None);
-    }
     let s = PullScreen {
         project: project.clone(),
         number,
@@ -524,7 +544,6 @@ pub fn pull_detail_new(project: &Project, number: i32, stack: Option<&StackPosit
     let host = TabHost::new(|s| s.as_any_mut().downcast_mut::<PullScreen>().and_then(|p| p.files.as_mut()));
     s.files = Some(PullFiles::new(project, number, host, ACT_FILES_BASE, TIMER_FILES_PAGE));
     let screen = ScreenRef::new(Some(&id), s);
-    tabs::remember(&id, &screen);
     screen.with_as::<PullScreen, _>(review_approvals_init);
     screen
 }
@@ -533,11 +552,7 @@ pub fn pull_detail_new(project: &Project, number: i32, stack: Option<&StackPosit
 /// security pass and approvals are.
 pub fn pull_code_reviews_new(project: &Project, number: i32) -> ScreenRef {
     let screen = pull_detail_new(project, number, None, None);
-    screen.call(|s, _| {
-        if let Some(s) = s.as_any_mut().downcast_mut::<PullScreen>() {
-            s.tab = PR_TAB_CODE_REVIEWS;
-        }
-    });
+    screen.with_as::<PullScreen, _>(|s, _| s.tab = PR_TAB_CODE_REVIEWS);
     screen
 }
 
@@ -546,14 +561,69 @@ pub(crate) fn board_open_run(s: &mut PullsScreen, cx: &Cx, index: usize) {
     let Some(pull) = s.pulls.get(index) else { return };
     let stack = stack_position_parse(pull.raw.get("stack"), s.board.get("stacks"));
     let screen = pull_detail_new(&s.project, pull.number, stack.as_ref(), Some(pull));
-    screen.call(|s, cx| {
-        if let Some(s) = s.as_any_mut().downcast_mut::<PullScreen>() {
-            if let Some(pane) = window_for(s, PR_TAB_RUN) {
-                tabs::reveal(&pane);
-            } else {
-                run_open(s, cx);
-            }
-        }
+    screen.with_as::<PullScreen, _>(|s, _| {
+        s.tab = PR_TAB_RUN;
+        s.open_run_on_show = true;
     });
     app::push_from(cx.screen(), screen);
+}
+
+/// Resolve a PR link after navigation has chosen its destination window. A full view opened in
+/// another top-level window keeps its own state. Explicit links to a detached tab raise that tab.
+pub(crate) fn prepare_navigation(screen: ScreenRef, main: bool) -> Option<ScreenRef> {
+    let Some(id) = screen.id().filter(|id| id.starts_with("pull:")) else { return Some(screen) };
+    let Some(tab) = screen.with_as::<PullScreen, _>(|s, _| s.tab) else { return Some(screen) };
+    if matches!(tab, PR_TAB_CODE_REVIEWS | PR_TAB_RUN)
+        && let Some(window) = tabs::detached_tab(id, tab)
+    {
+        screen.destroy();
+        store::defer(move || {
+            tabs::reveal(&window);
+            if window.depth() == 1 && let Some(view) = window.root() {
+                view.with_as::<PullScreen, _>(|s, cx| {
+                    if tab == PR_TAB_CODE_REVIEWS {
+                        super::pull_reviews::review_close(s, cx);
+                    } else if !s.run_busy && !s.run_pending && s.run_url.is_none() {
+                        run_open(s, cx);
+                    }
+                });
+            }
+        });
+        return None;
+    }
+    let Some(existing) = main.then(|| tabs::detached_pull(id)).flatten() else { return Some(screen) };
+    let kept = existing.presentations().into_iter().find(|view| {
+        view.view().is_none() && view.pane().is_some_and(|pane| {
+            // SAFETY: this query identifies the top-level window containing the view.
+            (unsafe { windows::Win32::UI::WindowsAndMessaging::GetAncestor(
+                pane.hwnd(), windows::Win32::UI::WindowsAndMessaging::GA_ROOT,
+            ) }) == app::window() && pane.top().as_ref() == Some(view)
+        })
+    });
+    let result = kept.clone().unwrap_or_else(|| existing.share(id, None));
+    screen.destroy();
+    result.call(move |s, cx| {
+        let Some(s) = s.as_any_mut().downcast_mut::<PullScreen>() else { return };
+        tabs::save_scroll(s, cx);
+        tabs::hide_content(s, cx);
+        s.tab = tab;
+        if tab == PR_TAB_CODE_REVIEWS {
+            super::pull_reviews::review_close(s, cx);
+        }
+        if tab == PR_TAB_RUN {
+            if cx.pane().is_some() {
+                run_open(s, cx);
+            } else {
+                s.open_run_on_show = true;
+            }
+        }
+        activate_tab(s, cx);
+        tabs::restore_scroll(s, cx);
+    });
+    if kept.is_some() {
+        app::reveal_detail();
+        None
+    } else {
+        Some(result)
+    }
 }

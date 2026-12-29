@@ -55,6 +55,7 @@ struct AddressShared {
     web: RefCell<WeakWebView>,
     clipped: Cell<bool>,
     preserve_draft: Cell<bool>,
+    displayed: RefCell<String>,
 }
 
 /// The address bar over a Run tab's browser: a native EDIT, read-only until the page is up (C `RunAddress`). `rc` is
@@ -94,12 +95,14 @@ fn key_down(vk: i32) -> bool {
 }
 
 /// Puts the address in the edit, unless it is being typed in.
-fn address_sync(a: &AddressShared) {
+fn address_sync(a: &AddressShared, discard_draft: bool) {
     let Some(edit) = a.edit.get() else { return };
-    if focused(edit) {
+    if !discard_draft && a.preserve_draft.get() && edit_text(edit) != *a.displayed.borrow() {
         return;
     }
-    let text = utf8_to_wide(a.url.borrow().as_deref().unwrap_or(""));
+    let address = a.url.borrow().clone().unwrap_or_default();
+    let text = utf8_to_wide(&address);
+    *a.displayed.borrow_mut() = address;
     // SAFETY: our own child edit, with a NUL-terminated string.
     let _ = unsafe { SetWindowTextW(edit, PCWSTR(text.as_ptr())) };
 }
@@ -130,7 +133,7 @@ unsafe extern "system" fn run_address_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp:
             if let Some(url) = url.filter(|u| web.navigate(u)) {
                 *a.url.borrow_mut() = Some(url);
                 let _ = SetFocus(GetParent(hwnd).ok());
-                address_sync(a);
+                address_sync(a, true);
             } else {
                 let tip = EditBalloonTip {
                     size: std::mem::size_of::<EditBalloonTip>() as u32,
@@ -144,7 +147,7 @@ unsafe extern "system" fn run_address_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp:
         }
         if msg == WM_KEYDOWN && wp.0 == VK_ESCAPE.0 as usize {
             let _ = SetFocus(GetParent(hwnd).ok());
-            address_sync(a);
+            address_sync(a, true);
             return LRESULT(0);
         }
         if msg == WM_KEYDOWN && key_down(VK_CONTROL.0 as i32) && !key_down(VK_MENU.0 as i32) && (wp.0 == 'A' as usize || wp.0 == 'L' as usize) {
@@ -159,9 +162,9 @@ unsafe extern "system" fn run_address_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp:
             SendMessageW(hwnd, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
             return LRESULT(0);
         }
-        if msg == WM_KILLFOCUS && !a.preserve_draft.get() {
+        if msg == WM_KILLFOCUS {
             let r = DefSubclassProc(hwnd, msg, wp, lp);
-            address_sync(a);
+            address_sync(a, false);
             return r;
         }
         if msg == WM_NCDESTROY {
@@ -221,11 +224,9 @@ pub fn run_address_place(a: &mut RunAddress, cx: &Cx, web: Option<&WebView>, url
     }
     let Some(edit) = a.shared.edit.get() else { return };
     let url = web.and_then(WebView::url).or(url);
-    let changed = a.shared.url.borrow().as_deref() != url;
     *a.shared.url.borrow_mut() = url.map(str::to_string);
-    // A move between panes keeps the edit and its text. Synchronize when the page address changes.
-    if changed || !a.shared.preserve_draft.get() {
-        address_sync(&a.shared);
+    if !focused(edit) {
+        address_sync(&a.shared, false);
     }
     if on && let Some(pane) = &pane {
         // SAFETY: the address edit is owned by this Run view.
@@ -285,6 +286,7 @@ pub fn run_address_free(a: &mut RunAddress) {
         let _ = unsafe { DestroyWindow(edit) };
     }
     a.shared.url.borrow_mut().take();
+    a.shared.displayed.borrow_mut().clear();
     *a.shared.web.borrow_mut() = WeakWebView::default();
     a.shared.clipped.set(false);
     a.rc = RECT::default();

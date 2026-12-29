@@ -105,7 +105,7 @@ impl<T: 'static> TabHost<T> {
         move |value: V| {
             if let Some(screen) = target() {
                 screen.call(move |s, cx| {
-                    if cx.screen().is_live()
+                    if (cx.screen().is_live() || !cx.screen().presentations().is_empty())
                         && let Some(tab) = locate(s)
                     {
                         f(tab, cx, value);

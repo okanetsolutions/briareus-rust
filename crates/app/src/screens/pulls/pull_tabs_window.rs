@@ -6,7 +6,6 @@ use crate::screens::{Cx, ScreenRef};
 use crate::theme::{FontId, px, theme, theme_apply_control};
 use crate::{app, detached, store};
 use briareus_core::strutil::utf8_to_wide;
-use std::cell::RefCell;
 use std::collections::HashMap;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -22,12 +21,6 @@ use windows::core::{PCWSTR, PWSTR, w};
 const BUTTON_BASE: i32 = 1170;
 const BUTTON_DOCK: i32 = BUTTON_BASE + 9;
 pub(super) const BUTTON_SLOT: i32 = 28;
-
-type PullLookup = Box<dyn Fn() -> Option<ScreenRef>>;
-
-thread_local! {
-    static OPEN_PULLS: RefCell<HashMap<String, PullLookup>> = RefCell::new(HashMap::new());
-}
 
 pub(super) fn tab_name(tab: i32) -> &'static str {
     match tab {
@@ -50,28 +43,16 @@ fn tab_id(s: &PullScreen, tab: i32) -> String {
 }
 
 pub(super) fn window_for(s: &PullScreen, tab: i32) -> Option<Pane> {
-    detached::find(&tab_id(s, tab))
+    s.detached_tabs.get(&tab).and_then(crate::pane::WeakPane::upgrade).filter(detached::pane)
 }
 
-pub(super) fn existing(id: &str) -> Option<ScreenRef> {
-    OPEN_PULLS.with(|pulls| {
-        let existing = pulls.borrow().get(id)?()?;
-        let main = app::window();
-        existing.presentations().iter().any(|view| {
-            view.view().is_some() || view.pane().is_some_and(|pane| {
-                // SAFETY: a query for the pane's containing top-level window.
-                !main.is_invalid() && unsafe { GetAncestor(pane.hwnd(), GA_ROOT) } == main
-            })
-        }).then_some(existing)
-    })
+pub(super) fn detached_tab(id: &str, tab: i32) -> Option<Pane> {
+    detached::find(&format!("{id}:tab:{tab}"))
 }
 
-pub(super) fn remember(id: &str, screen: &ScreenRef) {
-    OPEN_PULLS.with(|pulls| {
-        let mut pulls = pulls.borrow_mut();
-        pulls.retain(|_, lookup| lookup().is_some());
-        pulls.insert(id.to_owned(), Box::new(screen.callback_screen()));
-    });
+pub(super) fn detached_pull(id: &str) -> Option<ScreenRef> {
+    [PR_TAB_BODY, PR_TAB_CONVERSATION, PR_TAB_SESSIONS, PR_TAB_FILES, PR_TAB_CODE_REVIEWS, PR_TAB_RUN]
+        .into_iter().find_map(|tab| detached_tab(id, tab).and_then(|pane| pane.root()))
 }
 
 pub(super) fn tab_visible(s: &PullScreen, tab: i32) -> bool {
@@ -80,7 +61,9 @@ pub(super) fn tab_visible(s: &PullScreen, tab: i32) -> bool {
 }
 
 pub(super) fn reveal(pane: &Pane) {
-    pane.pop_to_root();
+    if pane.depth() > 1 {
+        pane.pop_to_root();
+    }
     detached::raise(pane);
 }
 
@@ -97,21 +80,17 @@ pub(super) fn toggle(cx: &Cx, tab: Option<i32>) {
         // SAFETY: a query of our own pane bounds.
         unsafe { let _ = GetWindowRect(pane.hwnd(), &mut at); }
         let Some(prepared) = screen.with_as::<PullScreen, _>(|s, cx| {
-            if let Some(window) = window_for(s, tab) {
+            if let Some(window) = detached_tab(&pull_id(s), tab) {
                 return Err(window);
             }
             if s.tab == tab {
                 s.tab_scroll.insert(tab, pane.scroll_state());
                 hide_content(s, cx);
-            } else if tab == PR_TAB_RUN {
-                // Serving is the normal effect of explicitly opening Run.
-                let main = s.tab;
-                super::pull_preview::run_open(s, cx);
-                s.tab = main;
             }
-            Ok((tab_id(s, tab), pull_id(s), s.tab_scroll.get(&tab).cloned()))
+            let start_run = tab == PR_TAB_RUN && s.tab != tab;
+            Ok((tab_id(s, tab), s.tab_scroll.get(&tab).cloned(), start_run))
         }) else { return };
-        let (id, pr, scroll) = match prepared {
+        let (id, scroll, start_run) = match prepared {
             Ok(prepared) => prepared,
             Err(window) => {
                 reveal(&window);
@@ -120,7 +99,13 @@ pub(super) fn toggle(cx: &Cx, tab: Option<i32>) {
         };
         let view = screen.share(&id, Some(tab));
         if let Some(window) = detached::open_tab(view.clone(), &at, reattach) {
-            remember(&pr, &view);
+            view.with_as::<PullScreen, _>(|s, cx| {
+                s.detached_tabs.insert(tab, window.downgrade());
+                if start_run {
+                    super::pull_preview::run_open(s, cx);
+                }
+                super::pull::activate_tab(s, cx);
+            });
             if let Some(scroll) = scroll {
                 window.restore_scroll(scroll);
             }
@@ -152,7 +137,7 @@ fn reattach(window: &Pane) -> bool {
         Some(main) => main,
         None => {
             let main = view.share(&id, None);
-            app::push_detail(main.clone());
+            app::dock_pull_detail(main.clone());
             if main.pane().is_none_or(|pane| pane.top().as_ref() != Some(&main)) {
                 return false;
             }
@@ -164,7 +149,6 @@ fn reattach(window: &Pane) -> bool {
     store::defer(move || {
         if let Some(main) = main.upgrade() {
             main.with_as::<PullScreen, _>(|s, cx| {
-                remember(&id, cx.screen());
                 if s.tab != tab {
                     save_scroll(s, cx);
                     hide_content(s, cx);
@@ -172,11 +156,12 @@ fn reattach(window: &Pane) -> bool {
                 s.tab = tab;
                 super::pull::activate_tab(s, cx);
                 restore_scroll(s, cx);
-                if let Some(hwnd) = cx.hwnd() {
-                    // SAFETY: the tab has been restored to this pane.
-                    let _ = unsafe { SetFocus(Some(hwnd)) };
-                }
             });
+            app::reveal_detail();
+            if let Some(hwnd) = main.pane().filter(Pane::is_shown).map(|pane| pane.hwnd()) {
+                // SAFETY: the tab has been restored to this pane.
+                let _ = unsafe { SetFocus(Some(hwnd)) };
+            }
         }
     });
     true
@@ -203,17 +188,24 @@ fn owned_by(control: HWND, parent: HWND) -> bool {
 }
 
 pub(super) fn hide_content(s: &mut PullScreen, cx: &Cx) {
-    if s.web_parent == cx.hwnd().unwrap_or_default()
+    hide_inactive_content(s, cx, None);
+}
+
+pub(super) fn hide_inactive_content(s: &mut PullScreen, cx: &Cx, tab: Option<i32>) {
+    let Some(parent) = cx.hwnd() else { return };
+    if tab != Some(PR_TAB_RUN) && s.web_parent == parent
         && let Some(web) = &s.web
     {
         web.show(false);
     }
-    if let Some(parent) = cx.hwnd() {
-        for control in [s.address.edit(), s.reviews.reason, s.reviews.approvals.note_box].into_iter().flatten() {
-            if owned_by(control, parent) {
-                // SAFETY: hiding a control owned by this presentation.
-                let _ = unsafe { ShowWindow(control, SW_HIDE) };
-            }
+    for (control, owner) in [
+        (s.address.edit(), PR_TAB_RUN),
+        (s.reviews.reason, PR_TAB_CODE_REVIEWS),
+        (s.reviews.approvals.note_box, PR_TAB_CODE_REVIEWS),
+    ] {
+        if tab != Some(owner) && let Some(control) = control.filter(|&control| owned_by(control, parent)) {
+            // SAFETY: hiding a control owned by this presentation.
+            let _ = unsafe { ShowWindow(control, SW_HIDE) };
         }
     }
 }
@@ -231,7 +223,10 @@ pub(super) fn release_view(s: &mut PullScreen, cx: &Cx) {
         web.set_parent(parking);
         s.web_parent = parking;
     }
-    for control in [s.address.edit(), s.reviews.reason, s.reviews.approvals.note_box].into_iter().flatten() {
+    if s.reviews.reason.is_some_and(|reason| owned_by(reason, parent)) {
+        super::pull_review_editor::release_reason(s);
+    }
+    for control in [s.address.edit(), s.reviews.approvals.note_box].into_iter().flatten() {
         if owned_by(control, parent) {
             // SAFETY: temporarily parenting our hidden control to the main application window.
             let _ = unsafe { SetParent(control, Some(parking)) };
@@ -451,6 +446,33 @@ mod tests {
         store::dispatch();
     }
 
+    fn review_reason(pane: &Pane, prepare: bool) -> HWND {
+        use briareus_core::code_reviews::CodeReviewFindingEdit;
+        let screen = pane.top().unwrap();
+        screen.with_as::<PullScreen, _>(|s, cx| {
+            s.shown = true;
+            s.reviews.open = true;
+            if prepare {
+                let row = Json::parse_str(r#"{"id":12}"#).unwrap();
+                s.reviews.editing = Some(CodeReviewFindingEdit::new(&row, &row));
+            }
+            s.reviews.reason_laid = true;
+            s.reviews.reason_rc = RECT { left: 20, top: 400, right: 200, bottom: 460 };
+            super::super::pull_review_editor::review_editor_place_in(s, cx, Some(&pane.content_rect()), 0);
+            s.reviews.reason.unwrap()
+        }).unwrap()
+    }
+
+    fn enter_reason(hwnd: HWND, reason: &str) {
+        let wide = utf8_to_wide(reason);
+        // SAFETY: the edit is owned by the test PR, and the text is NUL-terminated.
+        unsafe {
+            use windows::Win32::UI::Controls::{EM_REPLACESEL, EM_SETSEL};
+            SendMessageW(hwnd, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+            SendMessageW(hwnd, EM_REPLACESEL, Some(WPARAM(1)), Some(LPARAM(wide.as_ptr() as isize)));
+        }
+    }
+
     #[test]
     fn two_native_tab_windows_follow_their_pull_and_reattach() {
         let _fixture = ScreenFixture::new(vec![]);
@@ -468,6 +490,7 @@ mod tests {
         first.with_as::<PullScreen, _>(|s, cx| {
             s.pr = Json::parse_str(r#"{"title":"First PR","state":"open","body":"Body for PR 12"}"#).unwrap();
             s.body = Some("Body for PR 12".into());
+            s.pr.set("body", "Body paragraph.\n\n".repeat(100));
             done = Some(cx.deliver(|s: &mut PullScreen, _, text| s.body_author = Some(text)));
         });
 
@@ -483,14 +506,36 @@ mod tests {
         assert_ne!(body_hwnd, main);
         assert_ne!(reviews_hwnd, main);
         assert!(!body_hwnd.is_invalid() && !reviews_hwnd.is_invalid());
+        body.layout_now();
+        body.scroll_to(300);
+        let scroll = body.scroll_y();
+        assert!(scroll > 0);
         button_key(&detail, BUTTON_BASE + PR_TAB_BODY);
+        body.layout_now();
+        assert_eq!(body.scroll_y(), scroll);
         assert!(detached::find(body_id).as_ref() == Some(&body));
+
+        // A link in a different detached page keeps its full PR view independent.
+        let foreign_root = crate::screens::placeholder_screen_new();
+        let foreign = detached::open(foreign_root.clone(), None, false).unwrap();
+        let independent = pull_detail_new(&project, 12, None, None);
+        app::push_from(&foreign_root, independent.clone());
+        assert_eq!(foreign.top().as_ref(), Some(&independent));
+        crate::testing::action(&independent, ACT_PR_TAB, PR_TAB_CODE_REVIEWS as isize);
+        assert_eq!(first.with_as::<PullScreen, _>(|s, _| s.tab), Some(PR_TAB_BODY));
+
+        // A Security or Status link goes to the existing detached reviews table.
+        reviews.root().unwrap().with_as::<PullScreen, _>(|s, _| s.reviews.open = true);
+        app::push_from(&foreign_root, super::super::pull::pull_code_reviews_new(&project, 12));
+        store::dispatch();
+        assert_eq!(foreign.top().as_ref(), Some(&independent));
+        assert_eq!(reviews.root().unwrap().with_as::<PullScreen, _>(|s, _| s.reviews.open), Some(false));
 
         let other = pull_detail_new(&project, 34, None, None);
         app::show_detail(other.clone());
         assert!(!first.is_live());
         done.expect("pending completion")("completion retained".into());
-        let reopened = pull_detail_new(&project, 12, None, None);
+        let reopened = super::super::pull::prepare_navigation(pull_detail_new(&project, 12, None, None), true).unwrap();
         assert_eq!(reopened.presentations().len(), 3);
         reopened.destroy();
         for (pane, tab) in [(&body, PR_TAB_BODY), (&reviews, PR_TAB_CODE_REVIEWS)] {
@@ -501,6 +546,8 @@ mod tests {
             }).unwrap();
         }
         assert_eq!(detail.top().as_ref(), Some(&other));
+        let old_edit = review_reason(&reviews, true);
+        enter_reason(old_edit, "Before docking");
 
         // SAFETY: using the native close message on our test's detached window.
         unsafe { SendMessageW(reviews_hwnd, WM_CLOSE, None, None); }
@@ -510,6 +557,12 @@ mod tests {
         let returned = detail.top().expect("the reattached pull");
         assert_eq!(returned.id(), Some("pull:example/repo#12"));
         assert_eq!(returned.with_as::<PullScreen, _>(|s, _| s.tab), Some(PR_TAB_CODE_REVIEWS));
+        // SAFETY: the old EDIT died with its original pane before a new one is created.
+        assert!(!unsafe { IsWindow(Some(old_edit)) }.as_bool());
+        let new_edit = review_reason(&detail, false);
+        assert_eq!(crate::review_approvals_card::edit_plain_text(new_edit), "Before docking");
+        enter_reason(new_edit, "After docking");
+        assert_eq!(returned.with_as::<PullScreen, _>(|s, _| s.reviews.editing.as_ref().unwrap().reason.clone()).as_deref(), Some("After docking"));
 
         button_key(&body, BUTTON_DOCK);
         // The button posts the same WM_CLOSE as the title-bar button.
@@ -525,4 +578,73 @@ mod tests {
         assert_eq!(returned.with_as::<PullScreen, _>(|s, _| s.tab), Some(PR_TAB_BODY));
         assert!(lookup().is_some());
     }
+    #[test]
+    fn docking_reveals_narrow_detail_and_replaces_a_placeholder() {
+        let _fixture = ScreenFixture::new(vec![]);
+        let main = app::open_test_window(840, 900);
+        let _main_window = MainWindow;
+        // SAFETY: showing this test's own window.
+        unsafe { let _ = ShowWindow(main, SW_SHOWNOACTIVATE); }
+        let project = Project { repo: "example/narrow".into(), ..Default::default() };
+        let detail = app::detail_pane().unwrap();
+        app::show_detail(pull_detail_new(&project, 12, None, None));
+        for clear in [false, true] {
+            button_key(&detail, BUTTON_BASE + PR_TAB_BODY);
+            let body = detached::find("pull:example/narrow#12:tab:0").unwrap();
+            if clear {
+                app::clear_detail();
+                assert!(detail.root().unwrap().has_id("placeholder"));
+            } else {
+                // SAFETY: Backspace in the narrow detail returns to the sidebar, retaining the root.
+                unsafe {
+                    SendMessageW(detail.hwnd(), WM_KEYDOWN, Some(WPARAM(0x08)), None);
+                    SendMessageW(main, WM_SIZE, None, None);
+                }
+                assert!(!detail.is_shown());
+            }
+            // SAFETY: sending the native close message to the detached tab.
+            unsafe { SendMessageW(GetAncestor(body.hwnd(), GA_ROOT), WM_CLOSE, None, None); }
+            store::dispatch();
+            assert!(detail.is_shown());
+            assert_eq!(detail.depth(), 1);
+            assert!(detail.top().unwrap().has_id("pull:example/narrow#12"));
+        }
+    }
+
+    #[test]
+    fn docking_busy_run_arms_its_log_timer_and_deleted_run_has_a_start_action() {
+        use briareus_core::models::Route;
+        let _fixture = ScreenFixture::new(vec![Route {
+            method: "POST".into(), path: "/pulls/{prNumber}/serve".into(), access: "write".into(),
+        }]);
+        let main = app::open_test_window(1200, 900);
+        let _main_window = MainWindow;
+        // SAFETY: showing this test's own window.
+        unsafe { let _ = ShowWindow(main, SW_SHOWNOACTIVATE); }
+        let project = Project { repo: "example/run".into(), ..Default::default() };
+        let screen = pull_detail_new(&project, 12, None, None);
+        screen.with_as::<PullScreen, _>(|s, _| {
+            s.tab = PR_TAB_RUN;
+            s.run_busy = true;
+        });
+        app::show_detail(screen.clone());
+        let detail = app::detail_pane().unwrap();
+        button_key(&detail, BUTTON_BASE + PR_TAB_RUN);
+        let run = detached::find("pull:example/run#12:tab:7").unwrap();
+        // SAFETY: simulate the obsolete docked timer being stopped while the tab is away.
+        unsafe {
+            let _ = KillTimer(Some(detail.hwnd()), TIMER_RUN_LOG);
+            SendMessageW(GetAncestor(run.hwnd(), GA_ROOT), WM_CLOSE, None, None);
+        }
+        store::dispatch();
+        // SAFETY: this timer must now be armed again on the destination pane.
+        assert!(unsafe { KillTimer(Some(detail.hwnd()), TIMER_RUN_LOG) }.is_ok());
+        button_key(&detail, BUTTON_BASE + PR_TAB_RUN);
+        let run = detached::find("pull:example/run#12:tab:7").unwrap().root().unwrap();
+        run.with_as::<PullScreen, _>(super::super::pull_preview::run_forget).unwrap();
+        let doc = crate::testing::draw(&run);
+        assert!(doc.items.iter().any(|item| item.action == ACT_RUN_RETRY));
+        assert!(crate::testing::find(&doc, "No workspace is serving this pull request.").is_some());
+    }
+
 }
