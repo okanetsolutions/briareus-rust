@@ -15,6 +15,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::ffi::c_void;
 use std::rc::{Rc, Weak};
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{E_POINTER, HWND, RECT, S_OK};
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW};
@@ -36,6 +37,7 @@ const CORE_GET_SOURCE: usize = 4;
 const CORE_NAVIGATE: usize = 5;
 const CORE_NAVIGATE_TO_STRING: usize = 6;
 const CORE_ADD_NAVIGATION_STARTING: usize = 7;
+const CORE_ADD_CONTENT_LOADING: usize = 9;
 const CORE_ADD_SOURCE_CHANGED: usize = 11;
 const CORE_ADD_HISTORY_CHANGED: usize = 13;
 const CORE_ADD_NAVIGATION_COMPLETED: usize = 15;
@@ -51,6 +53,7 @@ const CORE_ADD_WEB_RESOURCE_REQUESTED_FILTER: usize = 57;
 // ICoreWebView2WebResourceRequestedEventArgs, ICoreWebView2WebResourceRequest, ICoreWebView2HttpRequestHeaders
 const ARGS_GET_REQUEST: usize = 3;
 const ARGS_PUT_RESPONSE: usize = 5;
+const ARGS_GET_RESOURCE_CONTEXT: usize = 7;
 const REQUEST_GET_URI: usize = 3;
 const REQUEST_GET_METHOD: usize = 5;
 const REQUEST_GET_HEADERS: usize = 9;
@@ -59,6 +62,8 @@ const HEADERS_SET_HEADER: usize = 6;
 const STARTING_GET_URI: usize = 3;
 const STARTING_GET_IS_REDIRECTED: usize = 5;
 const STARTING_GET_NAVIGATION_ID: usize = 9;
+// ICoreWebView2ContentLoadingEventArgs
+const CONTENT_GET_NAVIGATION_ID: usize = 4;
 // ICoreWebView2NavigationCompletedEventArgs, ICoreWebView2NavigationCompletedEventArgs2
 const COMPLETED_GET_WEB_ERROR_STATUS: usize = 4;
 const COMPLETED_GET_NAVIGATION_ID: usize = 5;
@@ -77,11 +82,15 @@ pub(crate) const WEB_ERROR_DISCONNECTED: i32 = 11;
 pub(crate) const WEB_ERROR_CANNOT_CONNECT: i32 = 12;
 pub(crate) const WEB_ERROR_HOST_NAME_NOT_RESOLVED: i32 = 13;
 
-/// Whether the page is Cloudflare's own error page. A 503 may be the app's (maintenance mode) or Cloudflare's, and
-/// Cloudflare documents its name in the page as what tells them apart. Only where its pages write it: an app's page may
-/// mention Cloudflare too, in the address of a script.
-const CLOUDFLARE_PAGE_SCRIPT: &str = "!!document.querySelector('#cf-wrapper, #cf-error-details') || \
-    Array.from(document.querySelectorAll('center')).some(e => /^cloudflare(-nginx)?$/i.test(e.textContent.trim()))";
+/// The document's own HTTP status, or 0 when it does not know it; -503 for a 503 whose page is Cloudflare's own. That
+/// one may be the app's too (maintenance mode), and Cloudflare documents its name in the page as what tells them apart.
+/// Only where its pages write it: an app's page may mention Cloudflare too, in the address of a script.
+const PAGE_STATUS_SCRIPT: &str = "(() => {
+    const status = performance.getEntriesByType('navigation')[0]?.responseStatus ?? 0;
+    const cloudflare = document.querySelector('#cf-wrapper, #cf-error-details') ||
+        Array.from(document.querySelectorAll('center')).some(e => /^cloudflare(-nginx)?$/i.test(e.textContent.trim()));
+    return status === 503 && cloudflare ? -503 : status;
+})()";
 
 /// Intercepted only by the player that owns the downloaded recording.
 pub(crate) const VIDEO_RESOURCE_URL: &str = "https://briareus-video.invalid/recording.webm";
@@ -132,14 +141,58 @@ pub(crate) struct Outcome {
 /// The main frame's latest navigation. Frames and subresources have events of their own, which are not listened to.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Navigation {
-    pub(crate) id: u64,
+    /// `None` once another was asked for: what the browser still reports about this one is ignored.
+    pub(crate) id: Option<u64>,
+    /// When it was asked for; `None` when the browser may have nothing to load.
+    pub(crate) since: Option<Instant>,
     /// The address it started at, and the one its redirects led to.
     pub(crate) asked: String,
     pub(crate) url: String,
     /// It sends a form, so it is not to be repeated.
     pub(crate) posted: bool,
-    /// `None` while it loads.
+    /// Its document took the place of the last one, though it may still be loading.
+    pub(crate) arrived: bool,
+    /// How it was answered, as soon as that is known; `None` until then.
     pub(crate) outcome: Option<Outcome>,
+}
+
+impl Navigation {
+    /// How long it has gone without an answer, or `None` when none is expected.
+    pub(crate) fn loading(&self, now: Instant) -> Option<Duration> {
+        self.since.filter(|_| self.outcome.is_none()).map(|since| now.duration_since(since))
+    }
+}
+
+/// An address without its fragment, which is never sent.
+fn page_of(url: &str) -> &str {
+    url.split('#').next().unwrap_or_default()
+}
+
+/// Whether two addresses are of one document.
+pub(crate) fn same_page(a: &str, b: &str) -> bool {
+    page_of(a) == page_of(b)
+}
+
+/// When a page is asked for its status.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Asked {
+    /// Its document has just arrived: there may be nothing in it yet.
+    Arriving,
+    /// Some time after.
+    Loading,
+    /// Its navigation ended so.
+    Ended(Outcome),
+}
+
+/// What [`PAGE_STATUS_SCRIPT`]'s answer says of a navigation; `None` when it is too early to tell. Once it ended, a page
+/// that does not say otherwise is the app's, and left as it is.
+fn page_outcome(answer: i32, asked: Asked) -> Option<Outcome> {
+    match (answer, asked) {
+        (-503, _) => Some(Outcome { status: 503, cloudflare: true, ..Default::default() }),
+        (_, Asked::Ended(outcome)) => Some(outcome),
+        (0, _) | (503, Asked::Arriving) => None,
+        (status, _) => Some(Outcome { status, ..Default::default() }),
+    }
 }
 
 /// The addresses the page reported, newest last. Append-only, so [`WebView::url`] can lend one while later ones
@@ -212,8 +265,9 @@ struct Inner {
     /// It shows a run's preview: its navigations are followed.
     preview: bool,
     navigation: RefCell<Option<Navigation>>,
-    /// The end of a navigation whose page is being asked whose it is.
-    unsettled: Cell<Option<(u64, Outcome)>>,
+    /// How many times a test's browser was asked to open its page again.
+    #[cfg(test)]
+    reopened: Cell<usize>,
     video: Option<Rc<Vec<u8>>>,
     environment: OnceCell<IUnknown>,
     changed: RefCell<Option<Rc<dyn Fn()>>>,
@@ -254,22 +308,49 @@ impl Inner {
         // SAFETY: ICoreWebView2::Navigate(LPCWSTR) on a live interface, with a NUL-terminated string.
         let started = unsafe { call_navigate(&core, address.as_ptr()) }.is_ok();
         if started {
-            self.loading();
+            // One that only changes the fragment loads nothing and raises no events.
+            self.supersede(!url.contains('#'));
         }
         started
     }
-    /// A navigation was asked for: how the last one ended no longer counts, before the browser reports the new one.
-    fn loading(&self) {
+    /// Another navigation was asked for, so the events still to come from the last one are not about it. When it is sure
+    /// to load a page, how the last one ended no longer counts either.
+    fn supersede(&self, loads: bool) {
         if let Some(navigation) = self.navigation.borrow_mut().as_mut() {
-            navigation.outcome = None;
+            navigation.id = None;
+            navigation.since = loads.then(Instant::now);
+            if loads {
+                navigation.posted = false;
+                navigation.arrived = false;
+                navigation.outcome = None;
+            }
         }
     }
-    fn settle(&self, id: u64, outcome: Outcome) {
-        match self.navigation.borrow_mut().as_mut().filter(|n| n.id == id) {
-            Some(navigation) => navigation.outcome = Some(outcome),
-            None => return,
+    /// Changes the navigation `id` while it is the latest, and says so.
+    fn update(&self, id: u64, change: impl FnOnce(&mut Navigation)) -> bool {
+        match self.navigation.borrow_mut().as_mut().filter(|n| n.id == Some(id)) {
+            Some(navigation) => change(navigation),
+            None => return false,
         }
         self.notify();
+        true
+    }
+    fn started(&self, id: u64, url: String, redirected: bool) {
+        if redirected {
+            self.update(id, |navigation| navigation.url = url);
+            return;
+        }
+        *self.navigation.borrow_mut() =
+            Some(Navigation { id: Some(id), since: Some(Instant::now()), asked: url.clone(), url, ..Default::default() });
+        self.notify();
+    }
+    /// What a page that arrived answered stands, however the rest of it ended.
+    fn settle(&self, id: u64, outcome: Outcome) {
+        self.update(id, |navigation| {
+            if outcome.status != 0 || navigation.outcome.is_none() {
+                navigation.outcome = Some(outcome);
+            }
+        });
     }
     fn navigate_to_string(&self, core: &IUnknown) -> HRESULT {
         // SAFETY: NavigateToString on the live ICoreWebView2, with NUL-terminated HTML.
@@ -374,6 +455,8 @@ struct Handler {
     vtbl: *const c_void,
     refs: Cell<u32>,
     wv: Rc<Inner>,
+    /// The navigation whose page is asked for its status, by the handler of that answer.
+    page: Option<(u64, Asked)>,
 }
 
 #[repr(C)]
@@ -423,7 +506,12 @@ unsafe extern "system" fn handler_release(h: *mut Handler) -> u32 {
 
 /// A new handler with one reference, which the caller releases once it handed it over.
 fn handler_new<F: 'static>(vtbl: &'static HandlerVtbl<F>, wv: &Rc<Inner>) -> *mut Handler {
-    Box::into_raw(Box::new(Handler { vtbl: vtbl as *const HandlerVtbl<F> as *const c_void, refs: Cell::new(1), wv: wv.clone() }))
+    handler_for(vtbl, wv, None)
+}
+
+fn handler_for<F: 'static>(vtbl: &'static HandlerVtbl<F>, wv: &Rc<Inner>, page: Option<(u64, Asked)>) -> *mut Handler {
+    let vtbl = vtbl as *const HandlerVtbl<F> as *const c_void;
+    Box::into_raw(Box::new(Handler { vtbl, refs: Cell::new(1), wv: wv.clone(), page }))
 }
 
 unsafe extern "system" fn script_completed(_handler: *mut Handler, _hr: HRESULT, _result: PCWSTR) -> HRESULT {
@@ -481,21 +569,40 @@ unsafe extern "system" fn navigation_starting(h: *mut Handler, _sender: Unknown,
         }
         take_string(uri).unwrap_or_default()
     };
-    {
-        let mut navigation = wv.navigation.borrow_mut();
-        match navigation.as_mut().filter(|n| redirected.as_bool() && n.id == id) {
-            Some(navigation) => navigation.url = url,
-            None => *navigation = Some(Navigation { id, asked: url.clone(), url, ..Default::default() }),
-        }
-    }
-    wv.notify();
+    wv.started(id, url, redirected.as_bool());
     S_OK
 }
 
 static NAVIGATION_STARTING: HandlerVtbl<EventFn> =
     HandlerVtbl { query_interface: handler_qi, add_ref: handler_add_ref, release: handler_release, invoke: navigation_starting };
 
-/// NavigationCompleted: how the main frame's navigation ended.
+/// ContentLoading: the new document took the old one's place. The page can be shown from here on, so its status is asked
+/// for now: NavigationCompleted waits for all its scripts and pictures.
+unsafe extern "system" fn content_loading(h: *mut Handler, _sender: Unknown, args: Unknown) -> HRESULT {
+    // SAFETY: WebView2 invokes a live handler.
+    let wv = unsafe { state(h) };
+    let mut id = 0u64;
+    // SAFETY: a getter of the event's ICoreWebView2ContentLoadingEventArgs, borrowed for the call.
+    if !wv.closed.get()
+        && !args.is_null()
+        && unsafe { method::<GetU64>(args, CONTENT_GET_NAVIGATION_ID)(args, &mut id) }.is_ok()
+        && wv.update(id, |navigation| navigation.arrived = true)
+    {
+        ask_page(wv, id, Asked::Arriving);
+    }
+    S_OK
+}
+
+static CONTENT_LOADING: HandlerVtbl<EventFn> =
+    HandlerVtbl { query_interface: handler_qi, add_ref: handler_add_ref, release: handler_release, invoke: content_loading };
+
+/// Asks the page of navigation `id` for its status; false when it cannot be asked.
+fn ask_page(wv: &Rc<Inner>, id: u64, asked: Asked) -> bool {
+    let Some(core) = wv.core() else { return false };
+    execute_script(&core, PAGE_STATUS_SCRIPT, handler_for(&PAGE_ANSWERED, wv, Some((id, asked)))).is_ok()
+}
+
+/// NavigationCompleted: how the main frame's navigation ended, which is all there is of one that nothing answered.
 unsafe extern "system" fn navigation_completed(h: *mut Handler, _sender: Unknown, args: Unknown) -> HRESULT {
     // SAFETY: WebView2 invokes a live handler.
     let wv = unsafe { state(h) };
@@ -520,38 +627,34 @@ unsafe extern "system" fn navigation_completed(h: *mut Handler, _sender: Unknown
         }
     }
     // Only the page can say whose a 503 is.
-    if outcome.status == 503
-        && let Some(core) = wv.core()
-    {
-        wv.unsettled.set(Some((id, outcome)));
-        if execute_script(&core, CLOUDFLARE_PAGE_SCRIPT, handler_new(&PAGE_CHECKED, wv)).is_ok() {
-            return S_OK;
-        }
+    if outcome.status != 503 || !ask_page(wv, id, Asked::Ended(outcome)) {
+        wv.settle(id, outcome);
     }
-    wv.settle(id, outcome);
     S_OK
 }
 
 static NAVIGATION_COMPLETED: HandlerVtbl<EventFn> =
     HandlerVtbl { query_interface: handler_qi, add_ref: handler_add_ref, release: handler_release, invoke: navigation_completed };
 
-/// [`CLOUDFLARE_PAGE_SCRIPT`]'s answer, as JSON. Without one, the page is taken for the app's and left as it is.
-unsafe extern "system" fn page_checked(h: *mut Handler, hr: HRESULT, result: PCWSTR) -> HRESULT {
+/// [`PAGE_STATUS_SCRIPT`]'s answer, as JSON.
+unsafe extern "system" fn page_answered(h: *mut Handler, hr: HRESULT, result: PCWSTR) -> HRESULT {
     // SAFETY: WebView2 invokes a live handler.
-    let wv = unsafe { state(h) };
-    if wv.closed.get() {
-        return S_OK;
-    }
-    // SAFETY: a NUL-terminated string borrowed for the call, or NULL.
-    let cloudflare = hr.is_ok() && !result.is_null() && unsafe { result.to_string() }.is_ok_and(|answer| answer == "true");
-    if let Some((id, outcome)) = wv.unsettled.take() {
-        wv.settle(id, Outcome { cloudflare, ..outcome });
+    let (wv, page) = unsafe { (state(h), (*h).page) };
+    let Some((id, asked)) = page.filter(|_| !wv.closed.get()) else { return S_OK };
+    let answer = if hr.is_err() || result.is_null() {
+        0
+    } else {
+        // SAFETY: a NUL-terminated string borrowed for the call.
+        unsafe { result.to_string() }.ok().and_then(|text| text.parse().ok()).unwrap_or(0)
+    };
+    if let Some(outcome) = page_outcome(answer, asked) {
+        wv.settle(id, outcome);
     }
     S_OK
 }
 
-static PAGE_CHECKED: HandlerVtbl<ScriptCompletedFn> =
-    HandlerVtbl { query_interface: handler_qi, add_ref: handler_add_ref, release: handler_release, invoke: page_checked };
+static PAGE_ANSWERED: HandlerVtbl<ScriptCompletedFn> =
+    HandlerVtbl { query_interface: handler_qi, add_ref: handler_add_ref, release: handler_release, invoke: page_answered };
 
 /// Runs JavaScript in the current document; `handler` (released here) gets its result.
 fn execute_script(core: &IUnknown, script: &str, handler: *mut Handler) -> HRESULT {
@@ -565,13 +668,12 @@ fn execute_script(core: &IUnknown, script: &str, handler: *mut Handler) -> HRESU
     }
 }
 
-/// Marks the navigation under way when `request`, for `url`, is its page's and sends a form.
+/// Marks the navigation under way when `request`, for the document `url`, is its page's and sends a form.
 ///
 /// # Safety
 /// `request` is a live ICoreWebView2WebResourceRequest.
 unsafe fn note_method(wv: &Inner, request: &IUnknown, url: &str) {
-    let page = |address: &str| address.split('#').next() == url.split('#').next();
-    if !wv.navigation.borrow().as_ref().is_some_and(|n| n.outcome.is_none() && page(&n.asked)) {
+    if !wv.navigation.borrow().as_ref().is_some_and(|n| n.id.is_some() && n.outcome.is_none() && same_page(&n.asked, url)) {
         return;
     }
     let mut name = PWSTR::null();
@@ -610,7 +712,12 @@ unsafe extern "system" fn resource_requested(h: *mut Handler, _sender: Unknown, 
             return S_OK;
         }
         let Some(url) = take_string(uri) else { return S_OK };
-        note_method(wv, &request, &url);
+        // What the page's scripts send to its own address says nothing of how it was opened.
+        let mut context = RESOURCE_CONTEXT_ALL;
+        let known = method::<GetI32>(args, ARGS_GET_RESOURCE_CONTEXT)(args, &mut context).is_ok();
+        if known && context == RESOURCE_CONTEXT_DOCUMENT {
+            note_method(wv, &request, &url);
+        }
         if url == VIDEO_RESOURCE_URL
             && let (Some(video), Some(env)) = (&wv.video, wv.environment.get())
         {
@@ -693,6 +800,9 @@ unsafe extern "system" fn controller_created(h: *mut Handler, hr: HRESULT, contr
             let starting = handler_new(&NAVIGATION_STARTING, wv);
             add_handler(&core, CORE_ADD_NAVIGATION_STARTING, starting);
             handler_release(starting);
+            let content = handler_new(&CONTENT_LOADING, wv);
+            add_handler(&core, CORE_ADD_CONTENT_LOADING, content);
+            handler_release(content);
             let completed = handler_new(&NAVIGATION_COMPLETED, wv);
             add_handler(&core, CORE_ADD_NAVIGATION_COMPLETED, completed);
             handler_release(completed);
@@ -897,7 +1007,8 @@ impl WebView {
             access: AccessToken::from_access(access),
             preview: access.is_some(),
             navigation: RefCell::new(None),
-            unsettled: Cell::new(None),
+            #[cfg(test)]
+            reopened: Cell::new(0),
             video,
             environment: OnceCell::new(),
             changed: RefCell::new(Some(changed)),
@@ -976,10 +1087,39 @@ impl WebView {
             } else {
                 // SAFETY: Reload on the live ICoreWebView2.
                 if unsafe { call0(&core, CORE_RELOAD) }.is_ok() {
-                    self.inner.loading();
+                    self.inner.supersede(true);
                 }
             }
         }
+    }
+
+    /// Asks for the page at `url` again, in place of whatever is still loading. It is always a request, and a GET for a
+    /// page that was opened with one: navigating to the address of the document that is there, `committed`, would only
+    /// look for its fragment.
+    pub(crate) fn reopen(&self, url: &str, committed: bool) {
+        #[cfg(test)]
+        {
+            self.inner.reopened.set(self.inner.reopened.get() + 1);
+            self.inner.supersede(true);
+        }
+        if committed {
+            self.reload();
+        } else {
+            self.navigate(page_of(url));
+        }
+    }
+
+    /// Asks a page that arrived and has not said its status yet once more.
+    pub(crate) fn ask_status(&self) {
+        let waiting = self.navigation().filter(|n| n.arrived && n.outcome.is_none());
+        if let Some(id) = waiting.and_then(|n| n.id) {
+            ask_page(&self.inner, id, Asked::Loading);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reopened(&self) -> usize {
+        self.inner.reopened.get()
     }
 
     /// Goes back in the browser's history, as its button does; nothing when there is nowhere to go.
@@ -987,6 +1127,7 @@ impl WebView {
         if let Some(core) = self.inner.core().filter(|_| self.inner.can_back.get()) {
             // SAFETY: GoBack on the live ICoreWebView2.
             let _ = unsafe { call0(&core, CORE_GO_BACK) };
+            self.inner.supersede(false);
         }
     }
 
@@ -994,6 +1135,7 @@ impl WebView {
         if let Some(core) = self.inner.core().filter(|_| self.inner.can_forward.get()) {
             // SAFETY: GoForward on the live ICoreWebView2.
             let _ = unsafe { call0(&core, CORE_GO_FORWARD) };
+            self.inner.supersede(false);
         }
     }
 
@@ -1086,23 +1228,100 @@ mod tests {
         assert_eq!(changed.get(), 0);
     }
 
-    #[test]
-    fn only_the_latest_navigation_is_settled() {
+    /// A browser of a run's preview, with a count of what it reported.
+    fn preview() -> (WebView, Rc<Cell<usize>>) {
         let changed = Rc::new(Cell::new(0));
         let c = changed.clone();
-        let web = WebView::new(HWND::default(), "https://x.example", None, Box::new(move || c.set(c.get() + 1)));
+        let access = WebViewAccess::default();
+        (WebView::new(HWND::default(), PAGE, Some(&access), Box::new(move || c.set(c.get() + 1))), changed)
+    }
+
+    const PAGE: &str = "https://x.example/#/orders";
+    const ABORTED: Outcome = Outcome { status: 0, error: 9, cloudflare: false };
+
+    fn status(status: i32) -> Outcome {
+        Outcome { status, ..Default::default() }
+    }
+
+    #[test]
+    fn a_navigation_is_followed_from_its_start_to_its_answer() {
+        let (web, changed) = preview();
         assert_eq!(web.navigation(), None);
-        web.set_navigation(Navigation { id: 2, ..Default::default() });
-        let bad = Outcome { status: 502, ..Default::default() };
-        // The end of the one it took over from.
-        web.inner.settle(1, bad);
-        assert_eq!(web.navigation().unwrap().outcome, None);
-        assert_eq!(changed.get(), 0);
-        web.inner.settle(2, bad);
-        assert_eq!(web.navigation().unwrap().outcome, Some(bad));
-        assert_eq!(changed.get(), 1);
-        // Asked again: how it ended no longer counts.
-        web.inner.loading();
-        assert_eq!(web.navigation().unwrap().outcome, None);
+        web.inner.started(1, "https://x.example/".into(), false);
+        web.inner.started(1, "https://x.example/login".into(), true);
+        let n = web.navigation().unwrap();
+        assert_eq!((n.id, n.asked.as_str(), n.url.as_str()), (Some(1), "https://x.example/", "https://x.example/login"));
+        assert!(n.loading(Instant::now()).is_some() && !n.arrived && !n.posted);
+        assert!(web.inner.update(1, |n| n.arrived = true));
+        web.inner.settle(1, status(200));
+        // The page answered: a connection lost on the rest of it changes nothing.
+        web.inner.settle(1, Outcome { error: 10, ..Default::default() });
+        let n = web.navigation().unwrap();
+        assert_eq!((n.outcome, n.loading(Instant::now())), (Some(status(200)), None));
+        assert_eq!(changed.get(), 5);
+    }
+
+    #[test]
+    fn a_navigation_that_was_replaced_says_nothing_of_the_new_one() {
+        let (web, changed) = preview();
+        web.inner.started(1, PAGE.into(), false);
+        web.inner.supersede(true);
+        let late = |web: &WebView| {
+            let (before, reports) = (web.navigation(), changed.get());
+            web.inner.started(1, "https://x.example/late".into(), true);
+            assert!(!web.inner.update(1, |n| n.arrived = true));
+            web.inner.settle(1, status(200));
+            web.inner.settle(1, ABORTED);
+            assert_eq!((web.navigation(), changed.get()), (before, reports));
+        };
+        // Whether they come before the new one starts or after.
+        late(&web);
+        assert!(web.navigation().unwrap().loading(Instant::now()).is_some());
+        web.inner.started(2, PAGE.into(), false);
+        late(&web);
+        web.inner.settle(2, status(502));
+        late(&web);
+        assert_eq!(web.navigation().unwrap().outcome, Some(status(502)));
+    }
+
+    #[test]
+    fn a_navigation_that_may_raise_no_events_keeps_the_last_answer() {
+        let (web, _) = preview();
+        web.inner.started(1, PAGE.into(), false);
+        web.inner.settle(1, status(502));
+        web.inner.supersede(false);
+        assert_eq!(web.navigation().unwrap().outcome, Some(status(502)));
+        // One it cut short is not loading any more, nor does its end count.
+        web.inner.started(2, PAGE.into(), false);
+        web.inner.supersede(false);
+        web.inner.settle(2, ABORTED);
+        let n = web.navigation().unwrap();
+        assert_eq!((n.outcome, n.loading(Instant::now())), (None, None));
+    }
+
+    #[test]
+    fn a_page_says_its_status_as_it_arrives() {
+        let cloudflare = Outcome { cloudflare: true, ..status(503) };
+        for asked in [Asked::Arriving, Asked::Loading] {
+            assert_eq!(page_outcome(200, asked), Some(status(200)));
+            assert_eq!(page_outcome(502, asked), Some(status(502)));
+            assert_eq!(page_outcome(-503, asked), Some(cloudflare));
+            assert_eq!(page_outcome(0, asked), None);
+        }
+        // Too early to say whose it is, then the app's.
+        assert_eq!(page_outcome(503, Asked::Arriving), None);
+        assert_eq!(page_outcome(503, Asked::Loading), Some(status(503)));
+        let ended = Asked::Ended(status(503));
+        assert_eq!(page_outcome(-503, ended), Some(cloudflare));
+        assert_eq!(page_outcome(503, ended), Some(status(503)));
+        assert_eq!(page_outcome(0, ended), Some(status(503)));
+    }
+
+    #[test]
+    fn a_fragment_is_not_part_of_the_page() {
+        assert!(same_page("https://x.example/#/orders", "https://x.example/#/other"));
+        assert!(same_page("https://x.example/docs", "https://x.example/docs#install"));
+        assert!(!same_page("https://x.example/docs", "https://x.example/docs?page=2"));
+        assert_eq!(page_of(PAGE), "https://x.example/");
     }
 }

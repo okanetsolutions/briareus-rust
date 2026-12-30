@@ -727,7 +727,9 @@ fn the_pull_run_tab_waits_for_a_page_that_does_not_answer_yet() {
     let ended = |status| {
         with(&screen, |s, _| {
             let outcome = Some(Outcome { status, ..Default::default() });
-            s.web.as_ref().unwrap().set_navigation(Navigation { asked: SERVED.into(), url: SERVED.into(), outcome, ..Default::default() });
+            s.web.as_ref().unwrap().set_navigation(Navigation {
+                id: Some(1), asked: SERVED.into(), url: SERVED.into(), arrived: true, outcome, ..Default::default()
+            });
         });
         let changed = with(&screen, |_, cx| crate::screens::pulls::pull_preview::web_changed(cx));
         changed();
@@ -739,21 +741,31 @@ fn the_pull_run_tab_waits_for_a_page_that_does_not_answer_yet() {
     let open = find(&doc, "Open in your browser").unwrap();
     assert_eq!(doc.items[open].action, ACT_WEB_BROWSER);
 
+    let tries = || with(&screen, |s, _| s.web.as_ref().unwrap().reopened());
+    screen.with(|s, cx| s.timer(cx, TIMER_RUN_RETRY)).unwrap();
+    assert_eq!(tries(), 1);
+
+    // That try is loading when the time runs out: asking again replaces it.
     let end = std::time::Instant::now() + RETRY_FOR;
-    assert_eq!(with(&screen, |s, _| s.retry.due(false, end)), Due::GaveUp);
+    assert_eq!(with(&screen, |s, _| s.retry.due(Some(std::time::Duration::from_secs(5)), end)), Due::GaveUp);
     assert!(find(&draw(&screen), "The preview did not answer in 2 minutes (530).").is_some());
     click(&screen, "\u{25B6} Try again");
+    assert_eq!(tries(), 2);
     assert!(with(&screen, |s, _| !s.run_busy));
     assert!(find(&draw(&screen), NOT_YET).is_some());
+    action(&screen, ACT_WEB_RELOAD, 0);
+    screen.with(|s, cx| s.refresh(cx)).unwrap();
+    assert_eq!(tries(), 4);
 
     // On another tab nothing is tried; back on this one, it goes on.
     let now = std::time::Instant::now();
     with(&screen, |s, _| s.tab = PR_TAB_BODY);
     place();
-    assert_eq!(with(&screen, |s, _| s.retry.due(false, now)), Due::Stop);
+    assert_eq!(with(&screen, |s, _| s.retry.due(None, now)), Due::Stop);
+    assert_eq!(tries(), 4);
     with(&screen, |s, _| s.tab = PR_TAB_RUN);
     place();
-    assert_eq!(with(&screen, |s, _| s.retry.due(false, now)), Due::Open(SERVED.into()));
+    assert_eq!(tries(), 5);
 
     ended(200);
     assert!(find(&draw(&screen), NOT_YET).is_none());

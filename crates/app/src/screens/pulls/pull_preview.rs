@@ -92,7 +92,7 @@ pub(crate) fn layout_runs(s: &PullScreen, doc: &mut Doc, c: Col) {
 
 /// The Run tab's session was deleted, and the workspace serving it with it: the tab forgets it and gives way to the PR
 /// body; opening it again prepares a new one.
-fn run_forget(s: &mut PullScreen, cx: &Cx) {
+pub(super) fn run_forget(s: &mut PullScreen, cx: &Cx) {
     s.req_run = None;
     s.req_log = None;
     s.run_busy = false;
@@ -105,9 +105,13 @@ fn run_forget(s: &mut PullScreen, cx: &Cx) {
     s.log_session = None;
     run_log_clear(&mut s.log);
     s.web = None;
-    s.retry.stop(cx);
-    if s.tab == PR_TAB_RUN {
-        s.tab = PR_TAB_BODY;
+    s.retry.stop();
+    crate::project::run::run_address_free(&mut s.address);
+    if super::pull_tabs_window::window_for(s, PR_TAB_RUN).is_none() {
+        let docked = if s.view_tab.is_some() { &mut s.saved_tab } else { &mut s.tab };
+        if *docked == PR_TAB_RUN {
+            *docked = PR_TAB_BODY;
+        }
     }
     if cx.pane().is_some() {
         kill_timer(cx, TIMER_RUN_LOG);
@@ -190,6 +194,8 @@ pub(crate) fn layout_run(s: &mut PullScreen, cx: &Cx, doc: &mut Doc, w: i32) {
         Some("Starting the browser\u{2026}".to_string())
     } else if s.run_busy && s.run_session.is_some() {
         Some("Serving it\u{2026}".to_string())
+    } else if !s.run_busy && !s.run_pending {
+        Some("No workspace is serving this pull request.".to_string())
     } else if s.log.count() > 0 {
         // Once the setup's console has lines it says what is happening; until then, a line saying what is coming.
         None
@@ -202,9 +208,10 @@ pub(crate) fn layout_run(s: &mut PullScreen, cx: &Cx, doc: &mut Doc, w: i32) {
     if let Some(text) = &text {
         doc.text(px(4), w - px(8), text, FontId::Body, if error.is_some() { t.danger } else { t.muted }, DT_WORDBREAK);
     }
-    if s.run_url.is_none() && s.serve_error.is_some() && !s.run_busy {
+    if s.run_url.is_none() && !s.run_busy && !s.run_pending && store::supports("serve_pull") {
         doc.space(px(10));
-        doc.button(px(4), 0, "\u{25B6} Try again", ButtonStyle::Bordered, ACT_RUN_RETRY, 0, true);
+        let label = if s.serve_error.is_some() { "▶ Try again" } else { "▶ Start Run" };
+        doc.button(px(4), 0, label, ButtonStyle::Bordered, ACT_RUN_RETRY, 0, true);
     } else if error.is_some() && s.run_url.is_some() {
         doc.space(px(8));
         let i = doc.text(px(4), w - px(8), "Open in your browser instead \u{2197}", FontId::Body, t.accent, DT_SINGLELINE);
@@ -244,8 +251,8 @@ fn log_events_done(s: &mut PullScreen, cx: &Cx, req: Request) {
         return;
     }
     let events = req.result.as_ref().unwrap_or(&NULL).get("events");
-    if run_log_add_events(&mut s.log, events) && s.tab == PR_TAB_RUN && cx.pane().is_some() {
-        cx.relayout();
+    if run_log_add_events(&mut s.log, events) {
+        relayout_run(s, cx);
     }
 }
 
@@ -306,40 +313,55 @@ pub(crate) fn run_log_tick(s: &mut PullScreen, cx: &Cx) {
 
 /// C `screen_pulls_run_changed`.
 pub(crate) fn run_changed(cx: &Cx) {
-    if cx.pane().is_some() {
-        cx.relayout();
-        cx.header_changed();
+    cx.relayout();
+    cx.header_changed();
+}
+
+/// Log and browser events repaint only the visible pane that owns Run.
+pub(crate) fn relayout_run(s: &PullScreen, cx: &Cx) {
+    let pane = if let Some(detached) = super::pull_tabs_window::window_for(s, PR_TAB_RUN) {
+        (detached.depth() == 1).then_some(detached)
+    } else {
+        let docked_tab = if s.view_tab.is_some() { s.saved_tab } else { s.tab };
+        if docked_tab != PR_TAB_RUN {
+            return;
+        }
+        cx.screen().presentations().into_iter().filter(|view| view.view().is_none()).find_map(|view| {
+            view.pane().filter(|pane| pane.top().as_ref() == Some(&view))
+        })
+    };
+    if let Some(pane) = pane.filter(crate::pane::Pane::is_shown) {
+        pane.relayout();
     }
 }
 
 /// Whether the served page answers, unless the run is being served again.
-fn follow_page(s: &mut PullScreen, cx: &Cx) {
+fn follow_page(s: &mut PullScreen) {
     if !s.run_busy {
-        s.retry.follow(cx, s.run_url.as_deref(), s.web.as_ref());
+        s.retry.follow(s.run_url.as_deref(), s.web.as_ref());
     }
 }
 
-/// What the browser calls when its page or state changes: the tab is laid out again while the screen is on top
-/// (C `screen_pulls_web_changed`).
+/// The browser can finish loading after its view has been covered or moved to another pane.
 pub(crate) fn web_changed(cx: &Cx) -> Box<dyn Fn()> {
-    let weak = cx.screen().downgrade();
+    let target = cx.screen().callback_screen();
     Box::new(move || {
-        let Some(screen) = weak.upgrade() else { return };
-        screen.call(|s, cx| {
-            let Some(s) = s.as_any_mut().downcast_mut::<PullScreen>() else { return };
-            follow_page(s, cx);
-            if cx.pane().and_then(|pane| pane.top()).is_some_and(|top| top == *cx.screen()) {
-                run_changed(cx);
-            }
-        });
+        if let Some(screen) = target() {
+            screen.call(|s, cx| {
+                if let Some(s) = s.as_any_mut().downcast_mut::<PullScreen>() {
+                    follow_page(s);
+                    relayout_run(s, cx);
+                }
+            });
+        }
     })
 }
 
 /// Reloads the page; while it does not answer, tries again from the start.
 pub(crate) fn web_reload(s: &mut PullScreen, cx: &Cx) {
     if s.retry.covers() {
-        s.retry.again(cx, s.web.as_ref());
-        run_changed(cx);
+        s.retry.again(s.web.as_ref());
+        relayout_run(s, cx);
     } else if let Some(web) = &s.web {
         web.reload();
     }
@@ -406,7 +428,7 @@ fn run_done(s: &mut PullScreen, cx: &Cx, req: Request) {
             sessions_read(s, cx);
         }
     }
-    follow_page(s, cx);
+    follow_page(s);
     run_changed(cx);
 }
 
@@ -418,7 +440,7 @@ pub(crate) fn run_start(s: &mut PullScreen, cx: &Cx) {
         return;
     }
     s.run_busy = true;
-    s.retry.stop(cx);
+    s.retry.stop();
     s.serve_error = None;
     let mut args = Json::object();
     let op = match s.run_session.clone() {
@@ -450,7 +472,12 @@ pub(crate) fn run_start(s: &mut PullScreen, cx: &Cx) {
         run_log_add(&mut s.log, &format!("\u{25B6} Switching to profile {asked}"), false);
     }
     if cx.pane().is_some() {
-        set_timer(cx, TIMER_RUN_LOG, 1500);
+        if let Some(pane) = super::pull_tabs_window::window_for(s, PR_TAB_RUN) {
+            // SAFETY: starting the log timer on the pane which currently owns Run.
+            unsafe { SetTimer(Some(pane.hwnd()), TIMER_RUN_LOG, 1500, None) };
+        } else {
+            set_timer(cx, TIMER_RUN_LOG, 1500);
+        }
     }
     run_changed(cx);
 }

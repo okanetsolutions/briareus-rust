@@ -16,6 +16,7 @@ use briareus_core::api::TransportResponse;
 use briareus_core::json::Json;
 use briareus_core::models::Route;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use windows::Win32::UI::WindowsAndMessaging::{IDCANCEL, IDOK};
 
 const BASE: i32 = 1000;
@@ -546,11 +547,21 @@ fn unanswered(f: &mut ScreenFixture, server: &Arc<Mutex<Server>>, status: i32) -
 
 /// The browser reports that the page ended with `status`.
 fn ended(s: &ScreenRef, status: i32) {
+    reported(s, true, Some(Outcome { status, ..Default::default() }));
+}
+
+fn reported(s: &ScreenRef, arrived: bool, outcome: Option<Outcome>) {
     tab(s, |p, cx| {
-        let outcome = Some(Outcome { status, ..Default::default() });
-        p.web.as_ref().unwrap().set_navigation(Navigation { asked: URL.into(), url: URL.into(), outcome, ..Default::default() });
+        p.web.as_ref().unwrap().set_navigation(Navigation {
+            id: Some(1), since: Some(Instant::now()), asked: URL.into(), url: URL.into(), arrived, outcome, ..Default::default()
+        });
         p.web_changed(cx);
     });
+}
+
+/// How many times the page was asked for again.
+fn tries(s: &ScreenRef) -> usize {
+    tab(s, |p, _| p.web.as_ref().unwrap().reopened())
 }
 
 const NOT_YET: &str = "The preview is not answering yet (502). Trying again\u{2026}";
@@ -565,8 +576,16 @@ fn a_page_that_does_not_answer_yet_shows_the_tabs_status_until_it_does() {
     assert!(find(&doc, "\u{25B6} Try again").is_none());
     let open = find(&doc, "Open in your browser").unwrap();
     assert_eq!(doc.items[open].action, BASE + A_BROWSER);
-    // Its timer is not the log's.
-    assert!(tab(&s, |p, cx| p.timer(cx, 10)));
+    // Its timer is not the log's. A try is given time to answer before the next.
+    assert!(tab(&s, |p, cx| p.timer(cx, 9)));
+    assert_eq!(tries(&s), 0);
+    for _ in 0..2 {
+        assert!(tab(&s, |p, cx| p.timer(cx, 10)));
+        assert_eq!(tries(&s), 1);
+    }
+    assert!(find(&draw(&s), NOT_YET).is_some());
+    // The page arrived, but nothing says yet that it is the app's.
+    reported(&s, true, None);
     assert!(find(&draw(&s), NOT_YET).is_some());
     // The app's own error is its answer.
     ended(&s, 500);
@@ -575,15 +594,29 @@ fn a_page_that_does_not_answer_yet_shows_the_tabs_status_until_it_does() {
 }
 
 #[test]
-fn a_page_that_never_answers_offers_to_try_again_without_serving_again() {
+fn asking_again_replaces_a_try_that_hangs() {
     let mut f = ScreenFixture::new(routes());
     let server = Arc::new(Mutex::new(Server::default()));
     let s = unanswered(&mut f, &server, 502);
-    let end = std::time::Instant::now() + RETRY_FOR;
-    assert_eq!(tab(&s, |p, _| p.retry.due(false, end)), Due::GaveUp);
+    // A try is loading when the time runs out.
+    reported(&s, false, None);
+    let end = Instant::now() + RETRY_FOR;
+    assert_eq!(tab(&s, |p, _| p.retry.due(Some(Duration::from_secs(5)), end)), Due::GaveUp);
     assert!(find(&draw(&s), "The preview did not answer in 2 minutes (502).").is_some());
     crate::testing::click(&s, "\u{25B6} Try again");
+    assert_eq!(tries(&s), 1);
     assert!(find(&draw(&s), NOT_YET).is_some());
+    // And that one too, by every other way to ask.
+    action(&s, BASE + A_RELOAD, 0);
+    assert_eq!(tries(&s), 2);
+    tab(&s, |p, cx| p.refresh(cx));
+    assert_eq!(tries(&s), 3);
+    let content = f.pane.as_ref().unwrap().content_rect();
+    for shown in [false, true] {
+        tab(&s, |p, cx| p.place(cx, &content, 0, shown));
+    }
+    assert_eq!(tries(&s), 4);
+    // The run itself was served once.
     assert!(tab(&s, |p, _| !p.busy));
     assert_eq!(server.lock().unwrap().calls("POST", "/serve").len(), 1);
     s.destroy();

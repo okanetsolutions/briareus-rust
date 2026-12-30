@@ -23,7 +23,7 @@ use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindow
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, GetClientRect, GetParent, GetWindowTextLengthW, GetWindowTextW, MoveWindow, SW_HIDE, SW_SHOWNA,
     SendMessageW, SetWindowTextW, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CHAR, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN,
-    WM_NCDESTROY, WM_SETFONT, WS_CHILD, WS_TABSTOP,
+    WM_NCDESTROY, WM_SETFOCUS, WM_SETFONT, WS_CHILD, WS_TABSTOP,
 };
 use windows::core::{PCWSTR, w};
 
@@ -54,6 +54,10 @@ struct AddressShared {
     /// The browser the bar drives, as of the last placement.
     web: RefCell<WeakWebView>,
     clipped: Cell<bool>,
+    move_button: Cell<Option<HWND>>,
+    move_candidate: RefCell<Option<String>>,
+    moved_draft: RefCell<Option<String>>,
+    displayed: RefCell<String>,
 }
 
 /// The address bar over a Run tab's browser: a native EDIT, read-only until the page is up (C `RunAddress`). `rc` is
@@ -65,6 +69,29 @@ pub struct RunAddress {
 }
 
 impl RunAddress {
+    pub(crate) fn set_move_button(&self, button: Option<HWND>) {
+        if self.shared.move_button.replace(button) != button {
+            self.shared.move_candidate.borrow_mut().take();
+        }
+    }
+
+    pub(crate) fn capture_move_draft(&self) {
+        let a = &self.shared;
+        let draft = a.move_candidate.borrow_mut().take().or_else(|| {
+            let edit = a.edit.get().filter(|&edit| focused(edit))?;
+            changed_text(a, edit)
+        });
+        if let Some(draft) = draft {
+            *a.moved_draft.borrow_mut() = Some(draft);
+        }
+    }
+
+    pub(crate) fn cancel_move_candidate(&self, button: HWND) {
+        if self.shared.move_button.get() == Some(button) {
+            self.shared.move_candidate.borrow_mut().take();
+        }
+    }
+
     /// The native edit, once the bar was first shown.
     pub fn edit(&self) -> Option<HWND> {
         self.shared.edit.get()
@@ -90,10 +117,9 @@ fn key_down(vk: i32) -> bool {
 /// Puts the address in the edit, unless it is being typed in.
 fn address_sync(a: &AddressShared) {
     let Some(edit) = a.edit.get() else { return };
-    if focused(edit) {
-        return;
-    }
-    let text = utf8_to_wide(a.url.borrow().as_deref().unwrap_or(""));
+    let address = a.url.borrow().clone().unwrap_or_default();
+    let text = utf8_to_wide(&address);
+    *a.displayed.borrow_mut() = address;
     // SAFETY: our own child edit, with a NUL-terminated string.
     let _ = unsafe { SetWindowTextW(edit, PCWSTR(text.as_ptr())) };
 }
@@ -106,6 +132,11 @@ fn edit_text(hwnd: HWND) -> String {
         let got = GetWindowTextW(hwnd, &mut buf).max(0) as usize;
         wide_to_utf8(&buf[..got.min(n)])
     }
+}
+
+fn changed_text(a: &AddressShared, edit: HWND) -> Option<String> {
+    let text = edit_text(edit);
+    (text != *a.displayed.borrow()).then_some(text)
 }
 
 /// Enter opens the typed address in the browser, Escape puts the page's back, Ctrl+A and Ctrl+L select it all, and a
@@ -154,9 +185,22 @@ unsafe extern "system" fn run_address_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp:
             return LRESULT(0);
         }
         if msg == WM_KILLFOCUS {
-            let r = DefSubclassProc(hwnd, msg, wp, lp);
+            let next = HWND(wp.0 as *mut _);
+            let draft = if a.move_button.get() == Some(next) { changed_text(a, hwnd) } else { None };
+            *a.move_candidate.borrow_mut() = draft;
+            let result = DefSubclassProc(hwnd, msg, wp, lp);
             address_sync(a);
-            return r;
+            return result;
+        }
+        if msg == WM_SETFOCUS {
+            a.move_candidate.borrow_mut().take();
+            let draft = a.moved_draft.borrow_mut().take();
+            let result = DefSubclassProc(hwnd, msg, wp, lp);
+            if let Some(draft) = draft {
+                let wide = utf8_to_wide(&draft);
+                let _ = SetWindowTextW(hwnd, PCWSTR(wide.as_ptr()));
+            }
+            return result;
         }
         if msg == WM_NCDESTROY {
             let _ = RemoveWindowSubclass(hwnd, Some(run_address_proc), id);
@@ -216,8 +260,17 @@ pub fn run_address_place(a: &mut RunAddress, cx: &Cx, web: Option<&WebView>, url
     let Some(edit) = a.shared.edit.get() else { return };
     let url = web.and_then(WebView::url).or(url);
     *a.shared.url.borrow_mut() = url.map(str::to_string);
-    // Page events must not replace an address while it is being edited.
-    address_sync(&a.shared);
+    if !focused(edit) {
+        address_sync(&a.shared);
+    }
+    if on && let Some(pane) = &pane {
+        // SAFETY: the address edit is owned by this Run view.
+        unsafe {
+            if GetParent(edit).ok() != Some(pane.hwnd()) {
+                let _ = windows::Win32::UI::WindowsAndMessaging::SetParent(edit, Some(pane.hwnd()));
+            }
+        }
+    }
     match (on, content, &pane) {
         (true, Some(content), Some(_)) => {
             let m = content_margin(cx);
@@ -268,6 +321,10 @@ pub fn run_address_free(a: &mut RunAddress) {
         let _ = unsafe { DestroyWindow(edit) };
     }
     a.shared.url.borrow_mut().take();
+    a.shared.displayed.borrow_mut().clear();
+    a.shared.move_button.set(None);
+    a.shared.move_candidate.borrow_mut().take();
+    a.shared.moved_draft.borrow_mut().take();
     *a.shared.web.borrow_mut() = WeakWebView::default();
     a.shared.clipped.set(false);
     a.rc = RECT::default();
@@ -461,8 +518,8 @@ impl ProjectRun {
         if self.shown != shown {
             self.shown = shown;
             self.timer_on(cx, shown && self.busy);
-            self.retry.visible(cx, self.web.as_ref(), shown);
         }
+        self.retry.show(self.web.as_ref(), cx.hwnd().filter(|_| shown));
         let mut on = shown && self.url.is_some() && !self.busy;
         // The browser is a child of the pane, so it starts once the tab is first shown in one, and once the service
         // token that lets it past Cloudflare Access has been read.
@@ -506,5 +563,46 @@ impl ProjectRun {
             }
         }
         web.show(on && !self.retry.covers());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::ScreenFixture;
+
+    #[test]
+    fn address_blur_restores_the_page_and_only_a_move_keeps_the_draft() {
+        let mut fixture = ScreenFixture::new(vec![]);
+        let screen = crate::screens::placeholder_screen_new();
+        let pane = fixture.mount(&screen);
+        let mut address = RunAddress::default();
+        address.rc = RECT { left: 10, top: 10, right: 250, bottom: 40 };
+        let page = "https://example.com/page";
+        screen.with(|_, cx| run_address_place(&mut address, cx, None, Some(page), Some(&pane.content_rect()), 0, true)).unwrap();
+        let edit = address.edit().unwrap();
+        // The fixture uses the owning pane as the focus target for the move-button path.
+        address.set_move_button(Some(pane.hwnd()));
+        let typed = utf8_to_wide("https://example.com/draft");
+        // SAFETY: the messages and text are addressed to the fixture's own edit.
+        unsafe {
+            SetWindowTextW(edit, PCWSTR(typed.as_ptr())).unwrap();
+            SendMessageW(edit, WM_KILLFOCUS, None, None);
+        }
+        assert_eq!(edit_text(edit), page);
+        assert!(address.shared.move_candidate.borrow().is_none());
+        // SAFETY: focus goes from the edit to the designated move control.
+        unsafe {
+            SetWindowTextW(edit, PCWSTR(typed.as_ptr())).unwrap();
+            SendMessageW(edit, WM_KILLFOCUS, Some(WPARAM(pane.hwnd().0 as usize)), None);
+        }
+        assert_eq!(edit_text(edit), page);
+        address.capture_move_draft();
+        // SAFETY: entering the moved edit restores the captured draft for editing.
+        unsafe { SendMessageW(edit, WM_SETFOCUS, None, None); }
+        assert_eq!(edit_text(edit), "https://example.com/draft");
+        // SAFETY: ordinary blur in the destination restores the browser URL again.
+        unsafe { SendMessageW(edit, WM_KILLFOCUS, None, None); }
+        assert_eq!(edit_text(edit), page);
     }
 }

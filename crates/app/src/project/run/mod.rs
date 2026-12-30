@@ -82,15 +82,15 @@ impl ProjectRun {
     }
 
     /// Whether the served page answers, unless the run is being served again.
-    fn follow_page(&mut self, cx: &Cx) {
+    fn follow_page(&mut self) {
         if !self.busy {
-            self.retry.follow(cx, self.url.as_deref(), self.web.as_ref());
+            self.retry.follow(self.url.as_deref(), self.web.as_ref());
         }
     }
 
     /// The browser reported a change: lay the tab out again while its host is on top (C `project_run_web_changed`).
     pub(crate) fn web_changed(&mut self, cx: &Cx) {
-        self.follow_page(cx);
+        self.follow_page();
         if cx.pane().and_then(|p| p.top()).is_some_and(|top| top == *cx.screen()) {
             relayout(cx);
         }
@@ -239,7 +239,7 @@ impl ProjectRun {
                 return;
             }
         }
-        self.follow_page(cx);
+        self.follow_page();
         relayout(cx);
     }
 
@@ -250,7 +250,7 @@ impl ProjectRun {
             return;
         }
         self.busy = true;
-        self.retry.stop(cx);
+        self.retry.stop();
         self.serve_error = None;
         let mut args = Json::object();
         let op = match self.session.clone().filter(|_| store::supports("serve")) {
@@ -392,13 +392,13 @@ impl ProjectRun {
         self.log_session = None;
         run_log_clear(&mut self.log);
         self.web = None;
-        self.retry.stop(cx);
+        self.retry.stop();
         self.timer_on(cx, false);
     }
 
     fn reload(&mut self, cx: &Cx) {
         if self.retry.covers() {
-            self.retry.again(cx, self.web.as_ref());
+            self.retry.again(self.web.as_ref());
             relayout(cx);
         } else if let Some(web) = &self.web {
             web.reload();
@@ -512,7 +512,7 @@ impl ProjectTab for ProjectRun {
         if id == self.timer {
             self.log_tick(cx);
         } else if id == self.retry.timer {
-            if self.retry.tick(cx, self.web.as_ref()) {
+            if self.retry.tick(self.web.as_ref()) {
                 relayout(cx);
             }
         } else {
@@ -529,7 +529,7 @@ impl ProjectTab for ProjectRun {
         self.req_delete = None;
         self.req_access = None;
         self.timer_on(cx, false);
-        self.retry.stop(cx);
+        self.retry.stop();
         run_address_free(&mut self.address);
         self.web = None;
         run_log_clear(&mut self.log);
