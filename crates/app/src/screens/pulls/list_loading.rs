@@ -18,6 +18,7 @@ use briareus_core::board::{
 };
 use briareus_core::json::Json;
 use briareus_core::models::{RuntimeChoice, Session, sessions_parse};
+use briareus_core::session_overview::session_needs_you;
 use std::sync::Arc;
 use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer, USER_TIMER_MAXIMUM};
 
@@ -324,9 +325,11 @@ pub(crate) fn run_active_on(s: &PullsScreen, number: i32) -> bool {
     s.runs.iter().any(|r| r.pull_number() == number && r.is_active())
 }
 
-/// Whether an errand of it, by its id, is under way.
+/// Whether an errand of it, by its id, is under way. One that waits for its user's answer has not ended, unless it is a
+/// code review: the server completes that one first, and an answer does not run it again.
 pub(crate) fn errand_active_on(s: &PullsScreen, number: i32, id: &str) -> bool {
-    s.runs.iter().any(|r| r.pull_number() == number && r.is_active() && r.raw.get("activity").str() == Some(id))
+    let under_way = |r: &Session| r.is_active() || (id != "review" && session_needs_you(r));
+    s.runs.iter().any(|r| r.pull_number() == number && r.raw.get("activity").str() == Some(id) && under_way(r))
 }
 
 /// Reads the board (the saved one first), the errands' catalog and the project's conversations

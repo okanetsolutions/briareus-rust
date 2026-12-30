@@ -637,8 +637,10 @@ fn the_review_pill_follows_its_review_from_the_click_to_the_end() {
 fn feedback_being_implemented_is_opened_not_started_again() {
     let mut t = setup("implementing");
     let (screen, pane) = entry_screen(&mut t, false);
-    let runs = |status: &str| {
-        let session = format!("{{\"id\":\"a\",\"status\":\"{status}\",\"activity\":\"implement-feedback\",\"startedOnPr\":12}}");
+    let run = |activity: &str, status: &str, asking: bool| {
+        let session = format!(
+            "{{\"id\":\"a\",\"status\":\"{status}\",\"awaitingAnswer\":{asking},\"activity\":\"{activity}\",\"startedOnPr\":12}}"
+        );
         sessions_parse(&Json::parse_str(&format!("[{session}]")).unwrap()).unwrap()
     };
     board(&screen, |b, _| {
@@ -646,7 +648,7 @@ fn feedback_being_implemented_is_opened_not_started_again() {
         b.catalog = Json::parse_str(catalog).unwrap();
         let rows = "[{\"number\":12,\"title\":\"Fixture\",\"branch\":\"topic\",\"labels\":[\"feedback-given\"]}]";
         b.pulls = pull_summaries_parse(&Json::parse_str(rows).unwrap());
-        b.runs = runs("running");
+        b.runs = run("implement-feedback", "running", false);
     });
     // How many of the row's controls, and of its menu's items, start an errand, and how many open it on its runs.
     let controls = |screen: &ScreenRef| {
@@ -667,8 +669,14 @@ fn feedback_being_implemented_is_opened_not_started_again() {
     board(&screen, |b, _| b.pulls[0].labels.clear());
     assert_eq!(controls(&screen), (0, 2));
 
-    board(&screen, |b, _| b.runs = runs("idle"));
+    board(&screen, |b, _| b.runs = run("implement-feedback", "idle", true));
+    assert_eq!(controls(&screen), (0, 2), "it has not ended while it waits for an answer");
+
+    board(&screen, |b, _| b.runs = run("implement-feedback", "idle", false));
     assert_eq!(controls(&screen), (1, 1), "a review is offered again once it is over");
+
+    board(&screen, |b, _| b.runs = run("review", "idle", true));
+    assert_eq!(controls(&screen), (1, 1), "a review that left a question is over");
     pane.set_root(None);
 }
 

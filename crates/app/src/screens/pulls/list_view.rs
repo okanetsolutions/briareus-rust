@@ -63,7 +63,7 @@ fn doc_tabs(doc: &mut Doc, w: i32, tabs: Vec<TabSpec>, active: i32) {
 /// The errand the row's accent pill starts: the code review, when the pull request is offered one.
 const PILL_ACTION: &str = "review";
 
-/// What the row says while errand `id` runs on pull request `number`; `None` while it does not, and for the errands
+/// What the row says while errand `id` is under way on pull request `number`; `None` otherwise, and for the errands
 /// that may run more than once at a time.
 fn under_way(s: &PullsScreen, number: i32, id: &str) -> Option<&'static str> {
     let [_, _, reviewing, implementing] = REVIEW_PILL_LABELS;
@@ -76,8 +76,8 @@ fn under_way(s: &PullsScreen, number: i32, id: &str) -> Option<&'static str> {
 }
 
 /// Pull request `i`'s row in the card: the "Code review" pill starts the review errand where one is offered, and says
-/// "Starting…" while that is sent, and "Reviewing…" or "Implementing…" (opening the pull request) while a review of it
-/// runs or its feedback is implemented, whatever its labels say by then; "…"
+/// "Starting…" while that is sent, and "Reviewing…" or "Implementing…" (opening the pull request) until the review of it
+/// or the run that implements its feedback ends, whatever its labels say by then; "…"
 /// opens the rest (the errands, Merge, the runs; [`ACT_PULL_MORE`]), "N runs ›" opens the pull request on its runs,
 /// and a start or merge under way is told before the facts. Clicking the row opens the PR.
 fn layout_pull(s: &PullsScreen, doc: &mut Doc, x: i32, w: i32, i: usize) {
