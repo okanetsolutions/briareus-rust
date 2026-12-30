@@ -16,10 +16,10 @@ use crate::store::with_store;
 use crate::testing::{Event, ScreenFixture, draw, FIXTURE_TOKEN};
 use crate::theme::{format_relative, px};
 use briareus_core::api::{ApiClient, ApiError, ApiErrorKind, ServerAddress, TransportRequest, TransportResponse};
-use briareus_core::board::{FilterKind, IssueSummary, board_filter_set};
+use briareus_core::board::{FilterKind, IssueSummary, board_filter_set, pull_summaries_parse};
 use briareus_core::cache::DiskCache;
 use briareus_core::json::Json;
-use briareus_core::models::{Project, Route, board_date_parse};
+use briareus_core::models::{Project, Route, board_date_parse, sessions_parse};
 use briareus_core::strutil::utf8_to_wide;
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -818,6 +818,20 @@ fn review_list_loads_quality_for_its_project_when_supported() {
     assert!(!layout_contains(&s, "$12.34"));
     assert!(layout_contains(&s, "Review List"));
     s.destroy();
+}
+
+#[test]
+fn feedback_waiting_for_an_answer_opens_its_conversation() {
+    let t = DetachedSuite::new();
+    let s = t.board();
+    with_board(&s, |b| {
+        b.pulls = pull_summaries_parse(&Json::parse_str(r#"[{"number":12,"title":"Fixture","branch":"topic"}]"#).unwrap());
+        let runs = r#"[{"id":"other","status":"idle","awaitingAnswer":true,"activity":"implement-feedback","startedOnPr":11},
+            {"id":"asking","status":"idle","awaitingAnswer":true,"activity":"implement-feedback","startedOnPr":12}]"#;
+        b.runs = sessions_parse(&Json::parse_str(runs).unwrap()).unwrap();
+    });
+    act(&s, ACT_OPEN_FEEDBACK, 0);
+    assert_eq!(t.pane.top().and_then(|s| s.id().map(str::to_string)).as_deref(), Some("conversation:asking"));
 }
 
 // MARK: - Issues

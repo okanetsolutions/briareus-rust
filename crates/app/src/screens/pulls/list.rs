@@ -6,7 +6,7 @@ use super::issue::issue_detail_new;
 use super::list_header::{current_filter, filter_pick, filters_restore, filters_save, pulls_header, review_login};
 use super::list_issues::{issue_pages_load, issue_pages_reset, listed_issues};
 use super::list_loading::{
-    board_merge, board_pulls_read, board_start, list_retry_arm, list_retry_fired, list_retry_stop, pulls_load, pulls_refresh_list,
+    board_merge, board_pulls_read, board_start, errand_run_on, list_retry_arm, list_retry_fired, list_retry_stop, pulls_load, pulls_refresh_list,
 };
 use super::list_review_quality::review_quality_load;
 use super::list_view::{pull_menu, pulls_layout};
@@ -183,6 +183,12 @@ impl Screen for PullsScreen {
             ACT_RUNS => {
                 if let Some(pull) = usize::try_from(arg).ok().and_then(|i| self.pulls.get(i)) {
                     app::push_from(cx.screen(), pull_detail_new(&self.project, pull.number, None, Some(pull)));
+                }
+            }
+            ACT_OPEN_FEEDBACK => {
+                let pull = usize::try_from(arg).ok().and_then(|i| self.pulls.get(i));
+                if let Some(run) = pull.and_then(|p| errand_run_on(self, p.number, "implement-feedback")) {
+                    app::push_from(cx.screen(), crate::screens::conversation::new(run));
                 }
             }
             ACT_TAB => {

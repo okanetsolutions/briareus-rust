@@ -9,8 +9,11 @@ use crate::dialogs::{item, send, win};
 use crate::doc::Doc;
 use crate::pane::Pane;
 use crate::screens::pulls::actions::{action_prompt, row_actions};
-use crate::screens::pulls::internal::{ACT_PULL_ACTION, ACT_RUNS, ACT_START_ACTION, PR_TAB_BODY, PullScreen, PullsScreen};
+use crate::screens::pulls::internal::{
+    ACT_OPEN_FEEDBACK, ACT_PULL_ACTION, ACT_RUNS, ACT_START_ACTION, PR_TAB_BODY, PullScreen, PullsScreen,
+};
 use crate::screens::pulls::list_loading::board_start;
+use crate::screens::pulls::list_view::pull_menu;
 use crate::screens::pulls::pull_loading::pull_load;
 use crate::screens::pulls::pull_writes::start_action;
 use crate::screens::pulls::{new as pulls_screen_new, pull_detail_new};
@@ -20,7 +23,7 @@ use crate::testing::{FixtureTransport, ScreenFixture, action, draw, modal_answer
 use briareus_core::board::{BoardAction, pull_summaries_parse};
 use briareus_core::cache::DiskCache;
 use briareus_core::json::Json;
-use briareus_core::models::{Project, Route, RuntimeChoice};
+use briareus_core::models::{Project, Route, RuntimeChoice, sessions_parse};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -634,6 +637,57 @@ fn the_review_pill_follows_its_review_from_the_click_to_the_end() {
     assert_eq!(controls(&screen), (0, 2), "the pill and the runs link both open the review under way");
     t.f.pump(1);
     assert_eq!(controls(&screen), (1, 0), "offered again once the review is over");
+    pane.set_root(None);
+}
+
+#[test]
+fn feedback_being_implemented_is_opened_not_started_again() {
+    let mut t = setup("implementing");
+    let (screen, pane) = entry_screen(&mut t, false);
+    let run = |activity: &str, status: &str, asking: bool| {
+        let session = format!(
+            "{{\"id\":\"a\",\"status\":\"{status}\",\"awaitingAnswer\":{asking},\"activity\":\"{activity}\",\"startedOnPr\":12}}"
+        );
+        sessions_parse(&Json::parse_str(&format!("[{session}]")).unwrap()).unwrap()
+    };
+    board(&screen, |b, _| {
+        let catalog = "[{\"id\":\"review\",\"label\":\"Code review\"},{\"id\":\"implement-feedback\",\"label\":\"Implement feedback\"}]";
+        b.catalog = Json::parse_str(catalog).unwrap();
+        let rows = "[{\"number\":12,\"title\":\"Fixture\",\"branch\":\"topic\",\"labels\":[\"feedback-given\"]}]";
+        b.pulls = pull_summaries_parse(&Json::parse_str(rows).unwrap());
+        b.runs = run("implement-feedback", "running", false);
+    });
+    // How many of the row's controls, and of its menu's items, start an errand, and how many open it on its runs.
+    let controls = |screen: &ScreenRef| {
+        let doc = draw(screen);
+        let fires = |action: i32| doc.items.iter().filter(|i| i.action == action).count();
+        (fires(ACT_PULL_ACTION), fires(ACT_RUNS))
+    };
+    let menu = |screen: &ScreenRef| {
+        let items = board(screen, |b, _| pull_menu(b, 0));
+        let fires = |action: i32| items.iter().filter(|i| i.1 == action).count();
+        (fires(ACT_PULL_ACTION), fires(ACT_RUNS))
+    };
+    assert_eq!(controls(&screen), (0, 2), "the pill and the runs link both open it");
+    // Code review is still started from the menu; the fixture's server has no route for Run.
+    assert_eq!(menu(&screen), (1, 2));
+
+    // It has not ended while it waits for an answer: the pill and the menu lead to its question.
+    board(&screen, |b, _| b.runs = run("implement-feedback", "idle", true));
+    assert_eq!((controls(&screen), menu(&screen)), ((0, 1), (1, 1)));
+    assert_eq!(draw(&screen).items.iter().filter(|i| i.action == ACT_OPEN_FEEDBACK).count(), 1);
+    assert_eq!(board(&screen, |b, _| pull_menu(b, 0)).iter().filter(|i| i.1 == ACT_OPEN_FEEDBACK).count(), 1);
+
+    // Its push takes the label that asked for it, and it still runs.
+    board(&screen, |b, _| b.runs = run("implement-feedback", "running", false));
+    board(&screen, |b, _| b.pulls[0].labels.clear());
+    assert_eq!(controls(&screen), (0, 2));
+
+    board(&screen, |b, _| b.runs = run("implement-feedback", "idle", false));
+    assert_eq!(controls(&screen), (1, 1), "a review is offered again once it is over");
+
+    board(&screen, |b, _| b.runs = run("review", "idle", true));
+    assert_eq!(controls(&screen), (1, 1), "a review that left a question is over");
     pane.set_root(None);
 }
 
