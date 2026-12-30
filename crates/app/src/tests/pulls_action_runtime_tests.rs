@@ -9,7 +9,7 @@ use crate::dialogs::{item, send, win};
 use crate::doc::Doc;
 use crate::pane::Pane;
 use crate::screens::pulls::actions::{action_prompt, row_actions};
-use crate::screens::pulls::internal::{ACT_PULL_ACTION, ACT_RUNS, ACT_START_ACTION, PullScreen, PullsScreen};
+use crate::screens::pulls::internal::{ACT_OPEN_FEEDBACK, ACT_PULL_ACTION, ACT_RUNS, ACT_START_ACTION, PullScreen, PullsScreen};
 use crate::screens::pulls::list_loading::board_start;
 use crate::screens::pulls::list_view::pull_menu;
 use crate::screens::pulls::pull_loading::pull_load;
@@ -665,12 +665,16 @@ fn feedback_being_implemented_is_opened_not_started_again() {
     // Code review is still started from the menu; the fixture's server has no route for Run.
     assert_eq!(menu(&screen), (1, 2));
 
+    // It has not ended while it waits for an answer: the pill and the menu lead to its question.
+    board(&screen, |b, _| b.runs = run("implement-feedback", "idle", true));
+    assert_eq!((controls(&screen), menu(&screen)), ((0, 1), (1, 1)));
+    assert_eq!(draw(&screen).items.iter().filter(|i| i.action == ACT_OPEN_FEEDBACK).count(), 1);
+    assert_eq!(board(&screen, |b, _| pull_menu(b, 0)).iter().filter(|i| i.1 == ACT_OPEN_FEEDBACK).count(), 1);
+
     // Its push takes the label that asked for it, and it still runs.
+    board(&screen, |b, _| b.runs = run("implement-feedback", "running", false));
     board(&screen, |b, _| b.pulls[0].labels.clear());
     assert_eq!(controls(&screen), (0, 2));
-
-    board(&screen, |b, _| b.runs = run("implement-feedback", "idle", true));
-    assert_eq!(controls(&screen), (0, 2), "it has not ended while it waits for an answer");
 
     board(&screen, |b, _| b.runs = run("implement-feedback", "idle", false));
     assert_eq!(controls(&screen), (1, 1), "a review is offered again once it is over");

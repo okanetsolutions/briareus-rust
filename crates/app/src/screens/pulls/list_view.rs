@@ -5,7 +5,7 @@ use super::actions::{action_icon, github_login, row_actions};
 use super::internal::*;
 use super::list_header::{current_filter_ref, number_key, row_filter_passes, rows_of};
 use super::list_issues::{issues_layout, listed_issues};
-use super::list_loading::{errand_active_on, run_active_on, runs_on};
+use super::list_loading::{errand_run_on, run_active_on, runs_on};
 use super::list_review_quality::review_quality_layout;
 use crate::canvas::text_width;
 use crate::common::{PullRowControls, REVIEW_PILL_LABELS, card_rows, doc_card_begin, doc_card_end, doc_pull_row, doc_row_separator};
@@ -15,6 +15,7 @@ use crate::screens::Cx;
 use crate::store;
 use crate::theme::{DT_END_ELLIPSIS, DT_LEFT, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, FontId, Icon, px, tab_width, theme};
 use briareus_core::board::{board_filter_is_on, board_link_is_foreign, pulls_review_list, stack_position_parse};
+use briareus_core::session_overview::session_needs_you;
 use windows::Win32::Foundation::RECT;
 
 /// One tab of the project's bar: its outline icon, its label and, where it has one, its count.
@@ -63,23 +64,26 @@ fn doc_tabs(doc: &mut Doc, w: i32, tabs: Vec<TabSpec>, active: i32) {
 /// The errand the row's accent pill starts: the code review, when the pull request is offered one.
 const PILL_ACTION: &str = "review";
 
-/// What the row says while errand `id` is under way on pull request `number`; `None` otherwise, and for the errands
-/// that may run more than once at a time.
-fn under_way(s: &PullsScreen, number: i32, id: &str) -> Option<&'static str> {
-    let [_, _, reviewing, implementing] = REVIEW_PILL_LABELS;
+/// What the row says while errand `id` is under way on pull request `number`, and the action that opens it: the pull
+/// request, or the conversation that waits for its user's answer. `None` otherwise, and for the errands that may run
+/// more than once at a time.
+fn under_way(s: &PullsScreen, number: i32, id: &str) -> Option<(&'static str, i32)> {
+    let [_, _, reviewing, implementing, asking] = REVIEW_PILL_LABELS;
     let text = match id {
         "review" => reviewing,
         "implement-feedback" => implementing,
         _ => return None,
     };
-    errand_active_on(s, number, id).then_some(text)
+    let run = errand_run_on(s, number, id)?;
+    Some(if session_needs_you(run) { (asking, ACT_OPEN_FEEDBACK) } else { (text, ACT_RUNS) })
 }
 
 /// Pull request `i`'s row in the card: the "Code review" pill starts the review errand where one is offered, and says
-/// "Starting…" while that is sent, and "Reviewing…" or "Implementing…" (opening the pull request) until the review of it
-/// or the run that implements its feedback ends, whatever its labels say by then; "…"
-/// opens the rest (the errands, Merge, the runs; [`ACT_PULL_MORE`]), "N runs ›" opens the pull request on its runs,
-/// and a start or merge under way is told before the facts. Clicking the row opens the PR.
+/// "Starting…" while that is sent. Until the review of it or the run that implements its feedback ends, whatever its
+/// labels say by then, it says "Reviewing…" or "Implementing…" (opening the pull request), or "Needs answer" (opening
+/// that run) while it waits for one. "…" opens the rest (the errands, Merge, the runs; [`ACT_PULL_MORE`]), "N runs ›"
+/// opens the pull request on its runs, and a start or merge under way is told before the facts. Clicking the row opens
+/// the PR.
 fn layout_pull(s: &PullsScreen, doc: &mut Doc, x: i32, w: i32, i: usize) {
     let pull = &s.pulls[i];
     let stack = stack_position_parse(pull.raw.get("stack"), s.board.get("stacks"));
@@ -95,8 +99,10 @@ fn layout_pull(s: &PullsScreen, doc: &mut Doc, x: i32, w: i32, i: usize) {
             let start = (ButtonStyle::Prominent, ACT_PULL_ACTION, i as isize * ACTION_STRIDE + k as isize, !s.busy && !s.uncertain);
             let (text, (style, action, arg, enabled)) = if starting {
                 (sending, start)
-            } else if let Some(text) = under_way(s, pull.number, "review").or_else(|| under_way(s, pull.number, "implement-feedback")) {
-                (text, (ButtonStyle::Plain, ACT_RUNS, i as isize, true))
+            } else if let Some((text, open)) =
+                under_way(s, pull.number, "review").or_else(|| under_way(s, pull.number, "implement-feedback"))
+            {
+                (text, (ButtonStyle::Plain, open, i as isize, true))
             } else {
                 (offer, start)
             };
@@ -134,8 +140,8 @@ pub(crate) fn pull_menu(s: &PullsScreen, i: usize) -> Vec<(String, i32, isize, b
     let mut items = vec![("Open pull request".to_string(), ACT_OPEN_PULL, i as isize, true)];
     let actions = if pull.branch.is_empty() { Vec::new() } else { row_actions(&s.catalog, Some(pull), 0) };
     for (k, a) in actions.iter().enumerate().take(ACTION_STRIDE as usize) {
-        if let Some(text) = under_way(s, pull.number, &a.id) {
-            items.push((format!("{} {text}", action_icon(&a.id)), ACT_RUNS, i as isize, true));
+        if let Some((text, open)) = under_way(s, pull.number, &a.id) {
+            items.push((format!("{} {text}", action_icon(&a.id)), open, i as isize, true));
             continue;
         }
         let suggested = pull.recommended.as_deref() == Some(a.id.as_str());

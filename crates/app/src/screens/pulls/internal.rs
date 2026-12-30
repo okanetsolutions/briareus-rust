@@ -53,6 +53,8 @@ pub(crate) const ACT_MORE_ISSUES: i32 = 1017;
 pub(crate) const ACT_PULL_MORE: i32 = 1018;
 pub(crate) const ACT_FOCUS_SEARCH: i32 = 1019;
 pub(crate) const ACT_CLEAR_SEARCH: i32 = 1020;
+/// Opens the conversation that implements a pull request's feedback; the arg is the row's index.
+pub(crate) const ACT_OPEN_FEEDBACK: i32 = 1021;
 
 /// The SSH sessions tab's own actions, PROJECT_SSH_ACTIONS of them.
 pub(crate) const ACT_SSH_BASE: i32 = 1100;
