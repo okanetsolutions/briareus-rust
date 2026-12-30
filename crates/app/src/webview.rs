@@ -73,7 +73,7 @@ const COMPLETED_ARGS_2: GUID = GUID::from_u128(0xfdf8b738_ee1e_4db2_a329_8d7d7b7
 const RESOURCE_CONTEXT_ALL: i32 = 0;
 const RESOURCE_CONTEXT_DOCUMENT: i32 = 1;
 // COREWEBVIEW2_WEB_ERROR_STATUS, the ones where nothing answered. A navigation that became a download ends in
-// CONNECTION_ABORTED (9) and one that gave way to another in OPERATION_CANCELED (14): neither is a failure.
+// CONNECTION_ABORTED (9) and one that gave way to another in OPERATION_CANCELED: neither is a failure.
 pub(crate) const WEB_ERROR_SERVER_UNREACHABLE: i32 = 6;
 pub(crate) const WEB_ERROR_TIMEOUT: i32 = 7;
 pub(crate) const WEB_ERROR_INVALID_SERVER_RESPONSE: i32 = 8;
@@ -81,6 +81,7 @@ pub(crate) const WEB_ERROR_CONNECTION_RESET: i32 = 10;
 pub(crate) const WEB_ERROR_DISCONNECTED: i32 = 11;
 pub(crate) const WEB_ERROR_CANNOT_CONNECT: i32 = 12;
 pub(crate) const WEB_ERROR_HOST_NAME_NOT_RESOLVED: i32 = 13;
+pub(crate) const WEB_ERROR_OPERATION_CANCELED: i32 = 14;
 
 /// The document's own HTTP status, or 0 when it does not know it; -503 for a 503 whose page is Cloudflare's own. That
 /// one may be the app's too (maintenance mode), and Cloudflare documents its name in the page as what tells them apart.
@@ -138,12 +139,21 @@ pub(crate) struct Outcome {
     pub(crate) cloudflare: bool,
 }
 
-/// The main frame's latest navigation. Frames and subresources have events of their own, which are not listened to.
+impl Outcome {
+    /// It ended before anything answered, for another navigation to take its place or because it was stopped. That says
+    /// nothing of the page.
+    pub(crate) fn cancelled(self) -> bool {
+        self.status == 0 && self.error == WEB_ERROR_OPERATION_CANCELED
+    }
+}
+
+/// The main frame's latest navigation, as the browser reports it: only the start of another one takes its place. Asking
+/// for one does not, because the browser may start none: it drops a reload of a page it began to load less than about 3
+/// seconds before, and lets that one go on; and an address that differs only in its fragment loads nothing. Frames and subresources have events of their own, which are not listened to.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Navigation {
-    /// `None` once another was asked for: what the browser still reports about this one is ignored.
-    pub(crate) id: Option<u64>,
-    /// When it was asked for; `None` when the browser may have nothing to load.
+    pub(crate) id: u64,
+    /// When it started.
     pub(crate) since: Option<Instant>,
     /// The address it started at, and the one its redirects led to.
     pub(crate) asked: String,
@@ -157,7 +167,7 @@ pub(crate) struct Navigation {
 }
 
 impl Navigation {
-    /// How long it has gone without an answer, or `None` when none is expected.
+    /// How long it has gone without an answer, or `None` once it ended.
     pub(crate) fn loading(&self, now: Instant) -> Option<Duration> {
         self.since.filter(|_| self.outcome.is_none()).map(|since| now.duration_since(since))
     }
@@ -306,29 +316,11 @@ impl Inner {
         let Some(core) = self.core() else { return false };
         let address = utf8_to_wide(url);
         // SAFETY: ICoreWebView2::Navigate(LPCWSTR) on a live interface, with a NUL-terminated string.
-        let started = unsafe { call_navigate(&core, address.as_ptr()) }.is_ok();
-        if started {
-            // One that only changes the fragment loads nothing and raises no events.
-            self.supersede(!url.contains('#'));
-        }
-        started
-    }
-    /// Another navigation was asked for, so the events still to come from the last one are not about it. When it is sure
-    /// to load a page, how the last one ended no longer counts either.
-    fn supersede(&self, loads: bool) {
-        if let Some(navigation) = self.navigation.borrow_mut().as_mut() {
-            navigation.id = None;
-            navigation.since = loads.then(Instant::now);
-            if loads {
-                navigation.posted = false;
-                navigation.arrived = false;
-                navigation.outcome = None;
-            }
-        }
+        unsafe { call_navigate(&core, address.as_ptr()) }.is_ok()
     }
     /// Changes the navigation `id` while it is the latest, and says so.
     fn update(&self, id: u64, change: impl FnOnce(&mut Navigation)) -> bool {
-        match self.navigation.borrow_mut().as_mut().filter(|n| n.id == Some(id)) {
+        match self.navigation.borrow_mut().as_mut().filter(|n| n.id == id) {
             Some(navigation) => change(navigation),
             None => return false,
         }
@@ -341,7 +333,7 @@ impl Inner {
             return;
         }
         *self.navigation.borrow_mut() =
-            Some(Navigation { id: Some(id), since: Some(Instant::now()), asked: url.clone(), url, ..Default::default() });
+            Some(Navigation { id, since: Some(Instant::now()), asked: url.clone(), url, ..Default::default() });
         self.notify();
     }
     /// What a page that arrived answered stands, however the rest of it ended.
@@ -673,7 +665,7 @@ fn execute_script(core: &IUnknown, script: &str, handler: *mut Handler) -> HRESU
 /// # Safety
 /// `request` is a live ICoreWebView2WebResourceRequest.
 unsafe fn note_method(wv: &Inner, request: &IUnknown, url: &str) {
-    if !wv.navigation.borrow().as_ref().is_some_and(|n| n.id.is_some() && n.outcome.is_none() && same_page(&n.asked, url)) {
+    if !wv.navigation.borrow().as_ref().is_some_and(|n| n.outcome.is_none() && same_page(&n.asked, url)) {
         return;
     }
     let mut name = PWSTR::null();
@@ -1086,22 +1078,17 @@ impl WebView {
                 let _ = self.inner.navigate_to_string(&core);
             } else {
                 // SAFETY: Reload on the live ICoreWebView2.
-                if unsafe { call0(&core, CORE_RELOAD) }.is_ok() {
-                    self.inner.supersede(true);
-                }
+                let _ = unsafe { call0(&core, CORE_RELOAD) };
             }
         }
     }
 
-    /// Asks for the page at `url` again, in place of whatever is still loading. It is always a request, and a GET for a
-    /// page that was opened with one: navigating to the address of the document that is there, `committed`, would only
+    /// Asks for the page at `url` again, in place of whatever is still loading, unless that began a moment ago (see
+    /// [`Navigation`]). It is always a request, and a GET for a page that was opened with one: navigating to the address of the document that is there, `committed`, would only
     /// look for its fragment.
     pub(crate) fn reopen(&self, url: &str, committed: bool) {
         #[cfg(test)]
-        {
-            self.inner.reopened.set(self.inner.reopened.get() + 1);
-            self.inner.supersede(true);
-        }
+        self.inner.reopened.set(self.inner.reopened.get() + 1);
         if committed {
             self.reload();
         } else {
@@ -1111,9 +1098,8 @@ impl WebView {
 
     /// Asks a page that arrived and has not said its status yet once more.
     pub(crate) fn ask_status(&self) {
-        let waiting = self.navigation().filter(|n| n.arrived && n.outcome.is_none());
-        if let Some(id) = waiting.and_then(|n| n.id) {
-            ask_page(&self.inner, id, Asked::Loading);
+        if let Some(navigation) = self.navigation().filter(|n| n.arrived && n.outcome.is_none()) {
+            ask_page(&self.inner, navigation.id, Asked::Loading);
         }
     }
 
@@ -1127,7 +1113,6 @@ impl WebView {
         if let Some(core) = self.inner.core().filter(|_| self.inner.can_back.get()) {
             // SAFETY: GoBack on the live ICoreWebView2.
             let _ = unsafe { call0(&core, CORE_GO_BACK) };
-            self.inner.supersede(false);
         }
     }
 
@@ -1135,7 +1120,6 @@ impl WebView {
         if let Some(core) = self.inner.core().filter(|_| self.inner.can_forward.get()) {
             // SAFETY: GoForward on the live ICoreWebView2.
             let _ = unsafe { call0(&core, CORE_GO_FORWARD) };
-            self.inner.supersede(false);
         }
     }
 
@@ -1160,6 +1144,27 @@ impl WebView {
     /// A run preview's latest navigation; `None` until the first starts, and in any other browser.
     pub(crate) fn navigation(&self) -> Option<Navigation> {
         self.inner.navigation.borrow().clone()
+    }
+
+    /// What the browser reports, for the tests: a navigation started, its document arrived, it ended.
+    #[cfg(test)]
+    pub(crate) fn starts(&self, id: u64, url: &str) {
+        self.inner.started(id, url.into(), false);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn redirects(&self, id: u64, url: &str) {
+        self.inner.started(id, url.into(), true);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn arrives(&self, id: u64) {
+        self.inner.update(id, |navigation| navigation.arrived = true);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn ends(&self, id: u64, outcome: Outcome) {
+        self.inner.settle(id, outcome);
     }
 
     /// The browser of a test never navigates: the test says what it did.
@@ -1237,7 +1242,7 @@ mod tests {
     }
 
     const PAGE: &str = "https://x.example/#/orders";
-    const ABORTED: Outcome = Outcome { status: 0, error: 9, cloudflare: false };
+    const CANCELLED: Outcome = Outcome { status: 0, error: WEB_ERROR_OPERATION_CANCELED, cloudflare: false };
 
     fn status(status: i32) -> Outcome {
         Outcome { status, ..Default::default() }
@@ -1250,7 +1255,7 @@ mod tests {
         web.inner.started(1, "https://x.example/".into(), false);
         web.inner.started(1, "https://x.example/login".into(), true);
         let n = web.navigation().unwrap();
-        assert_eq!((n.id, n.asked.as_str(), n.url.as_str()), (Some(1), "https://x.example/", "https://x.example/login"));
+        assert_eq!((n.id, n.asked.as_str(), n.url.as_str()), (1, "https://x.example/", "https://x.example/login"));
         assert!(n.loading(Instant::now()).is_some() && !n.arrived && !n.posted);
         assert!(web.inner.update(1, |n| n.arrived = true));
         web.inner.settle(1, status(200));
@@ -1265,38 +1270,38 @@ mod tests {
     fn a_navigation_that_was_replaced_says_nothing_of_the_new_one() {
         let (web, changed) = preview();
         web.inner.started(1, PAGE.into(), false);
-        web.inner.supersede(true);
-        let late = |web: &WebView| {
+        // The browser ends the old one before the new one starts, or after.
+        web.inner.settle(1, CANCELLED);
+        web.inner.started(2, PAGE.into(), false);
+        for outcome in [None, Some(status(502))] {
+            if let Some(outcome) = outcome {
+                web.inner.settle(2, outcome);
+            }
             let (before, reports) = (web.navigation(), changed.get());
             web.inner.started(1, "https://x.example/late".into(), true);
             assert!(!web.inner.update(1, |n| n.arrived = true));
             web.inner.settle(1, status(200));
-            web.inner.settle(1, ABORTED);
+            web.inner.settle(1, CANCELLED);
             assert_eq!((web.navigation(), changed.get()), (before, reports));
-        };
-        // Whether they come before the new one starts or after.
-        late(&web);
-        assert!(web.navigation().unwrap().loading(Instant::now()).is_some());
-        web.inner.started(2, PAGE.into(), false);
-        late(&web);
-        web.inner.settle(2, status(502));
-        late(&web);
-        assert_eq!(web.navigation().unwrap().outcome, Some(status(502)));
+            assert_eq!(web.navigation().unwrap().outcome, outcome);
+        }
     }
 
     #[test]
-    fn a_navigation_that_may_raise_no_events_keeps_the_last_answer() {
+    fn a_cancelled_navigation_says_nothing_of_its_page() {
         let (web, _) = preview();
         web.inner.started(1, PAGE.into(), false);
-        web.inner.settle(1, status(502));
-        web.inner.supersede(false);
-        assert_eq!(web.navigation().unwrap().outcome, Some(status(502)));
-        // One it cut short is not loading any more, nor does its end count.
-        web.inner.started(2, PAGE.into(), false);
-        web.inner.supersede(false);
-        web.inner.settle(2, ABORTED);
+        web.inner.settle(1, CANCELLED);
         let n = web.navigation().unwrap();
-        assert_eq!((n.outcome, n.loading(Instant::now())), (None, None));
+        assert!(n.outcome.unwrap().cancelled() && n.loading(Instant::now()).is_none());
+        // What its page answered counts, whether it is read before or after.
+        for _ in 0..2 {
+            web.inner.settle(1, status(502));
+            web.inner.settle(1, CANCELLED);
+            assert_eq!(web.navigation().unwrap().outcome, Some(status(502)));
+        }
+        assert!(!Outcome { status: 502, ..CANCELLED }.cancelled());
+        assert!(!Outcome { error: 9, ..Default::default() }.cancelled());
     }
 
     #[test]

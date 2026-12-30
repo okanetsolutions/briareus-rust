@@ -20,17 +20,6 @@ pub(crate) const RETRY_FOR: Duration = Duration::from_secs(120);
 /// build, and one cut short starts over, so the last try is left to load after the wait gives up.
 pub(crate) const TRY_FOR: Duration = Duration::from_secs(45);
 
-/// What a navigation's answer calls for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Step {
-    /// The page is shown, whatever it says.
-    Show,
-    /// Nothing answers yet: it is asked again in a while.
-    Retry,
-    /// Nothing answered in all the time given.
-    GiveUp,
-}
-
 /// Why nothing answered, or `None` when something did: a gateway's status, or a connection that failed. The app's own
 /// errors are its answers, but for a 502 or a 504: Cloudflare puts its page in the place of the app's, so they cannot be
 /// told apart. Of the 503s, only Cloudflare's counts.
@@ -50,16 +39,10 @@ fn unanswered(outcome: Outcome) -> Option<String> {
     Some(why.to_string())
 }
 
-/// What to do about `navigation`, answered with `outcome` after nothing answered for `waited`. Only a page of the
-/// `served` address is asked again, and never one that sends a form.
-pub(crate) fn preview_step(served: &str, navigation: &Navigation, outcome: Outcome, waited: Duration) -> Step {
-    if navigation.posted || !same_origin(served, &navigation.url) || unanswered(outcome).is_none() {
-        Step::Show
-    } else if waited < RETRY_FOR {
-        Step::Retry
-    } else {
-        Step::GiveUp
-    }
+/// Whether `navigation`, which ended with `outcome`, is to be asked for again; if not, its page is shown, whatever it
+/// says. Only a page of the `served` address is, and never one that sends a form.
+pub(crate) fn asks_again(served: &str, navigation: &Navigation, outcome: Outcome) -> bool {
+    !navigation.posted && same_origin(served, &navigation.url) && unanswered(outcome).is_some()
 }
 
 struct Wait {
@@ -85,8 +68,9 @@ pub(crate) enum Due {
 /// The wait of one Run tab, on a timer of the pane that shows it. Idle while there is no wait.
 ///
 /// A wait starts with an answer that is none, and ends when a page answers, when the browser goes to another address or
-/// when the run is served again. In between, each try replaces the one before it: by itself when that one was answered or
-/// took longer than [`TRY_FOR`], and at once when it is asked for.
+/// when the run is served again. The browser's events decide that much ([`PreviewRetry::note`]), at any time. Trying and
+/// giving up are left to the timer ([`PreviewRetry::due`]), which runs only while the tab is shown: it tries again once
+/// the last try ended or took longer than [`TRY_FOR`]. Asked for, a try is made at once, with all the time again.
 #[derive(Default)]
 pub struct PreviewRetry {
     pub(crate) timer: usize,
@@ -118,8 +102,10 @@ impl PreviewRetry {
             self.wait = None;
             return;
         };
-        let Some(outcome) = navigation.outcome else {
-            if self.wait.as_ref().is_some_and(|w| !same_page(&w.url, &navigation.asked)) {
+        let Some(outcome) = navigation.outcome.filter(|o| !o.cancelled()) else {
+            // Once its document arrived, the wait is for where its redirects led.
+            let awaited = |w: &Wait| same_page(&w.url, &navigation.asked) || same_page(&w.url, &navigation.url);
+            if self.wait.as_ref().is_some_and(|w| !awaited(w)) {
                 self.wait = None;
             } else if let Some(wait) = self.wait.as_mut().filter(|_| navigation.arrived) {
                 wait.url = navigation.url.clone();
@@ -127,14 +113,21 @@ impl PreviewRetry {
             }
             return;
         };
-        let since = self.wait.as_ref().map_or(now, |w| w.since);
-        let step = preview_step(served, navigation, outcome, now.duration_since(since));
-        let committed = navigation.arrived || self.wait.as_ref().is_some_and(|w| w.committed && same_page(&w.url, &navigation.url));
-        self.wait = (step != Step::Show)
-            .then(|| Wait { url: navigation.url.clone(), committed, outcome, since, gave_up: step == Step::GiveUp });
+        if !asks_again(served, navigation, outcome) {
+            self.wait = None;
+            return;
+        }
+        let last = self.wait.take();
+        self.wait = Some(Wait {
+            url: navigation.url.clone(),
+            committed: navigation.arrived || last.as_ref().is_some_and(|w| w.committed && same_page(&w.url, &navigation.url)),
+            outcome,
+            since: last.as_ref().map_or(now, |w| w.since),
+            gave_up: last.is_some_and(|w| w.gave_up),
+        });
     }
 
-    /// `loading` is how long the last try has gone without an answer, or `None` when it has one.
+    /// `loading` is how long the last try has gone without an answer, or `None` once it ended.
     pub(crate) fn due(&mut self, loading: Option<Duration>, now: Instant) -> Due {
         if !self.trying() {
             return Due::Stop;
@@ -156,12 +149,16 @@ impl PreviewRetry {
         }
     }
 
-    /// Stops only a timer of its own: the screen now over this one may run another with the same id.
+    /// Stops only a timer of its own: the screen now over this one may run another with the same id. One that runs is let
+    /// be: setting it again would start its time over, and the browser may report something more often than that.
     fn arm(&mut self) {
         let on = self.host.filter(|_| self.trying());
+        if self.armed == on {
+            return;
+        }
         // SAFETY: the tab's own timer, on the window of the pane that shows it or showed it.
         unsafe {
-            if let Some(old) = self.armed.filter(|_| self.armed != on) {
+            if let Some(old) = self.armed {
                 let _ = KillTimer(Some(old), self.timer);
             }
             if on.is_some() {
@@ -206,15 +203,15 @@ impl PreviewRetry {
         self.arm();
     }
 
-    /// The pane that shows the tab, or `None` while it is hidden: nothing is tried then. Shown again, it tries again,
-    /// unless it had given up.
+    /// The pane that shows the tab, or `None` while it is hidden: nothing is tried then, nor given up. Shown again, it
+    /// tries again.
     pub fn show(&mut self, web: Option<&WebView>, host: Option<HWND>) {
         if self.host == host {
             return;
         }
         let hidden = self.host.is_none();
         self.host = host;
-        if hidden && self.trying() {
+        if hidden && self.covers() {
             self.again(web);
         } else {
             self.arm();
@@ -266,7 +263,7 @@ mod tests {
     }
 
     fn page(url: &str, outcome: Option<Outcome>) -> Navigation {
-        Navigation { id: Some(1), asked: url.into(), url: url.into(), outcome, ..Default::default() }
+        Navigation { id: 1, asked: url.into(), url: url.into(), outcome, ..Default::default() }
     }
 
     fn after(seconds: u64) -> Duration {
@@ -277,8 +274,8 @@ mod tests {
         PreviewRetry { host: Some(HWND::default()), ..PreviewRetry::new(1) }
     }
 
-    fn step(outcome: Outcome) -> Step {
-        preview_step(SERVED, &page(SERVED, Some(outcome)), outcome, Duration::ZERO)
+    fn again(outcome: Outcome) -> bool {
+        asks_again(SERVED, &page(SERVED, Some(outcome)), outcome)
     }
 
     /// A shown tab whose page has just ended with a 502.
@@ -292,47 +289,40 @@ mod tests {
     #[test]
     fn only_a_gateway_or_a_failed_connection_is_tried_again() {
         for code in [502, 504, 520, 521, 522, 523, 524, 525, 526, 527, 530] {
-            assert_eq!(step(status(code)), Step::Retry, "{code}");
+            assert!(again(status(code)), "{code}");
         }
         for code in [200, 204, 302, 401, 403, 404, 419, 429, 500, 501, 505, 519, 531] {
-            assert_eq!(step(status(code)), Step::Show, "{code}");
+            assert!(!again(status(code)), "{code}");
         }
         for error in [6, 7, 8, 10, 11, 12, 13] {
-            assert_eq!(step(failed(error)), Step::Retry, "{error}");
+            assert!(again(failed(error)), "{error}");
             // With an answer, the status decides.
-            assert_eq!(step(Outcome { status: 500, ..failed(error) }), Step::Show, "{error}");
+            assert!(!again(Outcome { status: 500, ..failed(error) }), "{error}");
         }
         // Unknown, certificates, a download (9), a navigation given up for another (14), redirects, credentials.
         for error in [0, 1, 2, 3, 4, 5, 9, 14, 15, 16, 17, 18] {
-            assert_eq!(step(failed(error)), Step::Show, "{error}");
+            assert!(!again(failed(error)), "{error}");
         }
     }
 
     #[test]
     fn a_503_is_tried_again_only_when_it_is_cloudflares() {
-        assert_eq!(step(status(503)), Step::Show);
-        assert_eq!(step(Outcome { cloudflare: true, ..status(503) }), Step::Retry);
+        assert!(!again(status(503)));
+        assert!(again(Outcome { cloudflare: true, ..status(503) }));
     }
 
     #[test]
     fn only_pages_of_the_served_address_that_send_no_form_are_tried_again() {
         let bad = status(502);
-        let decide = |navigation: Navigation| preview_step(SERVED, &navigation, bad, Duration::ZERO);
-        assert_eq!(decide(page("https://8080.preview.example.com/orders?page=2#top", None)), Step::Retry);
+        let decide = |navigation: Navigation| asks_again(SERVED, &navigation, bad);
+        assert!(decide(page("https://8080.preview.example.com/orders?page=2#top", None)));
         for url in ["https://3000.preview.example.com/", "http://8080.preview.example.com/", "https://example.com/", "about:blank"] {
-            assert_eq!(decide(page(url, None)), Step::Show, "{url}");
+            assert!(!decide(page(url, None)), "{url}");
         }
-        assert_eq!(decide(Navigation { posted: true, ..page(SERVED, None) }), Step::Show);
+        assert!(!decide(Navigation { posted: true, ..page(SERVED, None) }));
         // Where its redirects led counts, not where it started.
-        assert_eq!(decide(Navigation { asked: SERVED.into(), ..page("https://login.example.com/", None) }), Step::Show);
-        assert_eq!(decide(Navigation { asked: "https://login.example.com/".into(), ..page(SERVED, None) }), Step::Retry);
-    }
-
-    #[test]
-    fn it_gives_up_when_its_time_runs_out() {
-        let decide = |waited| preview_step(SERVED, &page(SERVED, None), status(502), waited);
-        assert_eq!(decide(RETRY_FOR - Duration::from_millis(1)), Step::Retry);
-        assert_eq!(decide(RETRY_FOR), Step::GiveUp);
+        assert!(!decide(Navigation { asked: SERVED.into(), ..page("https://login.example.com/", None) }));
+        assert!(decide(Navigation { asked: "https://login.example.com/".into(), ..page(SERVED, None) }));
     }
 
     #[test]
@@ -411,7 +401,7 @@ mod tests {
         let end = start + RETRY_FOR;
         assert_eq!(retry.due(Some(after(5)), end), Due::GaveUp);
         assert_eq!(retry.due(None, end), Due::Stop);
-        // That try failing changes nothing, and its answer shows the page.
+        // That try failing changes nothing, but its answer shows the page.
         retry.note(Some(SERVED), Some(&page(SERVED, Some(status(504)))), end);
         assert!(retry.covers());
         assert_eq!(retry.due(None, end), Due::Stop);
@@ -450,5 +440,196 @@ mod tests {
         let mut retry = waiting(now);
         retry.note(None, None, now);
         assert!(!retry.covers());
+    }
+    const WINDOW: HWND = HWND(1 as _);
+
+    /// A Run tab and its browser, told what the browser reports.
+    struct Tab {
+        retry: PreviewRetry,
+        web: WebView,
+    }
+
+    impl Tab {
+        fn new() -> Tab {
+            let web = WebView::new(HWND::default(), SERVED, Some(&Default::default()), Box::new(|| ()));
+            let mut retry = PreviewRetry::new(1);
+            retry.show(Some(&web), Some(WINDOW));
+            let mut tab = Tab { retry, web };
+            tab.starts(1);
+            tab
+        }
+
+        /// As each state of the table below. The last navigation is 1 until a try starts 2.
+        fn at(state: &str) -> Tab {
+            let mut tab = Tab::new();
+            match state {
+                "first" => return tab,
+                "shown" => tab.ends(1, status(200)),
+                _ => tab.ends(1, status(502)),
+            }
+            if matches!(state, "trying" | "arrived" | "gave up") {
+                tab.web.starts(2, SERVED);
+                tab.reported();
+            }
+            match state {
+                "arrived" => tab.arrives(2),
+                "gave up" => assert_eq!(tab.due(RETRY_FOR), Due::GaveUp),
+                _ => {}
+            }
+            assert_eq!(tab.state(), state);
+            tab
+        }
+
+        fn state(&self) -> &'static str {
+            let navigation = self.web.navigation().unwrap();
+            match &self.retry.wait {
+                None if navigation.loading(Instant::now()).is_some() => "first",
+                None => "shown",
+                Some(wait) if wait.gave_up => "gave up",
+                Some(_) if navigation.loading(Instant::now()).is_none() => "waiting",
+                Some(_) if navigation.arrived => "arrived",
+                Some(_) => "trying",
+            }
+        }
+
+        fn current(&self) -> u64 {
+            self.web.navigation().unwrap().id
+        }
+
+        fn reported_at(&mut self, later: Duration) {
+            self.retry.note(Some(SERVED), self.web.navigation().as_ref(), Instant::now() + later);
+            self.retry.arm();
+        }
+
+        /// The browser's title, address or history changed, or its navigation did.
+        fn reported(&mut self) {
+            self.reported_at(Duration::ZERO);
+        }
+
+        fn starts(&mut self, id: u64) {
+            self.web.starts(id, SERVED);
+            self.reported();
+        }
+
+        fn arrives(&mut self, id: u64) {
+            self.web.arrives(id);
+            self.reported();
+        }
+
+        fn ends(&mut self, id: u64, outcome: Outcome) {
+            self.web.ends(id, outcome);
+            self.reported();
+        }
+
+        fn due(&mut self, later: Duration) -> Due {
+            let now = Instant::now() + later;
+            let due = self.retry.due(self.web.navigation().unwrap().loading(now), now);
+            self.retry.arm();
+            due
+        }
+    }
+
+    /// Every event in every state: the state after it, with a `+` when the page was asked for again.
+    #[test]
+    fn every_event_in_every_state() {
+        const CANCELLED: i32 = 14;
+        let states = ["first", "shown", "waiting", "trying", "arrived", "gave up"];
+        type Event = fn(&mut Tab);
+        let table: [(&str, Event, [&str; 6]); 20] = [
+            ("another navigation to the page starts", |t| t.starts(9), ["first", "first", "trying", "trying", "trying", "gave up"]),
+            ("one to another address starts", |t| {
+                t.web.starts(9, "https://example.com/");
+                t.reported();
+            }, ["first"; 6]),
+            ("the document arrives", |t| t.arrives(t.current()), ["first", "shown", "waiting", "arrived", "arrived", "gave up"]),
+            ("the app answers", |t| t.ends(t.current(), status(200)), ["shown"; 6]),
+            ("a gateway answers", |t| t.ends(t.current(), status(504)), ["waiting", "waiting", "waiting", "waiting", "waiting", "gave up"]),
+            // What a page answered stands, however the rest of it ends.
+            ("the connection fails", |t| t.ends(t.current(), failed(WEB_ERROR_CANNOT_CONNECT)),
+                ["waiting", "shown", "waiting", "waiting", "waiting", "gave up"]),
+            ("it is cancelled", |t| t.ends(t.current(), failed(CANCELLED)), ["shown", "shown", "waiting", "waiting", "waiting", "gave up"]),
+            ("it is cancelled for another", |t| {
+                t.ends(t.current(), failed(CANCELLED));
+                t.starts(9);
+            }, ["first", "first", "trying", "trying", "trying", "gave up"]),
+            ("a replaced one still reports", |t| {
+                t.arrives(0);
+                t.ends(0, status(200));
+                t.ends(0, failed(CANCELLED));
+            }, states),
+            ("the title changes", Tab::reported, states),
+            // Only the timer gives up.
+            ("the title changes much later", |t| t.reported_at(RETRY_FOR * 2), states),
+            ("the timer", |t| {
+                t.retry.tick(Some(&t.web));
+            }, ["first", "shown", "waiting+", "trying", "arrived", "gave up"]),
+            ("the timer, the try hanging", |t| assert_eq!(t.due(TRY_FOR) == Due::Try, t.retry.trying()), states),
+            ("the timer, out of time", |t| {
+                t.due(RETRY_FOR);
+            }, ["first", "shown", "gave up", "gave up", "gave up", "gave up"]),
+            ("it is asked for", |t| t.retry.again(Some(&t.web)), ["first", "shown", "waiting+", "trying+", "arrived+", "trying+"]),
+            // The browser drops a reload that comes right after another: the first one goes on.
+            ("it is asked for, dropped, and the app answers", |t| {
+                t.retry.again(Some(&t.web));
+                t.arrives(t.current());
+                t.ends(t.current(), status(200));
+            }, ["shown", "shown", "shown+", "shown+", "shown+", "shown+"]),
+            ("it is asked for, dropped, and a gateway answers", |t| {
+                t.retry.again(Some(&t.web));
+                t.ends(t.current(), status(502));
+            }, ["waiting", "waiting", "waiting+", "waiting+", "waiting+", "waiting+"]),
+            ("the tab is hidden, and nothing is tried", |t| {
+                t.retry.hide(WINDOW);
+                assert_eq!((t.due(RETRY_FOR), t.retry.armed), (Due::Stop, None));
+                t.retry.tick(Some(&t.web));
+            }, states),
+            ("it is hidden and shown", |t| {
+                t.retry.hide(WINDOW);
+                t.retry.show(Some(&t.web), Some(WINDOW));
+            }, ["first", "shown", "waiting+", "trying+", "arrived+", "trying+"]),
+            ("a gateway answers while it is hidden for long, and it is shown", |t| {
+                t.retry.hide(WINDOW);
+                t.web.ends(t.current(), status(524));
+                t.reported_at(RETRY_FOR * 2);
+                t.retry.show(Some(&t.web), Some(WINDOW));
+            }, ["waiting+", "waiting+", "waiting+", "waiting+", "waiting+", "waiting+"]),
+        ];
+        for (event, happens, after) in table {
+            for (state, expected) in states.into_iter().zip(after) {
+                let mut tab = Tab::at(state);
+                happens(&mut tab);
+                let asked = "+".repeat(tab.web.reopened());
+                assert_eq!(format!("{}{asked}", tab.state()), expected, "{state}: {event}");
+                // The timer runs while there is something to try, and only then.
+                assert_eq!(tab.retry.armed.is_some(), tab.retry.trying() && tab.retry.host.is_some(), "{state}: {event}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_tab_shown_again_has_all_its_time() {
+        for state in ["waiting", "trying", "gave up"] {
+            let mut tab = Tab::at(state);
+            tab.retry.wait.as_mut().unwrap().since = Instant::now() - RETRY_FOR;
+            tab.retry.hide(WINDOW);
+            tab.ends(tab.current(), status(524));
+            tab.retry.show(Some(&tab.web), Some(WINDOW));
+            assert_eq!(tab.web.reopened(), 1, "{state}");
+            assert_eq!(tab.due(RETRY_FOR - after(1)), Due::Try, "{state}");
+            assert_eq!(tab.due(RETRY_FOR), Due::GaveUp, "{state}");
+        }
+    }
+
+    #[test]
+    fn a_page_reached_through_a_redirect_is_waited_for_until_it_says_its_status() {
+        let mut tab = Tab::at("trying");
+        tab.web.redirects(2, "https://8080.preview.example.com/login");
+        tab.reported();
+        // Its address and its title are reported once it arrived.
+        tab.arrives(2);
+        tab.reported();
+        assert_eq!(tab.state(), "arrived");
+        tab.ends(2, status(502));
+        assert_eq!(tab.retry.wait.as_ref().unwrap().url, "https://8080.preview.example.com/login");
     }
 }

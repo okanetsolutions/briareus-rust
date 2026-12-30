@@ -728,7 +728,7 @@ fn the_pull_run_tab_waits_for_a_page_that_does_not_answer_yet() {
         with(&screen, |s, _| {
             let outcome = Some(Outcome { status, ..Default::default() });
             s.web.as_ref().unwrap().set_navigation(Navigation {
-                id: Some(1), asked: SERVED.into(), url: SERVED.into(), arrived: true, outcome, ..Default::default()
+                id: 1, asked: SERVED.into(), url: SERVED.into(), arrived: true, outcome, ..Default::default()
             });
         });
         let changed = with(&screen, |_, cx| crate::screens::pulls::pull_preview::web_changed(cx));
@@ -757,15 +757,20 @@ fn the_pull_run_tab_waits_for_a_page_that_does_not_answer_yet() {
     screen.with(|s, cx| s.refresh(cx)).unwrap();
     assert_eq!(tries(), 4);
 
-    // On another tab nothing is tried; back on this one, it goes on.
+    // On another tab nothing is tried, nor given up; back on this one, it is tried at once.
     let now = std::time::Instant::now();
     with(&screen, |s, _| s.tab = PR_TAB_BODY);
     place();
     assert_eq!(with(&screen, |s, _| s.retry.due(None, now)), Due::Stop);
+    with(&screen, |s, _| {
+        let navigation = s.web.as_ref().unwrap().navigation();
+        s.retry.note(Some(SERVED), navigation.as_ref(), now + RETRY_FOR * 2);
+    });
     assert_eq!(tries(), 4);
     with(&screen, |s, _| s.tab = PR_TAB_RUN);
     place();
     assert_eq!(tries(), 5);
+    assert!(find(&draw(&screen), NOT_YET).is_some());
 
     ended(200);
     assert!(find(&draw(&screen), NOT_YET).is_none());

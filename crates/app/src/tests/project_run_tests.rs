@@ -553,7 +553,7 @@ fn ended(s: &ScreenRef, status: i32) {
 fn reported(s: &ScreenRef, arrived: bool, outcome: Option<Outcome>) {
     tab(s, |p, cx| {
         p.web.as_ref().unwrap().set_navigation(Navigation {
-            id: Some(1), since: Some(Instant::now()), asked: URL.into(), url: URL.into(), arrived, outcome, ..Default::default()
+            id: 1, since: Some(Instant::now()), asked: URL.into(), url: URL.into(), arrived, outcome, ..Default::default()
         });
         p.web_changed(cx);
     });
@@ -582,6 +582,7 @@ fn a_page_that_does_not_answer_yet_shows_the_tabs_status_until_it_does() {
     for _ in 0..2 {
         assert!(tab(&s, |p, cx| p.timer(cx, 10)));
         assert_eq!(tries(&s), 1);
+        reported(&s, false, None);
     }
     assert!(find(&draw(&s), NOT_YET).is_some());
     // The page arrived, but nothing says yet that it is the app's.
