@@ -393,11 +393,9 @@ impl ProjectRun {
             doc.notice(0, w, error);
             doc.space(px(10));
         }
-        if store::supports("sessionsPreview") {
-            self.preview.layout(doc, 0, w, self.base + A_PREVIEW);
-        }
+        let unanswered = self.retry.covers();
         let page = self.url.is_some() && !self.busy && self.web.as_ref().is_some_and(WebView::ready);
-        if page && let Some(error) = &self.serve_error {
+        if (page || unanswered) && let Some(error) = &self.serve_error {
             doc.text(0, w, error, FontId::Footnote, t.danger, DT_SINGLELINE | DT_END_ELLIPSIS);
             doc.space(px(10));
         }
@@ -408,7 +406,8 @@ impl ProjectRun {
         let area = doc.y;
         let h = ((view.bottom - view.top) - area - px(12)).max(px(320));
         self.web_rc = RECT { left: 0, top: area, right: w, bottom: area + h };
-        if page {
+        if page || unanswered {
+            self.retry.layout(doc, 0, w, self.base + A_RETRY);
             doc.y = area + h;
             return;
         }
@@ -520,6 +519,7 @@ impl ProjectRun {
             self.shown = shown;
             self.timer_on(cx, shown && self.busy);
         }
+        self.retry.show(self.web.as_ref(), cx.hwnd().filter(|_| shown));
         let mut on = shown && self.url.is_some() && !self.busy;
         // The browser is a child of the pane, so it starts once the tab is first shown in one, and once the service
         // token that lets it past Cloudflare Access has been read.
@@ -562,7 +562,7 @@ impl ProjectRun {
                 None => on = false,
             }
         }
-        web.show(on);
+        web.show(on && !self.retry.covers());
     }
 }
 

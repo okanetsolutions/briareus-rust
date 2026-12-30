@@ -211,10 +211,11 @@ pub(super) fn hide_content(s: &mut PullScreen, cx: &Cx) {
 
 pub(super) fn hide_inactive_content(s: &mut PullScreen, cx: &Cx, tab: Option<i32>) {
     let Some(parent) = cx.hwnd() else { return };
-    if tab != Some(PR_TAB_RUN) && s.web_parent == parent
-        && let Some(web) = &s.web
-    {
-        web.show(false);
+    if tab != Some(PR_TAB_RUN) {
+        s.retry.hide(parent);
+        if s.web_parent == parent && let Some(web) = &s.web {
+            web.show(false);
+        }
     }
     for (control, owner) in [
         (s.address.edit(), PR_TAB_RUN),

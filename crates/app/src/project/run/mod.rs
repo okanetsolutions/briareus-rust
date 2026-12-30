@@ -1,12 +1,14 @@
 //! Port of app/project_run.c: a project's Run tab (see `internal` for what it shows). Its parts: `address` (the
 //! browser's toolbar and address bar, shared with the pull request's Run tab, and the tab's layout, header and
-//! placement).
+//! placement), `retry` (the wait for a page that does not answer yet, shared as well).
 
 mod address;
 pub(crate) mod internal;
+pub(crate) mod retry;
 
 pub use address::{RunAddress, run_address_free, run_address_place, run_browser_bar};
 pub use internal::ProjectRun;
+pub use retry::PreviewRetry;
 
 use crate::app;
 use crate::doc::Doc;
@@ -26,7 +28,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::PCWSTR;
 
 /// The action numbers the tab uses from its `action_base` (C `PROJECT_RUN_ACTIONS`).
-pub const ACTIONS: i32 = 8;
+pub const ACTIONS: i32 = 7;
 
 /// Whether this token may use the tab (C `project_run_offered`).
 pub fn offered() -> bool {
@@ -37,9 +39,9 @@ impl ProjectRun {
     /// C `PROJECT_RUN_ACTIONS`.
     pub const ACTIONS: i32 = ACTIONS;
 
-    /// C `project_run_new`: the tab for `repo`, its actions from `action_base` up, `timer` an id free on the host's
-    /// pane window.
-    pub fn new(repo: &str, host: TabHost<ProjectRun>, action_base: i32, timer: usize) -> ProjectRun {
+    /// C `project_run_new`: the tab for `repo`, its actions from `action_base` up, `timer` and `retry_timer` ids free on
+    /// the host's pane window.
+    pub fn new(repo: &str, host: TabHost<ProjectRun>, action_base: i32, timer: usize, retry_timer: usize) -> ProjectRun {
         ProjectRun {
             repo: repo.to_string(),
             host,
@@ -63,6 +65,7 @@ impl ProjectRun {
             log: Default::default(),
             web: None,
             web_rc: RECT::default(),
+            retry: PreviewRetry::new(retry_timer),
             shown: false,
             address: RunAddress::default(),
             access_id: None,
@@ -70,7 +73,6 @@ impl ProjectRun {
             access_suffix: None,
             access_read: false,
             req_run: None,
-            preview: Default::default(),
             req_profiles: None,
             req_log: None,
             req_sessions: None,
@@ -79,8 +81,16 @@ impl ProjectRun {
         }
     }
 
+    /// Whether the served page answers, unless the run is being served again.
+    fn follow_page(&mut self) {
+        if !self.busy {
+            self.retry.follow(self.url.as_deref(), self.web.as_ref());
+        }
+    }
+
     /// The browser reported a change: lay the tab out again while its host is on top (C `project_run_web_changed`).
-    fn web_changed(&mut self, cx: &Cx) {
+    pub(crate) fn web_changed(&mut self, cx: &Cx) {
+        self.follow_page();
         if cx.pane().and_then(|p| p.top()).is_some_and(|top| top == *cx.screen()) {
             relayout(cx);
         }
@@ -182,17 +192,6 @@ impl ProjectRun {
         }
     }
 
-    fn read_preview(&mut self, cx: &Cx) {
-        if let Some(id) = self.session.as_deref().filter(|_| store::supports("sessionsPreview")) {
-            let args = crate::screens::preview::session_args(id);
-            let done = self.host.deliver(cx, |p: &mut ProjectRun, cx, req| {
-                p.preview.done(req);
-                relayout(cx);
-            });
-            self.preview.request = Some(store::call("sessionsPreview", args, 0, done));
-        }
-    }
-
     // MARK: - Serving
 
     fn run_done(&mut self, cx: &Cx, req: Request) {
@@ -209,7 +208,6 @@ impl ProjectRun {
             if switched && gone {
                 // The session closed or expired, and its page with it: the next try prepares a new one.
                 self.session = None;
-                self.preview = Default::default();
                 self.url = None;
                 self.web = None;
             } else if switched {
@@ -223,7 +221,6 @@ impl ProjectRun {
                 self.session = Some(id.to_string());
             }
             self.branch_from(session);
-            self.read_preview(cx);
             self.profile = result.get("profile").str().map(str::to_string);
             match result.get("url").str().filter(|u| safe_web_url(u)) {
                 Some(url) => {
@@ -242,6 +239,7 @@ impl ProjectRun {
                 return;
             }
         }
+        self.follow_page();
         relayout(cx);
     }
 
@@ -252,6 +250,7 @@ impl ProjectRun {
             return;
         }
         self.busy = true;
+        self.retry.stop();
         self.serve_error = None;
         let mut args = Json::object();
         let op = match self.session.clone().filter(|_| store::supports("serve")) {
@@ -297,7 +296,6 @@ impl ProjectRun {
                     }
                 }
                 self.show_url(cx, &url);
-                self.read_preview(cx);
             }
         }
         if self.pending {
@@ -335,7 +333,6 @@ impl ProjectRun {
             }
         } else {
             self.resume(cx);
-            self.read_preview(cx);
         }
         if self.busy {
             self.timer_on(cx, true);
@@ -384,7 +381,6 @@ impl ProjectRun {
 
     /// The run's session was deleted, and the workspace serving it with it: opening the tab again prepares a new one.
     fn forget(&mut self, cx: &Cx) {
-        self.preview = Default::default();
         self.req_run = None;
         self.req_log = None;
         self.busy = false;
@@ -396,7 +392,17 @@ impl ProjectRun {
         self.log_session = None;
         run_log_clear(&mut self.log);
         self.web = None;
+        self.retry.stop();
         self.timer_on(cx, false);
+    }
+
+    fn reload(&mut self, cx: &Cx) {
+        if self.retry.covers() {
+            self.retry.again(self.web.as_ref());
+            relayout(cx);
+        } else if let Some(web) = &self.web {
+            web.reload();
+        }
     }
 
     fn delete_done(&mut self, cx: &Cx, req: Request) {
@@ -448,10 +454,9 @@ impl ProjectTab for ProjectRun {
     }
 
     fn refresh(&mut self, cx: &Cx) {
-        self.read_preview(cx);
         // F5 reloads the page, as in a browser; with none up, it tries again.
-        if let Some(web) = &self.web {
-            web.reload();
+        if self.web.is_some() {
+            self.reload(cx);
             return;
         }
         if !self.busy {
@@ -478,11 +483,7 @@ impl ProjectTab for ProjectRun {
         }
         match action - self.base {
             A_PROFILE => self.pick_profile(cx, pt),
-            A_RELOAD => {
-                if let Some(web) = &self.web {
-                    web.reload();
-                }
-            }
+            A_RELOAD => self.reload(cx),
             A_BACK => {
                 if let Some(web) = &self.web {
                     web.back();
@@ -499,24 +500,28 @@ impl ProjectTab for ProjectRun {
                     open_web_url(&url);
                 }
             }
+            A_RETRY if self.retry.covers() => self.reload(cx),
             A_RETRY => self.start(cx),
             A_DELETE => self.delete_run(cx),
-            A_PREVIEW => self.preview.open(),
             _ => {}
         }
         true
     }
 
     fn timer(&mut self, cx: &Cx, id: usize) -> bool {
-        if id != self.timer {
+        if id == self.timer {
+            self.log_tick(cx);
+        } else if id == self.retry.timer {
+            if self.retry.tick(self.web.as_ref()) {
+                relayout(cx);
+            }
+        } else {
             return false;
         }
-        self.log_tick(cx);
         true
     }
 
     fn destroy(&mut self, cx: &Cx) {
-        self.preview.request = None;
         self.req_run = None;
         self.req_profiles = None;
         self.req_log = None;
@@ -524,6 +529,7 @@ impl ProjectTab for ProjectRun {
         self.req_delete = None;
         self.req_access = None;
         self.timer_on(cx, false);
+        self.retry.stop();
         run_address_free(&mut self.address);
         self.web = None;
         run_log_clear(&mut self.log);

@@ -3,7 +3,7 @@
 //! constructors.
 
 use crate::project::TabHost;
-use crate::project::run::{run_address_free, run_address_place};
+use crate::project::run::{PreviewRetry, run_address_free, run_address_place};
 use crate::screens::files::PullFiles;
 use crate::webview::{WebView, WebViewAccess};
 use super::internal::*;
@@ -13,7 +13,7 @@ use super::pull_conversation::{layout_conversation, layout_description};
 use super::pull_details::{layout_commits, pull_details_reset};
 use super::pull_header::{layout_header, layout_tabs};
 use super::pull_loading::{conv_cancel, conv_load, pull_load, send};
-use super::pull_preview::{kill_timer, layout_run, layout_runs, profiles_load, run_changed, run_log_tick, run_open, set_timer, web_changed};
+use super::pull_preview::{kill_timer, layout_run, layout_runs, profiles_load, relayout_run, run_changed, run_log_tick, run_open, set_timer, web_changed, web_reload};
 use super::pull_review_editor::{review_editor_command, review_editor_place};
 use super::pull_review_writes::{review_approvals_init, review_approvals_layout_begin, review_approvals_place};
 use super::pull_reviews::{reviews_back, reviews_clear, reviews_key, reviews_load, reviews_poll, reviews_visible};
@@ -80,12 +80,9 @@ fn intersect(a: &RECT, b: &RECT) -> Option<RECT> {
 
 /// F5: reads everything again; on the Run tab it reloads the page, as in a browser (C `screen_pulls_pull_refresh`).
 pub(crate) fn pull_refresh(s: &mut PullScreen, cx: &Cx) {
-    if s.tab == PR_TAB_RUN && s.owns_tab(cx) {
-        super::pull_preview::read_preview(s, cx);
-        if let Some(web) = &mut s.web {
-            web.reload();
-            return;
-        }
+    if s.tab == PR_TAB_RUN && s.owns_tab(cx) && s.web.is_some() {
+        web_reload(s, cx);
+        return;
     }
     refresh_data(s, cx);
 }
@@ -179,10 +176,10 @@ impl Screen for PullScreen {
         }
         s.files = None;
         s.req_run = None;
-        s.preview_record.request = None;
         s.req_profiles = None;
         s.req_log = None;
         kill_timer(cx, TIMER_RUN_LOG);
+        s.retry.stop();
         run_address_free(&mut s.address);
         s.web = None;
         s.req_access = None;
@@ -325,6 +322,12 @@ impl Screen for PullScreen {
             run_log_tick(s, cx);
             return;
         }
+        if id == s.retry.timer {
+            if s.retry.tick(s.web.as_ref()) {
+                relayout_run(s, cx);
+            }
+            return;
+        }
         if s.poller.fired(id) {
             let enabled = !s.busy && !s.merging && !s.editing && !s.updating_branch && !s.dialog_open;
             if enabled {
@@ -359,6 +362,7 @@ impl Screen for PullScreen {
         }
         s.address.set_move_button(cx.hwnd().and_then(|hwnd| s.tab_buttons.get(&(hwnd.0 as usize)))
             .and_then(|buttons| buttons.run_move_button(cx.screen().view().is_some())));
+        s.retry.show(s.web.as_ref(), cx.hwnd().filter(|_| shown));
         let mut on = shown && s.run_url.is_some() && !s.run_busy;
         // The browser is a child of the pane, so it starts once the tab is first shown in one, and once the service
         // token that lets it past Cloudflare Access has been read.
@@ -411,7 +415,7 @@ impl Screen for PullScreen {
                 None => on = false,
             }
         }
-        web.show(on);
+        web.show(on && !s.retry.covers());
     }
 
     fn visible(&mut self, cx: &Cx, shown: bool) {
@@ -472,10 +476,7 @@ impl Screen for PullScreen {
             && cx.pane() == self.poller.pane.as_ref().and_then(crate::pane::WeakPane::upgrade)
         {
             if tabs::tab_visible(self, PR_TAB_RUN) {
-                super::pull_preview::read_preview(self, cx);
-                if let Some(web) = &mut self.web {
-                    web.reload();
-                }
+                web_reload(self, cx);
             }
             refresh_data(self, cx);
         }
@@ -538,6 +539,7 @@ pub fn pull_detail_new(project: &Project, number: i32, stack: Option<&StackPosit
         summary: summary.cloned(),
         pr: Json::Null,
         catalog: Json::array(),
+        retry: PreviewRetry::new(TIMER_RUN_RETRY),
         ..Default::default()
     };
     let mut s = s;

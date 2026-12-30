@@ -700,36 +700,79 @@ fn qa_evidence_offers_play_only_for_admin_and_downloads_on_click() {
 }
 
 #[test]
-fn the_pull_run_tab_reads_the_preview_of_the_serving_session() {
-    use crate::testing::{action, draw};
+fn the_pull_run_tab_waits_for_a_page_that_does_not_answer_yet() {
+    use crate::project::run::retry::{Due, RETRY_FOR};
+    use crate::testing::{action, click, draw, find};
+    use crate::webview::{Navigation, Outcome, WebView, WebViewAccess};
 
+    const SERVED: &str = "https://8080.preview.example/";
+    const NOT_YET: &str = "The preview is not answering yet (530). Trying again\u{2026}";
     let mut f = ScreenFixture::new(vec![route("GET", "/sessions/{id}/preview", "read")]);
     f.set_permission("manage");
-    let preview_reads = Arc::new(AtomicUsize::new(0));
-    let wire = preview_reads.clone();
-    f.wrap_transport(move |_, request| {
-        assert_eq!(request.method, "GET");
-        assert_eq!(request.url, "https://example.com/api/v1/sessions/pull-run/preview");
-        wire.fetch_add(1, Ordering::Relaxed);
-        Ok(TransportResponse {
-            status: 200, content_type: Some("application/json".into()), retry_after: None,
-            body: br#"{"links":[{"url":"https://record.example/pull"}]}"#.to_vec(),
-        })
-    });
+    // Neither the preview record nor the run itself is asked for.
+    f.wrap_transport(|_, request| panic!("{} {}", request.method, request.url));
     let screen = crate::screens::pulls::pull_detail_new(&project(), 1, None, None);
-    f.mount(&screen);
-    with(&screen, |s, _| {
+    let pane = f.mount(&screen);
+    with(&screen, |s, cx| {
         s.pr = Json::parse_str(r#"{"number":1,"state":"open"}"#).unwrap();
         s.run_session = Some("pull-run".into());
-        s.run_url = Some("https://initial.example/".into());
+        s.run_url = Some(SERVED.into());
+        let changed = crate::screens::pulls::pull_preview::web_changed(cx);
+        s.web = Some(WebView::new(pane.hwnd(), SERVED, Some(&WebViewAccess::default()), changed));
+        s.shown = true;
     });
     action(&screen, ACT_PR_TAB, PR_TAB_RUN as isize);
-    f.pump(1);
+    let content = pane.content_rect();
+    let place = || screen.with(|s, cx| s.place(cx, &content, 0)).unwrap();
+    let ended = |status| {
+        with(&screen, |s, _| {
+            let outcome = Some(Outcome { status, ..Default::default() });
+            s.web.as_ref().unwrap().set_navigation(Navigation {
+                id: 1, asked: SERVED.into(), url: SERVED.into(), arrived: true, outcome, ..Default::default()
+            });
+        });
+        let changed = with(&screen, |_, cx| crate::screens::pulls::pull_preview::web_changed(cx));
+        changed();
+    };
+    place();
+    ended(530);
     let doc = draw(&screen);
-    let link = doc.items.iter().find(|it| it.action == ACT_RUN_PREVIEW).unwrap();
-    assert_eq!(link.tip.as_deref(), Some("https://record.example/pull"));
-    assert_eq!(preview_reads.load(Ordering::Relaxed), 1);
-    with_store(|s| s.routes.clear());
-    assert!(!draw(&screen).items.iter().any(|it| it.action == ACT_RUN_PREVIEW));
+    assert!(find(&doc, NOT_YET).is_some());
+    let open = find(&doc, "Open in your browser").unwrap();
+    assert_eq!(doc.items[open].action, ACT_WEB_BROWSER);
+
+    let tries = || with(&screen, |s, _| s.web.as_ref().unwrap().reopened());
+    screen.with(|s, cx| s.timer(cx, TIMER_RUN_RETRY)).unwrap();
+    assert_eq!(tries(), 1);
+
+    // That try is loading when the time runs out: asking again replaces it.
+    let end = std::time::Instant::now() + RETRY_FOR;
+    assert_eq!(with(&screen, |s, _| s.retry.due(Some(std::time::Duration::from_secs(5)), end)), Due::GaveUp);
+    assert!(find(&draw(&screen), "The preview did not answer in 2 minutes (530).").is_some());
+    click(&screen, "\u{25B6} Try again");
+    assert_eq!(tries(), 2);
+    assert!(with(&screen, |s, _| !s.run_busy));
+    assert!(find(&draw(&screen), NOT_YET).is_some());
+    action(&screen, ACT_WEB_RELOAD, 0);
+    screen.with(|s, cx| s.refresh(cx)).unwrap();
+    assert_eq!(tries(), 4);
+
+    // On another tab nothing is tried, nor given up; back on this one, it is tried at once.
+    let now = std::time::Instant::now();
+    with(&screen, |s, _| s.tab = PR_TAB_BODY);
+    place();
+    assert_eq!(with(&screen, |s, _| s.retry.due(None, now)), Due::Stop);
+    with(&screen, |s, _| {
+        let navigation = s.web.as_ref().unwrap().navigation();
+        s.retry.note(Some(SERVED), navigation.as_ref(), now + RETRY_FOR * 2);
+    });
+    assert_eq!(tries(), 4);
+    with(&screen, |s, _| s.tab = PR_TAB_RUN);
+    place();
+    assert_eq!(tries(), 5);
+    assert!(find(&draw(&screen), NOT_YET).is_some());
+
+    ended(200);
+    assert!(find(&draw(&screen), NOT_YET).is_none());
     screen.destroy();
 }
