@@ -370,7 +370,7 @@ pub(crate) fn pull_load(s: &mut PullScreen, cx: &Cx) {
     if store::supports("sessions") {
         sessions_read(s, cx);
     }
-    if s.tab == PR_TAB_CONVERSATION {
+    if super::pull_tabs_window::tab_visible(s, PR_TAB_CONVERSATION) {
         conv_load(s, cx);
     }
 }

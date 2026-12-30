@@ -19,6 +19,9 @@ use super::pull_review_writes::{review_approvals_init, review_approvals_layout_b
 use super::pull_reviews::{reviews_back, reviews_clear, reviews_key, reviews_load, reviews_poll, reviews_visible};
 use super::pull_reviews_layout::layout_reviews;
 use super::pull_sidebar::layout_sidebar;
+use super::pull_tabs_window::{self as tabs, tab_name, window_for};
+use windows::Win32::UI::Controls::DRAWITEMSTRUCT;
+use windows::Win32::UI::Input::KeyboardAndMouse::VK_TAB;
 use crate::app;
 use crate::doc::{Doc, Paint};
 use crate::screens::{Cx, HeaderInfo, Screen, ScreenRef};
@@ -77,13 +80,17 @@ fn intersect(a: &RECT, b: &RECT) -> Option<RECT> {
 
 /// F5: reads everything again; on the Run tab it reloads the page, as in a browser (C `screen_pulls_pull_refresh`).
 pub(crate) fn pull_refresh(s: &mut PullScreen, cx: &Cx) {
-    if s.tab == PR_TAB_RUN {
+    if s.tab == PR_TAB_RUN && s.owns_tab(cx) {
         super::pull_preview::read_preview(s, cx);
         if let Some(web) = &mut s.web {
             web.reload();
             return;
         }
     }
+    refresh_data(s, cx);
+}
+
+fn refresh_data(s: &mut PullScreen, cx: &Cx) {
     // Refreshing is how an uncertain start is checked: its conversation is listed in the Sessions tab if it began.
     s.uncertain = false;
     s.write_error = None;
@@ -102,7 +109,9 @@ pub(crate) fn pull_refresh(s: &mut PullScreen, cx: &Cx) {
     s.reviews.req_decisions = None;
     s.reviews.decisions = None;
     s.reviews.decisions_error = None;
-    s.reviews.decision_edit = None;
+    if window_for(s, PR_TAB_CODE_REVIEWS).is_none() {
+        s.reviews.decision_edit = None;
+    }
     reviews_load(s, cx, true);
     s.req_pull = None;
     pull_load(s, cx);
@@ -114,7 +123,41 @@ pub(crate) fn pull_refresh(s: &mut PullScreen, cx: &Cx) {
     cx.relayout();
 }
 
+pub(super) fn activate_tab(s: &mut PullScreen, cx: &Cx) {
+    if s.tab == PR_TAB_RUN && s.owns_tab(cx) && s.run_busy {
+        set_timer(cx, TIMER_RUN_LOG, 1500);
+    }
+    reviews_load(s, cx, false);
+    reviews_poll(s, cx);
+    if s.tab == PR_TAB_FILES && let Some(files) = &mut s.files {
+        files.load(cx);
+    }
+    if s.tab == PR_TAB_CONVERSATION {
+        conv_load(s, cx);
+    }
+    cx.relayout();
+    cx.header_changed();
+}
+
 impl Screen for PullScreen {
+    fn enter_view(&mut self, cx: &Cx) {
+        self.view_tab = cx.screen().view();
+        if let Some(tab) = self.view_tab {
+            self.saved_tab = std::mem::replace(&mut self.tab, tab);
+        }
+    }
+
+    fn leave_view(&mut self, cx: &Cx) {
+        if cx.screen().view().is_some() {
+            self.tab = self.saved_tab;
+        }
+        self.view_tab = None;
+    }
+
+    fn destroy_view(&mut self, cx: &Cx) {
+        tabs::release_view(self, cx);
+    }
+
     fn destroy(&mut self, cx: &Cx) {
         let s = self;
         s.req_pull = None;
@@ -149,9 +192,13 @@ impl Screen for PullScreen {
     fn layout(&mut self, cx: &Cx, doc: &mut Doc) {
         let s = self;
         let t = theme();
-        // Until the editor lays its reason box out again, and the approvals card its note box.
-        s.reviews.reason_laid = false;
-        review_approvals_layout_begin(s);
+        if let Some(hwnd) = cx.hwnd() {
+            s.tab_buttons.entry(hwnd.0 as usize).or_default().clear_layout();
+        }
+        if s.tab == PR_TAB_CODE_REVIEWS && s.owns_tab(cx) {
+            s.reviews.reason_laid = false;
+            review_approvals_layout_begin(s);
+        }
         let w = doc.width;
         doc.space(px(14));
         if let Some(error) = &s.error {
@@ -174,7 +221,15 @@ impl Screen for PullScreen {
             doc.space(px(10));
         }
         let head = Col { x: 0, w, ix: px(4), iw: w - px(8) };
-        layout_header(s, cx, doc, head);
+        let detached = cx.screen().view().is_some();
+        if detached {
+            let title = s.pr.get("title").str().or_else(|| s.summary.as_ref().map(|row| row.title.as_str()));
+            if let Some(title) = title {
+                doc.text(head.ix, head.iw, title, FontId::Title, t.ink, DT_WORDBREAK);
+            }
+        } else {
+            layout_header(s, cx, doc, head);
+        }
         doc.space(px(12));
         layout_tabs(s, cx, doc, head);
         // With the sidebar, the title and the tabs stay at the top while the tab's content scrolls beneath them, unless
@@ -186,10 +241,14 @@ impl Screen for PullScreen {
             doc.pin(doc.count(), doc.y);
         }
         doc.space(px(18));
+        if !s.owns_tab(cx) {
+            doc.text(head.ix, head.iw, &format!("{} is open in its own window.", tab_name(s.tab)), FontId::Callout, t.secondary, DT_WORDBREAK);
+            return;
+        }
         if s.tab == PR_TAB_RUN {
             layout_run(s, cx, doc, w);
             return;
-        } else if files || s.tab == PR_TAB_CODE_REVIEWS {
+        } else if detached || files || s.tab == PR_TAB_CODE_REVIEWS {
             // Tables and file diffs use the whole pane so their columns remain readable.
             layout_main(s, cx, doc, col_make(0, w));
         } else if w >= px(880) {
@@ -238,9 +297,13 @@ impl Screen for PullScreen {
         doc.space(px(16));
     }
 
-    fn header(&mut self, _cx: &Cx, info: &mut HeaderInfo) {
-        info.title = "Pull request".to_string();
+    fn header(&mut self, cx: &Cx, info: &mut HeaderInfo) {
         info.subtitle = format!("{} #{}", self.project.repo, self.number);
+        info.title = if let Some(tab) = cx.screen().view() {
+            format!("{} · {}", tab_name(tab), info.subtitle)
+        } else {
+            "Pull request".to_string()
+        };
     }
 
     fn action(&mut self, cx: &Cx, action: i32, arg: isize, pt: POINT) {
@@ -255,6 +318,10 @@ impl Screen for PullScreen {
             return;
         }
         if id == TIMER_RUN_LOG {
+            if window_for(s, PR_TAB_RUN).is_some_and(|pane| Some(pane) != cx.pane()) {
+                kill_timer(cx, TIMER_RUN_LOG);
+                return;
+            }
             run_log_tick(s, cx);
             return;
         }
@@ -271,10 +338,28 @@ impl Screen for PullScreen {
 
     fn place(&mut self, cx: &Cx, content: &RECT, scroll_y: i32) {
         let s = self;
-        review_editor_place(s, cx, content, scroll_y);
-        let approvals = s.shown && s.tab == PR_TAB_CODE_REVIEWS && !s.reviews.open;
-        review_approvals_place(s, cx, Some(content), scroll_y, approvals);
-        let mut on = s.shown && s.tab == PR_TAB_RUN && s.run_url.is_some() && !s.run_busy;
+        if let Some(pane) = cx.pane()
+            && let Some(buttons) = s.tab_buttons.get_mut(&(pane.hwnd().0 as usize))
+        {
+            buttons.place(&pane, content, scroll_y);
+        }
+        let owns_tab = s.owns_tab(cx);
+        tabs::hide_inactive_content(s, cx, owns_tab.then_some(s.tab));
+        if !owns_tab {
+            return;
+        }
+        let shown = cx.pane().filter(|pane| pane.top().is_some()).map_or(s.shown, |pane| pane.is_shown());
+        if s.tab == PR_TAB_CODE_REVIEWS {
+            s.shown = shown;
+            review_editor_place(s, cx, content, scroll_y);
+            review_approvals_place(s, cx, Some(content), scroll_y, shown && !s.reviews.open);
+        }
+        if s.tab != PR_TAB_RUN {
+            return;
+        }
+        s.address.set_move_button(cx.hwnd().and_then(|hwnd| s.tab_buttons.get(&(hwnd.0 as usize)))
+            .and_then(|buttons| buttons.run_move_button(cx.screen().view().is_some())));
+        let mut on = shown && s.run_url.is_some() && !s.run_busy;
         // The browser is a child of the pane, so it starts once the tab is first shown in one, and once the service
         // token that lets it past Cloudflare Access has been read.
         if on && s.web.is_none() && !s.access_read && store::supports("preview_access") {
@@ -304,10 +389,13 @@ impl Screen for PullScreen {
                 host_suffix: s.access_suffix.clone(),
             };
             s.web = Some(WebView::new(pane.hwnd(), url, Some(&access), web_changed(cx)));
+            s.web_parent = pane.hwnd();
         }
         run_address_place(&mut s.address, cx, s.web.as_ref(), s.run_url.as_deref(), Some(content), scroll_y, on);
         let Some(web) = &s.web else { return };
         if on && let Some(pane) = cx.pane() {
+            web.set_parent(pane.hwnd());
+            s.web_parent = pane.hwnd();
             let mut rc = RECT::default();
             // SAFETY: the pane's own window.
             let _ = unsafe { GetClientRect(pane.hwnd(), &mut rc) };
@@ -327,85 +415,122 @@ impl Screen for PullScreen {
     }
 
     fn visible(&mut self, cx: &Cx, shown: bool) {
-        let s = self;
-        s.shown = shown;
-        if !shown {
-            run_address_place(&mut s.address, cx, s.web.as_ref(), s.run_url.as_deref(), None, 0, false);
-            if let Some(web) = &s.web {
-                web.show(false);
-            }
-        }
         if shown {
-            profiles_load(s, cx);
-            if s.run_busy {
+            profiles_load(self, cx);
+            if self.tab == PR_TAB_RUN && self.owns_tab(cx) && std::mem::take(&mut self.open_run_on_show) {
+                run_open(self, cx);
+            }
+            if self.run_busy && (cx.screen().view() == Some(PR_TAB_RUN) || window_for(self, PR_TAB_RUN).is_none()) {
                 set_timer(cx, TIMER_RUN_LOG, 1500);
             }
+            if self.owns_tab(cx) {
+                activate_tab(self, cx);
+                tabs::restore_scroll(self, cx);
+            }
         } else {
-            s.reviews.req = None;
-            s.reviews.req_approvals = None;
-            s.reviews.req_decisions = None;
-            // C passes no content; with the screen hidden, the editor's place hides the reason box whatever the rect.
-            review_editor_place(s, cx, &RECT::default(), 0);
-            review_approvals_place(s, cx, None, 0, false);
+            if cx.pane().is_some_and(|pane| pane.top().as_ref() == Some(cx.screen())) {
+                tabs::save_scroll(self, cx);
+            }
+            tabs::hide_content(self, cx);
+            if let Some(buttons) = cx.hwnd().and_then(|hwnd| self.tab_buttons.get(&(hwnd.0 as usize))) {
+                buttons.hide();
+            }
             kill_timer(cx, TIMER_RUN_LOG);
-        }
-        if shown {
-            if let Some(pane) = cx.pane() {
-                s.poller.start(&pane, TIMER_POLL, 30000);
-            }
-            if s.tab == PR_TAB_FILES
-                && let Some(files) = &mut s.files
-            {
-                files.load(cx);
-            }
-            if s.tab == PR_TAB_CONVERSATION {
-                conv_load(s, cx);
-            }
-        } else {
-            s.poller.stop();
-            if let Some(files) = &mut s.files {
-                files.cancel();
-            }
-            conv_cancel(s);
-            s.req_pull = None;
-            s.req_rows = None;
-            s.req_actions = None;
-            s.req_sessions = None;
-            s.req_body = None;
-            s.req_issue = None;
+            kill_timer(cx, TIMER_FILES_PAGE);
         }
     }
 
-    fn command(&mut self, cx: &Cx, _id: i32, code: i32, control: HWND) {
-        review_editor_command(self, cx, control, code);
+    fn command(&mut self, cx: &Cx, id: i32, code: i32, control: HWND) {
+        if !tabs::command(self, cx, id, code, control) {
+            review_editor_command(self, cx, control, code);
+        }
+    }
+
+    fn draw_control(&mut self, cx: &Cx, item: &DRAWITEMSTRUCT) -> bool {
+        cx.hwnd().and_then(|hwnd| self.tab_buttons.get(&(hwnd.0 as usize))).is_some_and(|buttons| buttons.draw(item))
     }
 
     fn key(&mut self, cx: &Cx, vk: u32, ctrl: bool, shift: bool) -> bool {
-        reviews_key(self, cx, vk, ctrl, shift)
+        if !ctrl && vk == VK_TAB.0 as u32
+            && cx.hwnd().and_then(|hwnd| self.tab_buttons.get(&(hwnd.0 as usize))).is_some_and(|buttons| buttons.focus(shift))
+        {
+            return true;
+        }
+        self.owns_tab(cx) && reviews_key(self, cx, vk, ctrl, shift)
     }
 
     fn back(&mut self, cx: &Cx) -> bool {
-        reviews_back(self, cx)
+        self.owns_tab(cx) && reviews_back(self, cx)
     }
 
     fn refresh(&mut self, cx: &Cx) {
         pull_refresh(self, cx);
     }
 
+    fn connection_changed(&mut self, cx: &Cx, offline: bool) {
+        if !offline
+            && cx.pane() == self.poller.pane.as_ref().and_then(crate::pane::WeakPane::upgrade)
+        {
+            if tabs::tab_visible(self, PR_TAB_RUN) {
+                super::pull_preview::read_preview(self, cx);
+                if let Some(web) = &mut self.web {
+                    web.reload();
+                }
+            }
+            refresh_data(self, cx);
+        }
+    }
+
     fn activated(&mut self, cx: &Cx, active: bool) {
-        if active && let Some(pane) = cx.pane() {
-            self.poller.start(&pane, TIMER_POLL, 30000);
+        if active {
+            self.update_polling(cx, false);
+            if let Some(pane) = cx.pane()
+                && self.poller.pane.as_ref().and_then(crate::pane::WeakPane::upgrade).as_ref() == Some(&pane)
+            {
+                self.poller.start(&pane, TIMER_POLL, 30000);
+            }
         }
     }
 
     fn window_visible(&mut self, cx: &Cx, shown: bool) {
-        reviews_visible(self, cx, shown);
+        if !shown {
+            tabs::hide_content(self, cx);
+        }
+        if shown {
+            cx.relayout();
+        }
+        let visible = self.update_polling(cx, !shown);
+        reviews_visible(self, cx, shown || visible);
+    }
+
+}
+
+impl PullScreen {
+    pub(super) fn owns_tab(&self, cx: &Cx) -> bool {
+        cx.screen().view().is_some() || window_for(self, self.tab).is_none()
+    }
+
+    fn update_polling(&mut self, cx: &Cx, leaving: bool) -> bool {
+        let pane = cx.screen().presentations().into_iter().filter(|screen| !leaving || screen != cx.screen()).find_map(|screen| {
+            screen.pane().filter(|pane| pane.is_shown() && pane.top().as_ref() == Some(&screen))
+        });
+        if let Some(pane) = pane {
+            let current = self.poller.pane.as_ref().and_then(crate::pane::WeakPane::upgrade);
+            if !self.poller.running || current.as_ref() != Some(&pane) {
+                self.poller.start(&pane, TIMER_POLL, 30000);
+            }
+            true
+        } else {
+            self.poller.stop();
+            false
+        }
     }
 }
 
 /// C `pull_detail_screen_new`, id "pull:<repo>#<number>": a pull request, with its place in a stack and the board's row
 /// when the board knows them.
 pub fn pull_detail_new(project: &Project, number: i32, stack: Option<&StackPosition>, summary: Option<&PullSummary>) -> ScreenRef {
+    let id = format!("pull:{}#{}", project.repo, number);
     let s = PullScreen {
         project: project.clone(),
         number,
@@ -419,7 +544,7 @@ pub fn pull_detail_new(project: &Project, number: i32, stack: Option<&StackPosit
     // The Files changed tab finds itself again inside the screen.
     let host = TabHost::new(|s| s.as_any_mut().downcast_mut::<PullScreen>().and_then(|p| p.files.as_mut()));
     s.files = Some(PullFiles::new(project, number, host, ACT_FILES_BASE, TIMER_FILES_PAGE));
-    let screen = ScreenRef::new(Some(&format!("pull:{}#{}", project.repo, number)), s);
+    let screen = ScreenRef::new(Some(&id), s);
     screen.with_as::<PullScreen, _>(review_approvals_init);
     screen
 }
@@ -437,6 +562,82 @@ pub(crate) fn board_open_run(s: &mut PullsScreen, cx: &Cx, index: usize) {
     let Some(pull) = s.pulls.get(index) else { return };
     let stack = stack_position_parse(pull.raw.get("stack"), s.board.get("stacks"));
     let screen = pull_detail_new(&s.project, pull.number, stack.as_ref(), Some(pull));
-    screen.with_as::<PullScreen, _>(run_open);
+    screen.with_as::<PullScreen, _>(|s, _| {
+        s.tab = PR_TAB_RUN;
+        s.open_run_on_show = true;
+    });
     app::push_from(cx.screen(), screen);
+}
+
+/// Resolve a PR link after navigation has chosen its destination window. A full view opened in
+/// another top-level window keeps its own state. Explicit links to a detached tab raise that tab.
+pub(crate) fn prepare_navigation(screen: ScreenRef, source_window: Option<&crate::pane::Pane>) -> Option<ScreenRef> {
+    let Some(id) = screen.id().filter(|id| id.starts_with("pull:")) else { return Some(screen) };
+    let Some(tab) = screen.with_as::<PullScreen, _>(|s, _| s.tab) else { return Some(screen) };
+    if matches!(tab, PR_TAB_CODE_REVIEWS | PR_TAB_RUN)
+        && let Some(window) = tabs::detached_tab(id, tab)
+    {
+        screen.destroy();
+        store::defer(move || {
+            let Some(view) = window.root() else { return };
+            if window.pop_to_screen(&view) {
+                view.with_as::<PullScreen, _>(|s, cx| {
+                    if tab == PR_TAB_CODE_REVIEWS {
+                        super::pull_reviews::review_close(s, cx);
+                    } else if !s.run_busy && !s.run_pending && s.run_url.is_none() {
+                        run_open(s, cx);
+                    }
+                });
+            }
+            tabs::reveal(&window);
+        });
+        return None;
+    }
+    let Some(existing) = tabs::detached_pull(id, source_window) else { return Some(screen) };
+    let Some(kept) = tabs::full_view(&existing) else {
+        if source_window.is_some() {
+            return Some(screen);
+        }
+        let result = existing.share(id, None);
+        screen.destroy();
+        result.call(move |s, cx| select_link_tab(s, cx, tab));
+        return Some(result);
+    };
+    let Some(pane) = kept.pane().filter(|pane| pane.contains_screen(&kept)) else { return Some(screen) };
+    screen.destroy();
+    // Navigation can originate inside the covering page's callback. Let it finish before checking
+    // its leave guard or changing the pane that supplied the link.
+    store::defer(move || {
+        if !pane.pop_to_screen(&kept) {
+            return;
+        }
+        if tab != PR_TAB_BODY {
+            kept.call(move |s, cx| select_link_tab(s, cx, tab));
+        }
+        if crate::detached::pane(&pane) {
+            tabs::reveal(&pane);
+        } else {
+            app::reveal_detail();
+        }
+    });
+    None
+}
+
+fn select_link_tab(screen: &mut dyn Screen, cx: &Cx, tab: i32) {
+    let Some(s) = screen.as_any_mut().downcast_mut::<PullScreen>() else { return };
+    tabs::save_scroll(s, cx);
+    tabs::hide_content(s, cx);
+    s.tab = tab;
+    if tab == PR_TAB_CODE_REVIEWS {
+        super::pull_reviews::review_close(s, cx);
+    }
+    if tab == PR_TAB_RUN {
+        if cx.pane().is_some() {
+            run_open(s, cx);
+        } else {
+            s.open_run_on_show = true;
+        }
+    }
+    activate_tab(s, cx);
+    tabs::restore_scroll(s, cx);
 }

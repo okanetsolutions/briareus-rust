@@ -18,6 +18,7 @@ use briareus_core::json::Json;
 use briareus_core::strutil::utf8_to_wide;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Controls::{EM_GETSEL, EM_SETSEL};
 use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetKeyState, SetFocus, VK_CONTROL, VK_ESCAPE, VK_RETURN};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -147,7 +148,10 @@ unsafe extern "system" fn reason_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         let save = msg == WM_KEYDOWN && wp.0 == VK_RETURN.0 as usize && ctrl;
         let cancel = msg == WM_KEYDOWN && wp.0 == VK_ESCAPE.0 as usize;
         if save || cancel {
-            if let Some(screen) = (*(data as *const WeakScreen)).upgrade() {
+            let screen = windows::Win32::UI::WindowsAndMessaging::GetParent(hwnd).ok()
+                .and_then(crate::pane::Pane::from_hwnd).and_then(|pane| pane.top())
+                .or_else(|| (*(data as *const WeakScreen)).upgrade());
+            if let Some(screen) = screen {
                 screen.call(move |s, cx| {
                     if let Some(s) = s.as_any_mut().downcast_mut::<PullScreen>() {
                         if save { review_edit_save(s, cx) } else { review_edit_cancel(s, cx) }
@@ -201,7 +205,30 @@ fn create_reason(cx: &Cx, pane: HWND) -> Option<HWND> {
     }
 }
 
-/// [`review_editor_place`] that can also be told there is no content to place it in (C passes NULL), which hides it.
+/// Reads the live edit before submitting or moving the draft.
+pub(super) fn sync_reason(s: &mut PullScreen) {
+    let r = &mut s.reviews;
+    if let (Some(reason), Some(edit)) = (r.reason, &mut r.editing)
+        && r.reason_for == edit.finding_id
+    {
+        edit.set_reason(Some(&edit_plain_text(reason)));
+    }
+}
+
+pub(super) fn release_reason(s: &mut PullScreen) {
+    sync_reason(s);
+    if let Some(reason) = s.reviews.reason.take() {
+        let (mut start, mut end) = (0u32, 0u32);
+        // SAFETY: this edit belongs to the current PR and the range pointers are valid for the message.
+        unsafe {
+            SendMessageW(reason, EM_GETSEL, Some(WPARAM(&mut start as *mut u32 as usize)), Some(LPARAM(&mut end as *mut u32 as isize)));
+            let _ = windows::Win32::UI::WindowsAndMessaging::DestroyWindow(reason);
+        }
+        s.reviews.reason_selection = Some((s.reviews.reason_for, start, end));
+    }
+}
+
+/// Hides the reason edit when there is no content rectangle.
 pub(crate) fn review_editor_place_in(s: &mut PullScreen, cx: &Cx, content: Option<&RECT>, scroll_y: i32) {
     if !reason_shown(s, cx, content) {
         if let Some(reason) = s.reviews.reason {
@@ -211,6 +238,12 @@ pub(crate) fn review_editor_place_in(s: &mut PullScreen, cx: &Cx, content: Optio
         return;
     }
     let (Some(content), Some(pane)) = (content, cx.pane()) else { return };
+    if s.reviews.reason.is_some_and(|reason| {
+        // SAFETY: querying the creation pane, which owns the edit's EN_CHANGE notifications.
+        unsafe { windows::Win32::UI::WindowsAndMessaging::GetParent(reason).ok() != Some(pane.hwnd()) }
+    }) {
+        release_reason(s);
+    }
     let r = &mut s.reviews;
     if r.reason.is_none() {
         r.reason = create_reason(cx, pane.hwnd());
@@ -226,6 +259,10 @@ pub(crate) fn review_editor_place_in(s: &mut PullScreen, cx: &Cx, content: Optio
     {
         r.reason_for = e.finding_id;
         reason_text(reason, &e.reason);
+        if let Some((finding, start, end)) = r.reason_selection.take() && finding == r.reason_for {
+            // SAFETY: restoring the saved UTF-16 selection in our own edit.
+            unsafe { SendMessageW(reason, EM_SETSEL, Some(WPARAM(start as usize)), Some(LPARAM(end as isize))); }
+        }
     }
     let writing = reviews_writing(r);
     // SAFETY: as above.

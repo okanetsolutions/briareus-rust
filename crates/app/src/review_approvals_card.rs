@@ -548,8 +548,11 @@ struct BoxData {
     base: Rc<Cell<i32>>,
 }
 
-fn send_to_owner(data: &BoxData, which: i32) {
-    let Some(screen) = data.screen.upgrade() else { return };
+fn send_to_owner(hwnd: HWND, data: &BoxData, which: i32) {
+    // A PR can move its live note edit to a different pane.
+    let parent = unsafe { windows::Win32::UI::WindowsAndMessaging::GetParent(hwnd) }.ok();
+    let screen = parent.and_then(crate::pane::Pane::from_hwnd).and_then(|pane| pane.top()).or_else(|| data.screen.upgrade());
+    let Some(screen) = screen else { return };
     let action = data.base.get() + which;
     screen.call(move |s, cx| s.action(cx, action, 0, POINT::default()));
 }
@@ -560,11 +563,11 @@ unsafe extern "system" fn box_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM,
     unsafe {
         let ctrl = (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0;
         if msg == WM_KEYDOWN && wp.0 == VK_RETURN.0 as usize && ctrl && IsWindowVisible(hwnd).as_bool() && IsWindowEnabled(hwnd).as_bool() {
-            send_to_owner(&*(data as *const BoxData), APPROVAL_ACT_SEND);
+            send_to_owner(hwnd, &*(data as *const BoxData), APPROVAL_ACT_SEND);
             return LRESULT(0);
         }
         if msg == WM_KEYDOWN && wp.0 == VK_ESCAPE.0 as usize {
-            send_to_owner(&*(data as *const BoxData), APPROVAL_ACT_CANCEL);
+            send_to_owner(hwnd, &*(data as *const BoxData), APPROVAL_ACT_CANCEL);
             return LRESULT(0);
         }
         // Ctrl+Enter arrives as a line feed.

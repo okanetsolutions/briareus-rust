@@ -9,7 +9,9 @@ use crate::dialogs::{item, send, win};
 use crate::doc::Doc;
 use crate::pane::Pane;
 use crate::screens::pulls::actions::{action_prompt, row_actions};
-use crate::screens::pulls::internal::{ACT_OPEN_FEEDBACK, ACT_PULL_ACTION, ACT_RUNS, ACT_START_ACTION, PullScreen, PullsScreen};
+use crate::screens::pulls::internal::{
+    ACT_OPEN_FEEDBACK, ACT_PULL_ACTION, ACT_RUNS, ACT_START_ACTION, PR_TAB_BODY, PullScreen, PullsScreen,
+};
 use crate::screens::pulls::list_loading::board_start;
 use crate::screens::pulls::list_view::pull_menu;
 use crate::screens::pulls::pull_loading::pull_load;
@@ -573,6 +575,7 @@ fn review_buttons_recover_after_popup_owner_is_covered_and_survive_owner_replace
             let mut t = setup(&format!("covered{}{}", detail as i32, replace as i32));
             t.f.state().block_read = true;
             let (source, pane) = entry_screen(&mut t, detail);
+            let retained = (detail && replace).then(|| source.share("pull:o/r#12:tab:0", Some(PR_TAB_BODY)));
             let act = if detail { ACT_START_ACTION } else { ACT_PULL_ACTION };
             modal_answer(&source, act, 0, IDC_START, Some(during_entry_popup(&t, &pane, 2, if replace { 2 } else { 1 })));
             assert_eq!(t.f.writes(), 0);
@@ -591,6 +594,10 @@ fn review_buttons_recover_after_popup_owner_is_covered_and_survive_owner_replace
                 assert_eq!(t.f.reads(), 4);
             } else {
                 assert!(!pane.contains_screen(&source));
+                if let Some(view) = retained {
+                    assert!(!pull(&view, |s, _| s.dialog_open));
+                    view.destroy();
+                }
             }
             assert_eq!(t.f.writes(), 0);
             pane.set_root(None);

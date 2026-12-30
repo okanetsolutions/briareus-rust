@@ -85,6 +85,14 @@ enum TipTarget {
     Item(usize),
 }
 
+#[derive(Clone, Default)]
+pub(crate) struct PaneScroll {
+    x: i32,
+    y: i32,
+    sticky: i32,
+    regions: Vec<i32>,
+}
+
 #[derive(Default)]
 struct State {
     hwnd: HWND,
@@ -95,6 +103,7 @@ struct State {
     header_stale: bool,
     scroll_y: i32,
     scroll_x: i32,
+    pending_scroll: Option<PaneScroll>,
     content_height: i32,
     stick_bottom: bool,
     show_bottom_button: bool,
@@ -447,6 +456,12 @@ impl Pane {
             *cv = None;
         }
     }
+    pub(crate) fn from_hwnd(hwnd: HWND) -> Option<Self> {
+        PANES.with(|panes| panes.borrow().iter().find(|pane| pane.hwnd() == hwnd).cloned())
+    }
+    pub(crate) fn is_shown(&self) -> bool {
+        self.0.st.borrow().shown
+    }
     /// The pane's window (null once destroyed).
     pub fn hwnd(&self) -> HWND {
         self.0.st.borrow().hwnd
@@ -515,6 +530,7 @@ impl Pane {
             st.stack.push(screen);
             st.scroll_y = 0;
             st.scroll_x = 0;
+            st.pending_scroll = None;
             st.stick_bottom = false;
             st.show_bottom_button = false;
         }
@@ -575,6 +591,7 @@ impl Pane {
         {
             let mut st = self.st();
             st.scroll_y = 0;
+            st.pending_scroll = None;
             st.stick_bottom = false;
             st.show_bottom_button = false;
         }
@@ -582,6 +599,21 @@ impl Pane {
         self.show_top();
         self.relayout();
     }
+    /// Follow a link back to a screen already in this pane, honoring each page's leave guard.
+    pub(crate) fn pop_to_screen(&self, screen: &ScreenRef) -> bool {
+        while self.contains_screen(screen) {
+            let top = self.top();
+            if top.as_ref() == Some(screen) {
+                return true;
+            }
+            self.pop();
+            if self.top() == top {
+                return false;
+            }
+        }
+        false
+    }
+
     /// Back to the root screen, unless a screen on the way keeps its unsaved changes.
     pub fn pop_to_root(&self) {
         if !self.can_leave() {
@@ -604,6 +636,7 @@ impl Pane {
             let mut st = self.st();
             st.scroll_y = 0;
             st.scroll_x = 0;
+            st.pending_scroll = None;
             st.stick_bottom = false;
             st.show_bottom_button = false;
         }
@@ -636,6 +669,7 @@ impl Pane {
             st.stack.clear();
             st.scroll_y = 0;
             st.scroll_x = 0;
+            st.pending_scroll = None;
             st.stick_bottom = false;
             st.show_bottom_button = false;
         }
@@ -690,6 +724,15 @@ impl Pane {
     /// Shows a child box laid out over `laid` (content coordinates) in the scrolled page, clipped to the view below a
     /// pinned header; hides it when none of it is in view. False when hidden.
     pub fn place_clipped(&self, child: HWND, laid: &RECT, content: &RECT, scroll_y: i32) -> bool {
+        self.place_child(child, laid, content, scroll_y, false)
+    }
+
+    /// Places a native control alongside a document item, including items in the pinned header.
+    pub(crate) fn place_doc_control(&self, child: HWND, laid: &RECT, content: &RECT, scroll_y: i32) -> bool {
+        self.place_child(child, laid, content, scroll_y, true)
+    }
+
+    fn place_child(&self, child: HWND, laid: &RECT, content: &RECT, scroll_y: i32, doc_control: bool) -> bool {
         let parent = self.hwnd();
         // SAFETY: re-parenting and moving a child control of the pane's screen.
         unsafe {
@@ -702,12 +745,15 @@ impl Pane {
         let mut rc = *laid;
         let mut view = *content;
         let mut visible = RECT::default();
+        let (pin_last, pin_bottom) = self.with_doc(|d| (d.pin_last, d.pin_bottom));
+        let pinned = doc_control && pin_last > 0 && laid.bottom <= pin_bottom;
+        let sx = if doc_control { self.scroll_x() } else { 0 };
+        let sy = if pinned { 0 } else { scroll_y };
         // SAFETY: rectangles on the stack.
         unsafe {
-            let _ = OffsetRect(&mut rc, content.left + left, content.top - scroll_y);
+            let _ = OffsetRect(&mut rc, content.left + left - sx, content.top - sy);
         }
-        let (pin_last, pin_bottom) = self.with_doc(|d| (d.pin_last, d.pin_bottom));
-        if pin_last > 0 {
+        if pin_last > 0 && !pinned {
             view.top += pin_bottom;
         }
         // SAFETY: as above.
@@ -858,6 +904,19 @@ impl Pane {
         } else {
             self.set_scroll(scroll_y);
         }
+    }
+    pub(crate) fn scroll_state(&self) -> PaneScroll {
+        self.with_doc(|doc| PaneScroll {
+            x: self.scroll_x(),
+            y: self.scroll_y(),
+            sticky: doc.sticky_scroll(),
+            regions: doc.regions.iter().map(|region| region.scroll).collect(),
+        })
+    }
+
+    pub(crate) fn restore_scroll(&self, scroll: PaneScroll) {
+        self.st().pending_scroll = Some(scroll);
+        self.relayout();
     }
     /// Keeps the view on the bottom while the content grows, as a transcript does.
     pub fn stick_to_bottom(&self, stick: bool) {
@@ -1123,6 +1182,16 @@ impl Pane {
         if self.0.sidebar && self.max_scroll() > 0 {
             content_width -= px(10);
             self.lay_out_doc(s.as_ref(), content_width, Some(content_width + px(10)));
+        }
+        let pending = self.st().pending_scroll.take();
+        if let Some(scroll) = pending {
+            if let Ok(mut doc) = self.0.doc.try_borrow_mut() {
+                doc.set_sticky_scroll(scroll.sticky);
+                doc.restore_region_scrolls(&scroll.regions);
+            }
+            let mut st = self.st();
+            st.scroll_x = scroll.x.max(0);
+            st.scroll_y = scroll.y.max(0);
         }
         let m = self.max_scroll();
         let doc_width = self.with_doc(|d| d.content_width);

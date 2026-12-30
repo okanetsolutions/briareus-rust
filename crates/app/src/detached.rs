@@ -25,12 +25,15 @@ const WM_DETACHED_DOCK: u32 = WM_APP + 63;
 const IDI_APP: u16 = 101;
 
 /// One window of its own (C `Detached`).
+type Dock = Box<dyn Fn(&Pane) -> Option<HWND>>;
+
 struct Detached {
     hwnd: Cell<HWND>,
     pane: RefCell<Option<Pane>>,
     /// What had the keyboard when the window lost the foreground.
     focus: Cell<HWND>,
     sidebar: bool,
+    dock: Option<Dock>,
     /// Disabled by `enable(.., false)`, so only those come back.
     modal_disabled: Cell<bool>,
 }
@@ -65,6 +68,19 @@ fn root_of(hwnd: HWND) -> HWND {
 /// Back to the main window's detail, unless the page there keeps its unsaved changes.
 fn dock(w: &Rc<Detached>) {
     let Some(pane) = held(w) else { return };
+    if let Some(reattach) = &w.dock {
+        if pane.can_leave() && let Some(host) = reattach(&pane) {
+            // SAFETY: destroying our tab window and restoring the host that accepted its tab.
+            unsafe {
+                let _ = DestroyWindow(w.hwnd.get());
+                if IsIconic(host).as_bool() {
+                    let _ = ShowWindow(host, SW_RESTORE);
+                }
+            }
+            app::bring_forward(host);
+        }
+        return;
+    }
     if pane.root().is_none() || pane.depth() != 1 || !app::detail_can_leave() {
         return;
     }
@@ -179,6 +195,12 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             return LRESULT(0);
         }
         WM_CLOSE => {
+            if let Some(w) = &w
+                && w.dock.is_some()
+            {
+                dock(w);
+                return LRESULT(0);
+            }
             if let Some(pane) = w.as_ref().and_then(|w| held(w))
                 && !pane.can_leave()
             {
@@ -230,6 +252,14 @@ fn register_class() {
 /// monitor; `sidebar` gives its pane the sidebar's colour and padding. Its pane, or `None` (the screen destroyed)
 /// when it could not. A detachable screen gets a button there that moves it back into the main window's detail.
 pub fn open(screen: ScreenRef, at: Option<&RECT>, sidebar: bool) -> Option<Pane> {
+    open_window(screen, at, sidebar, None)
+}
+
+pub(crate) fn open_tab(screen: ScreenRef, at: &RECT, dock: Dock) -> Option<Pane> {
+    open_window(screen, Some(at), false, Some(dock))
+}
+
+fn open_window(screen: ScreenRef, at: Option<&RECT>, sidebar: bool, dock: Option<Dock>) -> Option<Pane> {
     register_class();
     let (mut x, mut y, mut cx, mut cy) = (CW_USEDEFAULT, CW_USEDEFAULT, px(1100), px(800));
     if let Some(at) = at.filter(|r| r.right > r.left && r.bottom > r.top) {
@@ -259,6 +289,7 @@ pub fn open(screen: ScreenRef, at: Option<&RECT>, sidebar: bool) -> Option<Pane>
         pane: RefCell::new(None),
         focus: Cell::new(HWND::default()),
         sidebar,
+        dock,
         modal_disabled: Cell::new(false),
     });
     WINDOWS.with(|list| list.borrow_mut().push(w.clone()));
